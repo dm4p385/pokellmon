@@ -108,6 +108,9 @@ class Emu:
     def read_u8(self, address: int) -> int:
         return self.core.memory.u8[address]
 
+    def write_u8(self, address: int, value: int) -> None:
+        self.core._core.busWrite8(self.core._core, address, value)
+
     def read_u16(self, address: int) -> int:
         return self.core.memory.u16[address]
 
@@ -140,6 +143,15 @@ class Emu:
         state = self.core.save_raw_state()
         path.write_bytes(bytes(ffi.buffer(state)))
         return path
+
+    def snapshot(self) -> bytes:
+        state = self.core.save_raw_state()
+        return bytes(ffi.buffer(state))
+
+    def restore(self, data: bytes) -> None:
+        state = ffi.new("unsigned char[]", data)
+        if not self.core.load_raw_state(state):
+            raise RuntimeError("could not restore snapshot")
 
     def load_state(self, name: str) -> None:
         path = self.states_dir / f"{name}.state"

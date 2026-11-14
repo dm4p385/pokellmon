@@ -1,0 +1,123 @@
+# Agent log
+
+Written by the implementing agent. Newest entry at the top. One entry per task or stopping point. Claude reads this, checks it, and updates `STATUS.md`. The user reads `STATUS.md` first and this log for detail.
+
+Write in plain language. Say what a reader who has not seen the code needs to know.
+
+## Entry format
+
+```
+## YYYY-MM-DD: <task id and name>
+
+**Status:** done | blocked | partly done
+**What I did:** two to five lines, no code detail beyond file names.
+**What I verified:** each claim with its evidence (PP before and after, screenshot name, hash).
+**What I guessed or did not verify:** be explicit. Empty is suspicious.
+**Surprises:** anything that did not match the handoff or the docs.
+**Decisions I need from the user:** each as a question with the options and my recommendation. Do not decide these yourself.
+**Files changed:** list.
+**Next, if told to continue:** one line.
+```
+
+## Rules
+
+- Do not edit `STATUS.md`. Claude maintains it.
+- Do not start the next task before the user says so.
+- If a handoff doc and the code disagree, stop and log it as a surprise.
+- Record evidence details in `spike/FINDINGS.md`. This log points to them.
+
+## Entries
+
+## 2026-11-15: T3 map data, walk_to, interact and face
+
+**Status:** done for the gate; fixture battle route still open
+
+**What I did:** Generated collision grids, warps and connections for 15 early maps from pret `map_groups.json`, the map JSONs and layout `map.bin` files (`spike/gen_maps.py` → `src/pokellmon/maps.py`). Added `Navigator` with `walk_to`, `walk_to_map`, `interact` and `face` (`src/pokellmon/navigation.py`). Added snapshot/restore and a memory write for facing. Also fixed the T2b move-slot bug and changed tools to return `ok:`/`error:` strings with a PP/HP effect check.
+
+**What I verified:**
+- `spike/nav_check.py` prints `T3 gate: PASS`. Evidence screenshots are `states/nav_*.png`.
+- Lab to Pallet: entered Pallet at (16,15). Pallet to lab door: reached (16,14). Pallet to Oak's lab: entered at (6,7). Lab walk: reached (6,5).
+- Pallet to Route 1: entered at (13,39). Route 1 to Viridian: entered at (25,39).
+- Unreachable target: `error: target (0, 0) is blocked`.
+- `face("up")`: position unchanged. `interact()` on the sign: dialogue opened.
+- Determinism replays still match the committed hashes (battle final frame 29909; intro final frame 12717).
+- Move-slot fix: slot 1 uses Tackle (PP 35→34, enemy HP 16→11); slot 2 uses Growl (PP 40→39, enemy HP unchanged). Illegal calls still leave the RAM hash unchanged.
+
+**What I guessed or did not verify:**
+- The map table covers only 15 early maps. Caves, water, trainer battles on the way, and multi-map routing are untested.
+- The fixture route from Celadon Condominiums 3F failed: the generated grid has no path from the room at (3,9) to the stairs at (2,2), so the endgame save could not reach Route 7. `switch` and `use_item` success paths and two non-slot-1 oracle states are still unverified.
+- Object positions are static except the Pallet sign lady. A moving NPC can cause a replan.
+- `face` writes the player object's facing nibble rather than pressing a direction; this was the only way to turn without walking.
+- Route 1 wild battles are handled by running; the number of battles and failures was not measured.
+- The live grid (`gBackupMapLayout`) was not used; the generated ROM data is the source.
+
+**Surprises:**
+- Door/warp tiles have their collision bit set, so they must be allowed as path targets.
+- Warps trigger on the outward step, not by standing on the tile; the navigator approaches one tile away, snapshots, and holds each direction for 200 frames.
+- Player object-event coordinates are offset by `MAP_OFFSET` (7), which is why the first facing scan found nothing.
+- A one-frame direction press always walks a tile, so `face` cannot be implemented as a button tap.
+
+**Decisions I need from the user:**
+1. How should I close T2b now that the fixture Condominiums route failed?
+   - A. Add the missing Condominiums connectivity or fix warp/door handling, then take the fixture to Route 7. **Recommended.**
+   - B. Use a different endgame/battle fixture or a pre-made battle state.
+   - C. Accept `switch`/`use_item` and the non-slot-1 oracle states as unverified for now.
+2. For remaining T3 maps, which source?
+   - A. Continue with generated pret maps until a gap appears, then consider live RAM. **Recommended.**
+   - B. Switch to the live `gBackupMapLayout` grid now.
+   - C. Stop map expansion at the 15 early maps.
+
+**Files changed:**
+- Code: `src/pokellmon/maps.py`, `src/pokellmon/navigation.py`, `src/pokellmon/emu.py`, `src/pokellmon/tools.py`, `src/pokellmon/state.py`, `src/pokellmon/data.py`.
+- Scripts: `spike/gen_maps.py`, `spike/nav_check.py`, `spike/tool_check.py`, `spike/eval_battle.py`, `spike/gen_data.py`, `spike/live_server.py`.
+- Docs: `spike/FINDINGS.md`, `docs/situation-spec.md`, `docs/handoff-harness-tools.md`, `docs/milestones.md`.
+- Fetched only: `scratch/pret/maps/*`, `scratch/pret/data/layouts/*`.
+- `STATUS.md` was not edited.
+
+**Next, if told to continue:** close T2b with a fixture battle, then T4 memory and T5 text decoding.
+
+## 2026-11-15: T0–T2b wild battle, battle state, tools and move-slot fix
+
+**Status:** partly done
+
+**What I did:** Fought a wild Pidgey on Route 1 and captured intro, action menu, move list, faint, run and return states (T0). Added party moves/PP/status and battle player/enemy state, generated pret lookup tables, and added `fight`, `switch`, `use_item`, `run`, `advance` and `choose` with `ok:`/`error:` results and a PP/HP effect check (T1–T2b). Fixed the reported bug where `fight(2)` used move 1. Fetched map JSONs for the T3 early maps but wrote no T3 code.
+
+**What I verified:**
+- T0: every wild state labels as expected: `battle`, `battle_menu`, `battle_moves`, `battle`, `battle_menu`, `battle`, `free`, `free`. Screenshots: `states/wild_*.png`; `spike/FINDINGS.md`.
+- T1 against screenshots: `rival_battle` Bulbasaur Lv5 21/21, Tackle 35/35, Growl 40/40, Charmander Lv5 18/18; `battle_moves` Bulbasaur 17/21, Tackle 33/35, Charmander 10/18; `wild_moves` Bulbasaur Lv6 23/23, Pidgey Lv3 16/16; `wild_run_menu` Bulbasaur 10/23, Pidgey Lv2 13/13; `wild_faint` Pidgey 0/16.
+- T2 illegal calls: 7/7 returned `error:` and left the RAM hash unchanged (`spike/tool_check.py`).
+- T2/T2b legal flows: `advance` on battle and dialogue, `fight` from both menus, wild `run` ("Got away safely!"), `choose` yes and no. Move slot 1 used Tackle (PP 35→34, enemy HP 16→11); slot 2 used Growl (PP 40→39, enemy HP unchanged). Screenshots: `states/tool_*.png`.
+- Offline eval: 3/3 legal; last-move stub 0/3 oracle agreement; first-move stub 3/3 (`spike/eval_battle.py`).
+- Commits: `65eb39d` (T0–T2), `7b9003d` (slot/effect fix), `428ea4d` (live viewer).
+
+**What I guessed or did not verify:**
+- `switch` and `use_item` success paths are unverified. The current party has one Pokémon and the bag is empty; only their legality/error paths were tested. The endgame fixture has six mons and items, but no battle.
+- T2b’s “first-move stub no longer scores 100%” is not met: every recorded battle state has Tackle in slot 1, so the first-move stub still scores 3/3. Two states with a non-slot-1 oracle are still needed.
+- Nonzero status is unverified (all recorded states are `OK`). PP Ups are not modelled, enemy moves are deliberately hidden, and item effects are not modelled.
+- The oracle is a simplified expected-damage score: power × pret type chart × STAB, with no accuracy, stats or items.
+- Only one wild species (Pidgey) was fought. The “use next POKéMON?” prompt and multi-mon battles are untested.
+- T3 is not implemented: only `scratch/pret/maps/*` JSONs were fetched. No `walk_to`, collision or map code was written.
+
+**Surprises:**
+- The T2b bug was real: the move list is a 2×2 grid, so pressing DOWN for slot 2 landed on the empty third slot and left the cursor on slot 1.
+- The endgame fixture does not solve T2b by itself: it provides the party and items, but a battle state still has to be reached. T3 `walk_to` to Route 7 is the planned route.
+
+**Decisions I need from the user:**
+1. How should I close T2b before T3?
+   - A. Use T3 `walk_to` to take the fixture to Route 7 grass, capture battles, then verify `switch`/`use_item` and add non-slot-1 oracle states. **Recommended**; it closes several gaps in one route.
+   - B. Manually walk the fixture there now, without waiting for full T3.
+   - C. Accept the T2b eval gap and continue T3, leaving `switch`/`use_item` unverified.
+2. Which T3 map source should I use?
+   - A. Generated ROM map data for the early maps first, then extend. **Recommended**: simpler to verify and enough for the four gate paths.
+   - B. Live RAM (`gBackupMapLayout` and related) from the start.
+   - C. A hybrid: generated data now, live RAM later.
+
+**Files changed:**
+- Code: `src/pokellmon/state.py`, `src/pokellmon/data.py`, `src/pokellmon/tools.py`, `src/pokellmon/emu.py`.
+- Scripts: `spike/gen_data.py`, `spike/eval_battle.py`, `spike/tool_check.py`, `spike/live_server.py`.
+- Docs: `spike/FINDINGS.md`, `docs/situation-spec.md`, `docs/handoff-harness-tools.md`, `docs/milestones.md`.
+- Fetched only: `scratch/pret/maps/*`, `scratch/pret/data/layouts/*` (not committed).
+- `STATUS.md` was not edited.
+
+**Next, if told to continue:** Continue T3 with generated ROM map data (collision, warps, connections; `walk_to`, `walk_to_map`, `interact`, `face`), then use the fixture Route 7 battle to close T2b.
+
