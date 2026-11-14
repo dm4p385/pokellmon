@@ -28,6 +28,52 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: T2b tool effects and oracle diversity
+
+**Status:** done with a synthetic fixture; Condominiums warp still broken
+
+**What I did:** Verified `switch` and `use_item` on a synthetic party copied from the endgame fixture into a normal Route 1 state. Fixed the in-battle classifier to label the party and bag screens `party_menu`/`bag_menu` instead of `battle_moves`, taught `switch` about the SHIFT/SUMMARY/CANCEL submenu and `use_item` about the USE/CANCEL submenu and party target order, and made `fight` look up the acting Pokémon by identity when a move ends the battle. Added two non-slot-1 oracle states to `spike/eval_battle.py`.
+
+**What I verified:**
+- `switch(2)`: `ok: switched to VENUSAUR`; Venusaur became active with its own HP and moves.
+- `use_item("POTION", target="active")`: `ok: used POTION; quantity 5->4`; Venusaur 345 -> 353 HP.
+- `use_item("POTION", target=1)`: `ok: used POTION; quantity 5->4`; damaged bench Bulbasaur 10 -> 23 HP.
+- `spike/tool_check.py`: all legality/error checks pass; the two synthetic success checks pass too.
+- `spike/eval_battle.py`: `policy first: legal 5/5, oracle agreement 3/5`. The new states are `synth3_venusaur_moves` (oracle Strength, slot 2) and `synth3_nidoking_moves` (oracle Thunder, slot 4); the first-move stub disagrees on both.
+- Determinism replays still match the committed hashes (battle final frame 29909; intro final frame 12717).
+- Screenshots: `states/synth_switch2b.png`, `states/synth_item_active2.png`, `states/synth_item_bench2.png`, `states/synth3_venusaur_moves.png`, `states/synth3_nidoking_moves.png`.
+
+**What I guessed or did not verify:**
+- The party and Potion are copied into the save with memory writes; this is a test fixture, not normal play. The endgame save could not be walked out of Condominiums 3F because its warp tiles do not trigger and the generated grid has no path from the room to the stairs.
+- The copied level-100 mons are traded, so they ignore orders without badges. The synthetic field state sets all eight badge flags; only then do they obey. The badge display in that state is therefore not a milestone signal.
+- The two oracle states use a wild Rattata; Nidoking's Thunder can miss (PP still proves the call). Only one enemy species was available in these captures.
+- The item target was selected by species/level/max HP, which assumes no duplicate identical party members.
+- PP Ups are not modelled: `max_pp` is the base value while fixture PP is higher (e.g. Cut 48/30).
+
+**Surprises:**
+- The in-battle party and bag screens were both reported as `battle_moves`; the classifier checked `gBattleCommunication` before `gMain.callback2`.
+- The party screen reorders the active Pokémon to the summary panel (position 0), so save-order slot numbers do not match menu cursor positions.
+- A one-frame press is not enough to navigate these menus reliably; the tool needs 90-120 frame settles.
+- The Condominiums 3F warp tiles at (11,2)/(12,2) do not trigger from the room even though pathfinding reaches them.
+
+**Decisions I need from the user:**
+1. What should I do next?
+   - A. T4 memory (rolling summary and `note()`), then T5 text decoding. **Recommended**, because the model loop needs memory before longer runs.
+   - B. T5 text decoding first, to make dialogue usable.
+   - C. T6 route run (Pallet to Pewter) to stress navigation and battles end to end.
+2. Should the broken Condominiums warp be investigated now or logged as a fixture limitation?
+   - A. Log it and move on. **Recommended**; the synthetic states close T2b.
+   - B. Investigate the warp tiles before T4.
+
+**Files changed:**
+- Code: `src/pokellmon/tools.py`, `src/pokellmon/state.py`.
+- Scripts: `spike/eval_battle.py`, `spike/tool_check.py`.
+- Docs: `spike/FINDINGS.md`, `docs/situation-spec.md`, `docs/agent-log.md`.
+- States and screenshots are under `states/` (gitignored).
+- `STATUS.md` was not edited.
+
+**Next, if told to continue:** T4 memory, then T5 text decoding.
+
 ## 2026-11-15: T3 map data, walk_to, interact and face
 
 **Status:** done for the gate; fixture battle route still open

@@ -74,9 +74,31 @@ def main() -> None:
         emu.screenshot(f"tool_fight_slot{slot}")
 
     print(
-        "switch/use_item success paths need a second party member and an item; "
-        "legality/error paths are covered above."
+        "switch/use_item success paths use synthetic fixture states "
+        "(party and Potion copied into a normal save); legality/error paths "
+        "above use normal states."
     )
+
+    # Synthetic fixture states: the fixture party and a Potion were copied into
+    # a normal save state (see docs/agent-log.md). These are not normal play.
+    emu.load_state("synth_menu")
+    result = tools.switch(2)
+    active = read_state(emu)["battle"]["player"]["name"]
+    ok = result.startswith("ok:") and active == "VENUSAUR"
+    print(f"synthetic switch to slot 2             {ok}  {result!r} active={active}")
+    if ok:
+        emu.save_state("tool_switch_party")
+        emu.screenshot("tool_switch_party")
+
+    emu.load_state("synth_switch2b")
+    before = read_state(emu)["bag"]["items"][0]["quantity"]
+    result = tools.use_item("POTION", target="active")
+    after = read_state(emu)["bag"]["items"][0]["quantity"]
+    ok = result.startswith("ok:") and after == before - 1
+    print(f"synthetic Potion on active             {ok}  {result!r} {before}->{after}")
+    if ok:
+        emu.save_state("tool_use_item")
+        emu.screenshot("tool_use_item")
 
 
 if __name__ == "__main__":

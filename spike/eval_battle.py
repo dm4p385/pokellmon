@@ -21,7 +21,10 @@ from pokellmon.tools import Tools  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
-DEFAULT_STATES = ["battle_moves", "wild_moves", "wild_run_menu"]
+DEFAULT_STATES = [
+    "battle_moves", "wild_moves", "wild_run_menu",
+    "synth3_venusaur_moves", "synth3_nidoking_moves",
+]
 
 
 def expected_damage(move: dict, player: dict, enemy: dict) -> float:

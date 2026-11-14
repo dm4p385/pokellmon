@@ -111,6 +111,9 @@ class Emu:
     def write_u8(self, address: int, value: int) -> None:
         self.core._core.busWrite8(self.core._core, address, value)
 
+    def write_u16(self, address: int, value: int) -> None:
+        self.core._core.busWrite16(self.core._core, address, value)
+
     def read_u16(self, address: int) -> int:
         return self.core.memory.u16[address]
 

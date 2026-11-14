@@ -44,15 +44,17 @@ Change from v1: the model now owns objective and target choice, not just battle.
 
 ## 2. Battle
 
-- **Labels:** `battle`, `battle_menu`, `battle_moves`.
+- **Labels:** `battle`, `battle_menu`, `battle_moves`, plus `party_menu` and
+  `bag_menu` while the in-battle party or bag screen is open.
 - **State now:** situation label, `battle_communication`, party (species, name,
   types, level, HP, max HP, status, moves, PP), battle player/enemy
   (species, name, types, level, HP, max HP, status), and lookup tables for
   species, moves (name/type/power/PP) and items. The enemy slot and PP fields
   are runtime-verified (see `spike/FINDINGS.md`).
-- **State still missing (G2 residual):** PP Ups are not modelled, enemy moves
-  are deliberately hidden, item effects and full battle text are not read.
-- **Tools:** `fight(move_slot 1-4)`, `switch(party_slot)`, `use_item(item, target)`, `run()`, `advance()`. Implemented in `src/pokellmon/tools.py`; `switch` and `use_item` success paths await a multi-mon party and a non-empty bag.
+- **State still missing (G2 residual):** PP Ups are not modelled (`max_pp` is
+  the base value; fixture PP can be higher), enemy moves are deliberately
+  hidden, item effects and full battle text are not read.
+- **Tools:** `fight(move_slot 1-4)`, `switch(party_slot)`, `use_item(item, target)`, `run()`, `advance()`. Implemented in `src/pokellmon/tools.py`. `switch` handles the party screen's SHIFT submenu and `use_item` the USE submenu; both were verified on a synthetic fixture party and a copied Potion (see `spike/FINDINGS.md`).
 - **Decides:** **model** for `fight`, `switch`, `use_item`, `run`.
 - **Eval:** offline, replay recorded battle states and compare the move to an oracle (best expected damage by type chart) plus legality. Online: win rate, turns, HP lost, items used.
 - **Data:** oracle moves as teacher, the user's demonstrations for judgement calls (switch, item), filtered rollouts later.

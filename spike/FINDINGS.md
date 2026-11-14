@@ -258,16 +258,28 @@ asserts only that slot's PP dropped:
 
 This also fixes the earlier silent-success bug where `fight(2)` used slot 1.
 
-`switch` and `use_item` success paths are implemented but unverified: the
-current party has one Pokémon and the bag is empty. Their legality and error
-paths are verified, including refusing to run from a trainer battle.
+`switch` and `use_item` were verified on a synthetic fixture party: the endgame
+save's five level-100 party members and a Potion were copied into a normal
+Route 1 save state. `switch(2)` made Venusaur active and carried its HP;
+`use_item("POTION", target="active")` healed it and took the quantity 5 -> 4;
+`use_item("POTION", target=1)` healed a damaged bench Bulbasaur (10 -> 23).
+The in-battle party screen opens a SHIFT / SUMMARY / CANCEL submenu, so `switch`
+presses A twice; the bag opens a USE / CANCEL submenu. The battle party and bag
+screens are now classified as `party_menu` and `bag_menu` (both previously read
+as `battle_moves`), and `_settle_battle` advances the post-item party screen and
+looks up the acting Pokémon by identity when a move ends the battle.
 
-`spike/eval_battle.py` replays `battle_moves`, `wild_moves` and
-`wild_run_menu`. The oracle picks the highest expected damage using move power,
-the pret type chart and STAB. The last-move stub scored 3/3 legal and 0/3 oracle
-agreement; the first-move stub still scores 3/3 and 3/3 because all recorded
-states have Tackle as slot 1. Two states whose oracle is not slot 1 are still
-needed; the fixture battle on Route 7 is the intended source.
+Traded high-level Pokémon ignore orders without badges ("VENUSAUR ignored
+orders!"), so the synthetic field state also sets the eight badge flags; with
+them the copied party obeys. This is a test fixture, not normal progression.
+
+`spike/eval_battle.py` replays the three recorded states plus
+`synth3_venusaur_moves` and `synth3_nidoking_moves`, captured by starting a real
+wild Rattata battle from the synthetic field state and switching to Venusaur
+(oracle: Strength, slot 2) and Nidoking (oracle: Thunder, slot 4). The first-move
+stub now scores 5/5 legal and 3/5 oracle agreement, so it no longer matches the
+oracle on every state. A Nidoking Thunder can miss, but PP consumption still
+proves the tool call.
 
 ## Navigation (T3)
 
@@ -315,7 +327,8 @@ multi-map routing are untested. Object positions are static except the sign
 lady, so a moving NPC can cause a replan. Trainer battles are not handled as
 encounters. The fixture route from Celadon Condominiums 3F failed because no
 path exists in the generated grid from the room at (3, 9) to the stairs at
-(2, 2), so the fixture battle and the remaining T2b checks are still open.
+(2, 2). The 3F warp tiles also do not trigger when approached, so the endgame
+save could not be walked to Route 7; T2b used a synthetic field state instead.
 
 ## Milestone signals
 
@@ -424,19 +437,24 @@ All are gitignored. Normal states use
 - The choice detector is structural: an active 6x4 window. It was verified on
   the starter and nickname prompts; another dialogue with a 6x4 window could
   false-positive.
-- `gBattleCommunication` menu states were verified on the rival battle only;
-  wild battles and other trainer classes are untested.
+- `gBattleCommunication` menu states were verified on rival and wild battles;
+  other trainer classes are untested.
 - The classifier was checked on 35 named states, not on every menu (Pokédex,
   save, options) or every full-screen UI. The diploma screen labels `free`.
-- One wild battle was tested, against Pidgey. Multi-Pokémon wild battles, other
-  species, forced switches and the "use next POKeMON?" prompt are untested.
-- Nonzero status, PP Ups and enemy moves are not covered; status is all `OK` in
-  the recorded states and PP Ups are not modelled.
-- `switch` and `use_item` success paths are unverified because the current
-  party has one Pokémon and the bag is empty; their error paths are verified.
-- T2b still needs two battle states whose oracle is not move slot 1. The endgame
-  fixture has the party and items, but the generated map grid has no route from
-  its Condominiums 3F room to the stairs, so it could not reach Route 7.
+- Wild battles were tested against Pidgey and Rattata. Multi-Pokémon wild
+  battles, other species, forced switches and the "use next POKeMON?" prompt
+  are untested.
+- Nonzero status and enemy moves are not covered; status is all `OK` in the
+  recorded states. PP Ups are not modelled: `max_pp` is the base value, while
+  fixture PP can be higher (Cut 48/30).
+- `switch` and `use_item` success paths use a synthetic fixture party and a
+  copied Potion; they are not normal play. The fixture Condominiums 3F warp
+  tiles still do not trigger, so the endgame save could not be walked to Route
+  7. The badge flags were set in the synthetic field state because traded
+  level-100 Pokémon ignore orders without badges.
+- The two non-slot-1 oracle states come from real wild Rattata battles started
+  from the synthetic field state (Venusaur slot 2, Nidoking slot 4), not from
+  the endgame fixture.
 - T3 covers 15 early maps only; caves, water, multi-map routes and trainer
   battles on the way are untested. The fixture Condominiums route is the
   immediate map gap.

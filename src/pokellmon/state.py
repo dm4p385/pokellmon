@@ -318,6 +318,11 @@ def classify(save1: bytes, emu: Emu) -> str:
     if u8(save1, SB1_LOCATION) == 0 and u8(save1, SB1_LOCATION + 1) == 0:
         return "non_gameplay"
     if emu.read_u8(IN_BATTLE) & 0x02:
+        callback = emu.read_u32(GMAIN_CALLBACK2)
+        if callback == CB2_PARTY_MENU:
+            return "party_menu"
+        if callback == CB2_BAG_MENU:
+            return "bag_menu"
         battle_state = emu.read_u8(BATTLE_COMMUNICATION)
         if battle_state == BATTLE_ACTION_MENU_STATE:
             return "battle_menu"

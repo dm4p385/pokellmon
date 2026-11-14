@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .data import ITEMS
 from .emu import Emu
-from .state import BATTLE_TYPE_FLAGS, read_state
+from .state import BATTLE_TYPE_FLAGS, CB2_PARTY_MENU, read_state
 
 BATTLE_TYPE_TRAINER = 1 << 3
 
@@ -36,12 +36,22 @@ class Tools:
         player = battle.get("player") if battle else None
         return player["moves"] if player else []
 
+    @staticmethod
+    def _same_mon(left: dict, right: dict) -> bool:
+        return (left["species"], left["level"], left["max_hp"]) == (
+            right["species"], right["level"], right["max_hp"])
+
     def _settle_battle(self) -> dict:
         """Advance battle text until the next menu, choice, or free movement."""
         for _ in range(40):
             state = self._state()
             if state["situation"] in ("battle_menu", "battle_moves", "choice", "free"):
                 return state
+            if state["situation"] == "party_menu":
+                # After an item is used, the party screen shows the result and
+                # needs another A to return to the battle text.
+                self._tap("a", 90)
+                continue
             if state["situation"] != "battle":
                 return state
             self._tap("a", 90)
@@ -61,6 +71,7 @@ class Tools:
             return f"error: move slot {move_slot} has no PP"
         before_pp = move["pp"]
         battle = state["battle"]
+        player = battle.get("player")
         before_enemy = battle["enemy"]["hp"] if battle.get("enemy") else None
 
         if state["situation"] == "battle_menu":
@@ -80,7 +91,12 @@ class Tools:
         settled = self._settle_battle()
         after_moves = self._battle_moves(settled)
         if not after_moves:
-            after_moves = settled["party"][0]["moves"] if settled["party"] else []
+            # The move can end the battle; gPlayerParty no longer lists the
+            # active Pokémon first, so look it up by identity instead of slot 0.
+            for mon in settled["party"]:
+                if self._same_mon(mon, player):
+                    after_moves = mon["moves"]
+                    break
         if len(after_moves) < move_slot or after_moves[move_slot - 1]["pp"] >= before_pp:
             return f"error: move slot {move_slot} did not consume PP"
 
@@ -129,9 +145,23 @@ class Tools:
         self._reset_action_cursor()
         self._tap("down")  # POKeMON is bottom-left
         self._tap("a", 120)
-        step = "down" if party_slot - 1 > active else "up"
-        for _ in range(abs(party_slot - 1 - active)):
-            self._tap(step)
+        screen = self._state()
+        if screen["callback2"] != CB2_PARTY_MENU:
+            return "error: the party screen did not open"
+        # The battle party screen puts the active Pokémon in the summary panel
+        # (cursor position 0) and the bench in save order below it.
+        display = screen["party"]
+        position = next(
+            (i for i, mon in enumerate(display) if self._same_mon(mon, target)),
+            None,
+        )
+        if position is None:
+            return "error: could not find the target in the party screen"
+        for _ in range(position):
+            self._tap("down")
+        self._tap("a", 120)
+        # The selected Pokémon opens a SHIFT / SUMMARY / CANCEL menu; SHIFT is
+        # the first entry.
         self._tap("a", 120)
         settled = self._settle_battle()
         after_player = settled["battle"]["player"] if settled.get("battle") else None
@@ -157,6 +187,11 @@ class Tools:
         if target not in ("active", "enemy") and not (isinstance(target, int) and 1 <= target <= 6):
             return f"error: invalid target {target!r}"
         before_quantity = slots[index]["quantity"]
+        target_mon = None
+        if isinstance(target, int):
+            if target > len(state["party"]):
+                return f"error: party slot {target} is not available"
+            target_mon = state["party"][target - 1]
         self._reset_action_cursor()
         self._tap("right")  # BAG is top-right
         self._tap("a", 120)
@@ -164,11 +199,24 @@ class Tools:
         for _ in range(index):
             self._tap("down")
         self._tap("a", 100)
-        if isinstance(target, int):
-            self._tap("up")
-            for _ in range(target - 1):
+        self._tap("up")  # USE is the first entry in the item submenu
+        self._tap("a", 120)
+        if target_mon is None:
+            self._tap("a", 120)  # the active Pokémon is the default target
+        else:
+            screen = self._state()
+            if screen["callback2"] != CB2_PARTY_MENU:
+                return "error: the party target screen did not open"
+            display = screen["party"]
+            position = next(
+                (i for i, mon in enumerate(display) if self._same_mon(mon, target_mon)),
+                None,
+            )
+            if position is None:
+                return "error: could not find the target in the party screen"
+            for _ in range(position):
                 self._tap("down")
-            self._tap("a", 100)
+            self._tap("a", 120)
         settled = self._settle_battle()
         after = self._state()
         after_slots = after["bag"]["items"]
