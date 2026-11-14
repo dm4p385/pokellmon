@@ -12,7 +12,10 @@ readable and were checked against screenshots or before/after events.
 Field dialogue and inventory are readable as well; inventory is item ids and
 quantities, so names need a lookup table. A situation classifier now separates
 free movement, dialogue, yes/no choice boxes, START/party/bag menus, battle,
-the action menu and the move list on all 27 named states. Brock's badge flag is
+the action menu and the move list on all 35 named states. A wild battle was
+checked through intro, action menu, move list, faint, run and return. The tool
+layer handles fight, run, advance and choose with hash-checked error paths, and
+an offline battle eval runs against recorded states. Brock's badge flag is
 source-verified and has a positive control, but its flip was not observed at
 runtime (see Limitations).
 
@@ -143,7 +146,7 @@ Rules, in order:
    - otherwise -> `dialogue`.
 5. otherwise -> `free`.
 
-Verified labels: 27 named states, each against its screenshot. `adv_3` (starter
+Verified labels: 35 named states, each against its screenshot. `adv_3` (starter
 yes/no) and `dialogue_yesno` (nickname yes/no) now label `choice`; `battle_menu`
 is FIGHT/BAG/POKeMON/RUN and `battle_moves` is the move list. `menu_start`,
 `menu_party` and `fixture_bag` label `menu`, `party_menu` and `bag_menu`.
@@ -169,6 +172,88 @@ the starter and nickname prompts; another dialogue with a 6x4 window could
 false-positive. `gBattleCommunication` was verified on the rival battle, not on
 wild battles or every trainer class. A full-screen menu such as the diploma
 labels `free`; that is outside the early-game action set.
+
+## Wild battle check (T0)
+
+A wild Pidgey was fought on Route 1 from `post_battle_free`. All labels held:
+
+| State | Situation | `gBattleCommunication[0]` | Notes |
+|---|---|---|---|
+| `wild_intro` | `battle` | 0 | Pidgey Lv3, 16/16; battle intro |
+| `wild_menu` | `battle_menu` | 1 | FIGHT/BAG/POKeMON/RUN |
+| `wild_moves` | `battle_moves` | 2 | Tackle/Growl, PP 35/35 |
+| `wild_faint` | `battle` | 4 | enemy HP 0/16, move text |
+| `wild_run_menu` | `battle_menu` | 1 | RUN selected on a second Pidgey |
+| `wild_run` | `battle` | 4 | "Got away safely!" |
+| `wild_free` | `free` | 4 | back on Route 1 |
+| `wild_run_free` | `free` | 4 | back on Route 1 after running |
+
+Wild and rival battles use the same action/move menu states. Faint and run text
+stay `battle`; no new label was needed. The "use next POKeMON?" prompt was not
+exercised because the party only has Bulbasaur. No `choice` prompt appeared in
+the wild battle, so the 6x4 heuristic has no new counterexample.
+
+## Battle state (T1)
+
+`gBattleMons` is at `0x02023BE4`; the player is slot 0 and the enemy is the next
+`0x58`-byte slot. `BattlePokemon` offsets:
+
+| Field | Offset |
+|---|---|
+| species | `0x00` |
+| moves (4 x u16) | `0x0C` |
+| PP (4 x u8) | `0x24` |
+| HP | `0x28` |
+| level | `0x2A` |
+| max HP | `0x2C` |
+| status1 | `0x4C` |
+
+Own moves and PP also decode from the party box attacks substruct
+(`SUBSTRUCT_ORDER[personality % 24][1]`): moves at substruct `+0`, PP at `+8`.
+The party `status` field is at `+0x50`.
+
+Checked values:
+
+| State | Player | Enemy |
+|---|---|---|
+| `rival_battle` | Bulbasaur Lv5 21/21, Tackle 35/35, Growl 40/40 | Charmander Lv5 18/18 |
+| `battle_moves` | Bulbasaur Lv5 17/21, Tackle 33/35 | Charmander Lv5 10/18 |
+| `wild_moves` | Bulbasaur Lv6 23/23, Tackle 35/35 | Pidgey Lv3 16/16 |
+| `wild_run_menu` | Bulbasaur Lv6 10/23, Tackle 31/35 | Pidgey Lv2 13/13 |
+| `wild_faint` | Bulbasaur Lv6 10/23 | Pidgey Lv3 0/16 |
+
+Screenshots match species, level, player HP, enemy HP bar and PP. The enemy
+slot layout and PP fields are confirmed on the rival and wild states. Status was
+`OK` everywhere; nonzero status logic is source-verified only. Enemy moves are
+deliberately not read (hidden information), and PP Ups are not modelled.
+
+`src/pokellmon/data.py` is generated from pret by `spike/gen_data.py`: 411
+species (name, types), 355 moves (name, type, power, PP, accuracy, effect), 374
+item names, and 110 type-chart entries with `type_multiplier()` and
+`stab_multiplier()`.
+
+## Tool layer and offline eval (T2)
+
+`src/pokellmon/tools.py` provides `fight`, `switch`, `use_item`, `run` and
+`advance`, plus `choose` for yes/no. Illegal calls return an error string
+before touching the emulator; `spike/tool_check.py` verifies that the RAM hash
+is unchanged.
+
+Verified legal flows:
+
+- `advance` on battle text and field dialogue
+- `fight` from the action menu and from the move list
+- `run` in a wild battle, returning "Got away safely!"
+- `choose` yes on the starter prompt and no on the nickname prompt
+
+`switch` and `use_item` success paths are implemented but unverified: the
+current party has one Pokémon and the bag is empty. Their legality and error
+paths are verified, including refusing to run from a trainer battle.
+
+`spike/eval_battle.py` replays `battle_moves`, `wild_moves` and
+`wild_run_menu`. The oracle picks the highest expected damage using move power,
+the pret type chart and STAB. The last-move stub scored 3/3 legal and 0/3 oracle
+agreement; the first-move stub scored 3/3 and 3/3.
 
 ## Milestone signals
 
@@ -258,6 +343,14 @@ All are gitignored. Normal states use
 | `after_start_close` | 3442 | free | Celadon Condominiums 3F | 3,9 | 6 | START menu closed |
 | `after_party_close` | 3694 | menu | Celadon Condominiums 3F | 3,9 | 6 | party closed, back to START |
 | `after_bag_close` | 3736 | menu | Celadon Condominiums 3F | 3,9 | 6 | bag closed, back to START |
+| `wild_intro` | 33881 | battle | Route 1 | 13,39 | 1 | Pidgey Lv3 intro |
+| `wild_menu` | 34221 | battle_menu | Route 1 | 13,39 | 1 | wild action menu |
+| `wild_moves` | 34351 | battle_moves | Route 1 | 13,39 | 1 | Tackle/Growl |
+| `wild_faint` | 36271 | battle | Route 1 | 13,39 | 1 | Pidgey 0/16 |
+| `wild_run_menu` | 38173 | battle_menu | Route 1 | 12,39 | 1 | RUN selected, Pidgey Lv2 |
+| `wild_run` | 38303 | battle | Route 1 | 12,39 | 1 | "Got away safely!" |
+| `wild_free` | 37121 | free | Route 1 | 13,39 | 1 | back to overworld |
+| `wild_run_free` | 38613 | free | Route 1 | 12,39 | 1 | back to overworld |
 
 ## Limitations and unverified items
 
@@ -271,9 +364,14 @@ All are gitignored. Normal states use
   false-positive.
 - `gBattleCommunication` menu states were verified on the rival battle only;
   wild battles and other trainer classes are untested.
-- The classifier was checked on 27 named states, not on every menu (Pokédex,
+- The classifier was checked on 35 named states, not on every menu (Pokédex,
   save, options) or every full-screen UI. The diploma screen labels `free`.
-- Wild battles and trainer battles other than the rival were not tested.
+- One wild battle was tested, against Pidgey. Multi-Pokémon wild battles, other
+  species, forced switches and the "use next POKeMON?" prompt are untested.
+- Nonzero status, PP Ups and enemy moves are not covered; status is all `OK` in
+  the recorded states and PP Ups are not modelled.
+- `switch` and `use_item` success paths are unverified because the current
+  party has one Pokémon and the bag is empty; their error paths are verified.
 - Party decoding is verified on 7 species, not all 386.
 - Save-file parsing was not implemented; the fixture was loaded through mGBA.
 - Addresses are for US v1.0 only. Other revisions will differ.
@@ -296,6 +394,10 @@ PYTHONPATH=src .venv/bin/python -m pokellmon.emu \
   --rom "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 
 .venv/bin/python spike/determinism.py --replay both --runs 5
+
+.venv/bin/python spike/gen_data.py
+.venv/bin/python spike/tool_check.py
+.venv/bin/python spike/eval_battle.py
 ```
 
 The ROM, saves, states and `scratch/` are gitignored and must not be published.

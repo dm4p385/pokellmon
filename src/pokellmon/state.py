@@ -8,6 +8,7 @@ read through the pointers.
 
 from __future__ import annotations
 
+from .data import ITEMS, MOVES, SPECIES
 from .emu import Emu
 
 # IWRAM globals, fixed for US v1.0.
@@ -28,6 +29,16 @@ SB2_ENCRYPTION_KEY = 0xF20
 
 PARTY_SIZE = 6
 POKEMON_SIZE = 0x64
+BATTLE_MONS = 0x02023BE4
+BATTLE_MON_SIZE = 0x58
+BATTLE_TYPE_FLAGS = 0x02022B4C
+MON_STATUS = 0x50
+BATTLE_MON_MOVES = 0x0C
+BATTLE_MON_PP = 0x24
+BATTLE_MON_HP = 0x28
+BATTLE_MON_LEVEL = 0x2A
+BATTLE_MON_MAX_HP = 0x2C
+BATTLE_MON_STATUS = 0x4C
 
 # The live party lives outside the save block. SaveBlock1.playerParty stayed
 # empty after the starter was received; read the live array during play.
@@ -135,12 +146,107 @@ def read_save_block(emu: Emu, pointer_address: int) -> bytes:
     return emu.read_bytes(pointer, 0x4000)
 
 
-def party_species(box: bytes) -> int:
+def decrypted_secure(box: bytes) -> tuple[int, bytes]:
     personality = u32(box, MON_PERSONALITY)
     key = personality ^ u32(box, MON_OT_ID)
-    secure = [u32(box, MON_SECURE + i * 4) ^ key for i in range(12)]
+    words = [(u32(box, MON_SECURE + i * 4) ^ key).to_bytes(4, "little") for i in range(12)]
+    return personality, b"".join(words)
+
+
+def party_species(box: bytes) -> int:
+    personality, secure = decrypted_secure(box)
     growth = SUBSTRUCT_ORDER[personality % 24][0]
-    return secure[growth * 3] & 0xFFFF
+    return u16(secure, growth * 12)
+
+
+def status_label(status: int) -> str:
+    if status & 0x7:
+        return "SLEEP"
+    for bit, label in (
+        (0x8, "POISON"), (0x10, "BURN"), (0x20, "FREEZE"),
+        (0x40, "PARALYSIS"), (0x80, "TOXIC"),
+    ):
+        if status & bit:
+            return label
+    return "OK"
+
+
+def parse_mon(mon: bytes) -> dict:
+    personality, secure = decrypted_secure(mon)
+    order = SUBSTRUCT_ORDER[personality % 24]
+    species = u16(secure, order[0] * 12)
+    attacks = order[1]
+    moves = []
+    for index in range(4):
+        move_id = u16(secure, attacks * 12 + index * 2)
+        if move_id == 0:
+            continue
+        move = MOVES.get(move_id, {})
+        moves.append({
+            "id": move_id,
+            "name": move.get("name", "?"),
+            "type": move.get("type", ""),
+            "power": move.get("power", 0),
+            "pp": u8(secure, attacks * 12 + 8 + index),
+            "max_pp": move.get("pp", 0),
+        })
+    status = u32(mon, MON_STATUS)
+    info = SPECIES.get(species, {})
+    return {
+        "species": species,
+        "name": info.get("name"),
+        "types": info.get("types", ()),
+        "nickname": decode_text(mon[MON_NICKNAME:MON_NICKNAME + 10]),
+        "level": u8(mon, MON_LEVEL),
+        "hp": u16(mon, MON_HP),
+        "max_hp": u16(mon, MON_MAX_HP),
+        "status": status,
+        "status_label": status_label(status),
+        "moves": moves,
+    }
+
+
+def parse_battle_mon(emu: Emu, address: int, include_moves: bool) -> dict | None:
+    species = emu.read_u16(address)
+    if species == 0:
+        return None
+    info = SPECIES.get(species, {})
+    moves = []
+    if include_moves:
+        for index in range(4):
+            move_id = emu.read_u16(address + BATTLE_MON_MOVES + index * 2)
+            if move_id == 0:
+                continue
+            move = MOVES.get(move_id, {})
+            moves.append({
+                "id": move_id,
+                "name": move.get("name", "?"),
+                "type": move.get("type", ""),
+                "power": move.get("power", 0),
+                "pp": emu.read_u8(address + BATTLE_MON_PP + index),
+                "max_pp": move.get("pp", 0),
+            })
+    status = emu.read_u32(address + BATTLE_MON_STATUS)
+    return {
+        "species": species,
+        "name": info.get("name"),
+        "types": info.get("types", ()),
+        "level": emu.read_u8(address + BATTLE_MON_LEVEL),
+        "hp": emu.read_u16(address + BATTLE_MON_HP),
+        "max_hp": emu.read_u16(address + BATTLE_MON_MAX_HP),
+        "status": status,
+        "status_label": status_label(status),
+        "moves": moves,
+    }
+
+
+def read_battle(emu: Emu) -> dict | None:
+    if not (emu.read_u8(IN_BATTLE) & 0x02):
+        return None
+    return {
+        "player": parse_battle_mon(emu, BATTLE_MONS, True),
+        "enemy": parse_battle_mon(emu, BATTLE_MONS + BATTLE_MON_SIZE, False),
+    }
 
 
 def read_live_party(emu: Emu) -> list[dict]:
@@ -153,16 +259,6 @@ def read_live_party(emu: Emu) -> list[dict]:
             break
         party.append(parse_mon(mon))
     return party
-
-
-def parse_mon(mon: bytes) -> dict:
-    return {
-        "species": party_species(mon),
-        "nickname": decode_text(mon[MON_NICKNAME:MON_NICKNAME + 10]),
-        "level": u8(mon, MON_LEVEL),
-        "hp": u16(mon, MON_HP),
-        "max_hp": u16(mon, MON_MAX_HP),
-    }
 
 
 def read_flag(save1: bytes, flag_id: int) -> bool:
@@ -186,7 +282,7 @@ def read_bag(save1: bytes, save2: bytes) -> dict[str, list[dict]]:
             if item == 0:
                 break
             quantity = u16(save1, offset + index * 4 + 2) ^ key
-            slots.append({"item": item, "quantity": quantity})
+            slots.append({"item": item, "name": ITEMS.get(item, "?"), "quantity": quantity})
         bag[name] = slots
     return bag
 
@@ -260,6 +356,7 @@ def read_state(emu: Emu) -> dict:
         "gender": u8(save2, SB2_GENDER),
         "rival_name": decode_text(save1[SB1_RIVAL_NAME:SB1_RIVAL_NAME + 8]),
         "party": read_live_party(emu),
+        "battle": read_battle(emu),
         "bag": read_bag(save1, save2),
         "in_battle": bool(emu.read_u8(IN_BATTLE) & 0x02),
         "situation": classify(save1, emu),

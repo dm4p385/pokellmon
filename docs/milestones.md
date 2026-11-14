@@ -82,10 +82,49 @@ These are secondary and are reported beside the ladder:
   unperturbed run.
 - **Objective tracking**: oracle-owned at first; not scored as model skill.
 
+## Arms and claims (draft, not yet agreed in detail)
+
+Harness levels:
+
+- **L0 raw**: the model sees what the emulator shows (screenshot) and presses
+  buttons. No state text, no high-level tools, no legality checks, no memory
+  store. Whether Qwen3.5-4B accepts images is unverified; if not, L0 runs for
+  frontier models only.
+- **L1 state and buttons** (optional, cheap models only): state text plus raw
+  button presses. Shows which part of the harness matters.
+- **L2 full harness**: state text, high-level tools, legality checks, memory
+  (`docs/situation-spec.md`).
+
+| Arm | L0 | L1 | L2 |
+|---|---|---|---|
+| Scripted oracle (ceiling reference) | - | - | yes |
+| Frontier model(s), one or two, budget-capped | yes | - | yes |
+| Qwen3.5-4B base, prompted | yes | optional | yes |
+| Qwen3.5-4B base, best-of-N plus validator | - | - | yes |
+| Qwen3.5-4B SFT | - | - | yes |
+
+Claims registered in advance:
+
+1. **Primary:** Qwen SFT at L2 against Qwen base at L2: change in highest
+   checkpoint, H1-H5, and cost per milestone.
+2. **Gap to frontier:** the SFT result as a share of the frontier L2 result,
+   with cost per milestone for both. The project does not claim the small model
+   beats the frontier model.
+3. **Harness lift:** L2 minus L0 for each model. Hypothesis, not a claim: the
+   lift is larger for the small model.
+
+Sample sizes: local arms run several seeds (at least 5, to be confirmed).
+Frontier arms run once or twice because of cost, so their results are reported
+as single observations, not rates.
+
+Open: if the oracle picks the starter in every L2 run, H1 is free there, but
+L0 arms must choose for themselves. Decide how to compare H1 across levels.
+
 ## Budget and retry protocol
 
 Placeholder numbers, not yet discussed or agreed with the user. Decide them
-after a pilot run and before the first baseline:
+after a pilot run and before the first baseline. The sample-size note above
+supersedes "one attempt per arm" for local arms:
 
 - One attempt per arm per start state for the headline.
 - Maximum 3,000 tool calls and 1.5M model tokens per attempt.
