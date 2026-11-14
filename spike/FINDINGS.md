@@ -370,6 +370,50 @@ sideways while polling the map id. Verified fixture route (screenshots
 | 1F to Celadon City | entered (3, 6) at (30, 11) |
 | Celadon City to Route 7 | entered (3, 25) at (0, 2) |
 
+## Route evidence (Task B)
+
+Runtime evidence used saved checkpoints rather than one continuous
+playthrough. Checkpoints under `states/` (gitignored):
+
+| Checkpoint | Observed |
+|---|---|
+| `route_04_starter` | Oak's lab; `FLAG_SYS_POKEMON_GET` true; Bulbasaur level 5 |
+| `route_05_rival` | `FLAG_BEAT_RIVAL_IN_OAKS_LAB` true; Bulbasaur level 6, healed |
+| `route_06_viridian` | Viridian City `(3, 1)` at `(25, 39)` |
+| `route_06b_oldman_block` | Viridian at `(21, 12)`, old man var 0 |
+| `route_07_mart_parcel` | Viridian Mart `(5, 3)`, Oak's Parcel in the key items |
+| `route_08_parcel_delivered` | `FLAG_SYS_POKEDEX_GET` true, old man var 1, 5 Poké Balls |
+| `route_09_route2` | Route 2 `(3, 20)` at `(11, 79)` after delivery |
+| `debug_forest` | Viridian Forest `(1, 0)` |
+| `debug_pewter` | Pewter City `(3, 2)` |
+| `route_17_gym` | Pewter Gym `(6, 2)` |
+| `debug_healed` | Viridian Pokémon Center heal; party full |
+| `debug_brock_done` | Pewter Gym `(6, 6)`; `0x820` and `0x4B0` true; Bulbasaur level 14 |
+
+The parcel is required. While `VAR_MAP_SCENE_VIRIDIAN_CITY_OLD_MAN` is 0, the
+tile at `(22, 11)` is a coord event running
+`ViridianCity_EventScript_RoadBlocked` ("This is private property"), which locks
+the player and walks them back down. The old man's object is at `(21, 11)`, but
+the coord event is the real gate. A collision-grid-only bypass looked possible;
+the runtime check proved it is not. `walk_to_map("Route 2")` fails before the
+parcel and succeeds after delivery.
+
+The continuous route run failed after Route 2. `heal_center` called the Pokémon
+Center directly from Route 2, but `walk_to_map` is one hop per call, so it never
+entered Viridian or the Center; the grind loop repeated heal attempts (about
+16,500 calls) without restoring HP. It then reached Pewter at level 8, lost to
+Camper Liam, and whited out. The whiteout put the player at the Pewter Pokémon
+Center `(6, 5)` at `(7, 4)`, classifier `free`, party healed to full; the badge
+and defeated flags stayed false. The debug checkpoint at level 13-14 beat Liam
+and Brock. The failed 16,899-call log is not an oracle budget; the valid
+pre-loop stages were 87 calls to the rival, 91 to Viridian, 203 through the
+parcel, and 208 to Route 2. A corrected route should be about 400-500 calls.
+
+Grinding: 20 wild battles in about 30 seconds took Bulbasaur from level 8 to 11
+(Vine Whip at 10), with two Viridian Center heals. The Brock checkpoint used
+level 13-14 after Liam and the forest trainer. All route runs used
+`Emu(strict=True)`; no memory writes or snapshots.
+
 ## Milestone signals
 
 | Milestone | Predicate | Evidence |

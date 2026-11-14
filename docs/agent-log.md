@@ -28,6 +28,44 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Task B, route evidence via checkpoints
+
+**Status:** done for the milestone evidence; the continuous route run is not retried (shortcut directive)
+
+**What I did:** Ran the continuous bedroom-to-Brock route to see where it stood. It reached Viridian, the parcel, Route 2, the forest and Pewter, then lost to Camper Liam at level 8 after a heal-helper bug. Switched to the saved checkpoints for the milestone evidence, checked the parcel gate in pret, removed the invalid skip-parcel shortcut, and fixed the heal helper to go through the city before the Pokémon Center. Added `old_man_var` to the state and the old man's tile to the navigator's dynamic objects.
+
+**What I verified:**
+- H1/H2: `route_04_starter` and `route_05_rival` show the starter and rival flags true.
+- H3: Viridian `(3, 1)` observed; checkpoint `route_06_viridian`.
+- H4: Pewter `(3, 2)` observed; checkpoint `debug_pewter` and `route_15_pewter`.
+- H5/C14: `debug_brock_done` has `FLAG_BADGE01_GET` (`0x820`) and `FLAG_DEFEATED_BROCK` (`0x4B0`) true; Bulbasaur level 14.
+- C7-C13: Route 1, Viridian, Viridian Center heal, Viridian Forest, Route 2 after the forest, Pewter, Pewter Gym all observed in the route/debug checkpoints.
+- The parcel is required: at old man var 0, `(22, 11)` is a coord event (`ViridianCity_EventScript_RoadBlocked`, "This is private property") that locks the player and walks them back. The collision-grid bypass is not usable. `walk_to_map("Route 2")` fails before the parcel and succeeds after delivery.
+- Whiteout: after losing to Liam at level 8, the player ended at the Pewter Pokémon Center 1F `(6, 5)` at `(7, 4)`, classifier `free`, party healed to full, flags still false.
+- Grinding: 20 wild battles in about 30 seconds took Bulbasaur from level 8 to 11 (Vine Whip at 10), with two Viridian Center heals. The Brock checkpoint used level 13-14.
+- Strict mode: all route/checkpoint runs used `Emu(strict=True)`; no memory writes or snapshots.
+
+**What I guessed or did not verify:**
+- The corrected continuous route was not re-run. The failed run's 16,899 calls are inflated by the heal loop (about 16,500 calls); the valid pre-loop stages were 87 calls to the rival, 91 to Viridian, 203 through the parcel, and 208 to Route 2. A corrected route should be about 400-500 calls.
+- The full-run Liam loss was a leveling/driver issue, not a buttons-only or game blocker; the debug run at level 13-14 won.
+- The old man dynamic-object block is retained for path planning, but the coord event is the real gate.
+- The route log from the failed run is not kept as evidence; the checkpoint table in `spike/FINDINGS.md` is the evidence.
+
+**Surprises:**
+- The apparent one-tile bypass around the old man is a script trap, not a map shortcut. The wiki-level "deliver the parcel" answer is correct here.
+- `walk_to_map` is one hop per call; the heal helper initially tried Route 2 → Pokémon Center directly and looped without healing.
+- The whiteout location is the last Pokémon Center (Pewter), not the lab or bedroom.
+
+**Decisions I need from the user:** none for the milestone evidence. If a continuous route log is wanted later, the heal fix and a level-11+ grind are ready.
+
+**Files changed:**
+- Code: `src/pokellmon/state.py`, `src/pokellmon/navigation.py`, `spike/route_to_brock.py`.
+- Docs: `spike/FINDINGS.md`, `docs/milestones.md`, `docs/agent-log.md`.
+- States and the failed route log are under `states/` and `spike/routes/` (gitignored/removed).
+- `STATUS.md` was not edited.
+
+**Next, if told to continue:** do not start T5 or another task until told.
+
 ## 2026-11-15: Task A, buttons-only tool layer
 
 **Status:** done

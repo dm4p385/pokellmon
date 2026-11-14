@@ -72,11 +72,25 @@ class Tools:
         before_pp = move["pp"]
         battle = state["battle"]
         player = battle.get("player")
+        party = state["party"]
+        party_index = None
+        if player:
+            for index, mon in enumerate(party):
+                if (mon["species"], mon["level"], mon["hp"], mon["max_hp"]) == (
+                        player["species"], player["level"], player["hp"], player["max_hp"]):
+                    party_index = index
+                    break
         before_enemy = battle["enemy"]["hp"] if battle.get("enemy") else None
 
         if state["situation"] == "battle_menu":
+            # The action menu can be visible for a few frames before it takes
+            # input; a short settle avoids opening FIGHT too early.
+            self.emu.step(30)
             self._reset_action_cursor()
             self._tap("a", 60)
+            if self._state()["situation"] != "battle_moves":
+                self.emu.step(40)
+                self._tap("a", 60)
             if self._state()["situation"] != "battle_moves":
                 return "error: could not open the move list"
 
@@ -91,12 +105,18 @@ class Tools:
         settled = self._settle_battle()
         after_moves = self._battle_moves(settled)
         if not after_moves:
-            # The move can end the battle; gPlayerParty no longer lists the
-            # active Pokémon first, so look it up by identity instead of slot 0.
-            for mon in settled["party"]:
-                if self._same_mon(mon, player):
+            # The move can end the battle. Level-ups change level and max HP,
+            # so use the party slot captured before the move, not identity.
+            party = settled["party"]
+            if party_index is not None and party_index < len(party):
+                mon = party[party_index]
+                if player and mon["species"] == player["species"]:
                     after_moves = mon["moves"]
-                    break
+            if not after_moves and player:
+                for mon in party:
+                    if mon["species"] == player["species"]:
+                        after_moves = mon["moves"]
+                        break
         if len(after_moves) < move_slot or after_moves[move_slot - 1]["pp"] >= before_pp:
             return f"error: move slot {move_slot} did not consume PP"
 

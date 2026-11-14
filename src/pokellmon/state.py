@@ -67,6 +67,9 @@ SUBSTRUCT_ORDER = [
 FLAG_BEAT_RIVAL_IN_OAKS_LAB = 0x258
 FLAG_BADGE01_GET = 0x820
 FLAG_SYS_POKEMON_GET = 0x828
+FLAG_SYS_POKEDEX_GET = 0x829
+FLAG_DEFEATED_BROCK = 0x4B0
+VAR_VIRIDIAN_OLD_MAN = 0x4051
 
 MAP_NAMES = {
     (1, 0): "Viridian Forest",
@@ -357,6 +360,7 @@ def read_state(emu: Emu) -> dict:
         "y": u16(save1, SB1_POS + 2),
         "warp_x": u16(save1, SB1_LOCATION + 4),
         "warp_y": u16(save1, SB1_LOCATION + 6),
+        "old_man_var": read_var(save1, VAR_VIRIDIAN_OLD_MAN),
         "player_name": decode_text(save2[SB2_PLAYER_NAME:SB2_PLAYER_NAME + 8]),
         "gender": u8(save2, SB2_GENDER),
         "rival_name": decode_text(save1[SB1_RIVAL_NAME:SB1_RIVAL_NAME + 8]),
@@ -374,7 +378,9 @@ def read_state(emu: Emu) -> dict:
         "text_active": text_state != 0,
         "flags": {
             "starter": read_flag(save1, FLAG_SYS_POKEMON_GET),
+            "pokedex": read_flag(save1, FLAG_SYS_POKEDEX_GET),
             "rival_completed": read_flag(save1, FLAG_BEAT_RIVAL_IN_OAKS_LAB),
+            "defeated_brock": read_flag(save1, FLAG_DEFEATED_BROCK),
             "brock_beaten": read_flag(save1, FLAG_BADGE01_GET),
         },
         "badges": [read_flag(save1, FLAG_BADGE01_GET + i) for i in range(8)],

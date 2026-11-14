@@ -51,6 +51,15 @@ class Navigator:
         # After the starter, the sign lady stands at (12, 2) in Pallet Town.
         if (state["map_group"], state["map_num"]) == (3, 0) and state["flags"]["starter"]:
             return {(12, 2)}
+        # The Viridian old man blocks the road until the parcel is delivered;
+        # once standing by the road he still occupies (21, 8). The road is two
+        # tiles wide here, so a planner that knows his tile can step around him.
+        if (state["map_group"], state["map_num"]) == (3, 1):
+            old_man = state.get("old_man_var", 2)
+            if old_man == 0:
+                return {(21, 11)}
+            if old_man == 1:
+                return {(21, 8)}
         return set()
 
     def _blocked(self, mapdata: dict, x: int, y: int, target: tuple[int, int],
