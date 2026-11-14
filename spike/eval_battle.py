@@ -70,7 +70,7 @@ def main() -> None:
         stub = stub_slot(player, args.policy)
         emu.load_state(name)
         result = tools.fight(stub)
-        ok = result is None
+        ok = result.startswith("ok:")
         legal += ok
         agree += stub == oracle
         oracle_name = player["moves"][oracle - 1]["name"]
@@ -78,7 +78,7 @@ def main() -> None:
         print(
             f"{name:14} oracle {oracle}:{oracle_name:8} "
             f"stub {stub}:{stub_name:8} legal={ok} "
-            f"error={result!r}"
+            f"result={result!r}"
         )
     total = len(args.states)
     print(f"policy {args.policy}: legal {legal}/{total}, oracle agreement {agree}/{total}")

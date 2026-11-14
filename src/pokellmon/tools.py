@@ -1,7 +1,8 @@
 """Model-facing tools for FireRed.
 
-Each method returns None on success and an error string on an illegal call.
-Illegal calls do not touch the emulator, so the RAM hash is unchanged.
+Success returns a short ``ok:`` result string describing the observed effect.
+An illegal call returns an ``error:`` string before touching the emulator, so
+the RAM hash is unchanged.
 """
 
 from __future__ import annotations
@@ -30,52 +31,90 @@ class Tools:
         self._tap("up")
         self._tap("left")
 
+    def _battle_moves(self, state: dict) -> list[dict]:
+        battle = state.get("battle")
+        player = battle.get("player") if battle else None
+        return player["moves"] if player else []
+
+    def _settle_battle(self) -> dict:
+        """Advance battle text until the next menu, choice, or free movement."""
+        for _ in range(40):
+            state = self._state()
+            if state["situation"] in ("battle_menu", "battle_moves", "choice", "free"):
+                return state
+            if state["situation"] != "battle":
+                return state
+            self._tap("a", 90)
+        return self._state()
+
     # -- battle -----------------------------------------------------------
 
-    def fight(self, move_slot: int) -> str | None:
+    def fight(self, move_slot: int) -> str:
         state = self._state()
         if state["situation"] not in ("battle_menu", "battle_moves"):
-            return "fight is only legal in the battle action or move menu"
-        battle = state["battle"]
-        moves = battle["player"]["moves"] if battle and battle.get("player") else []
+            return "error: fight is only legal in the battle action or move menu"
+        moves = self._battle_moves(state)
         if not 1 <= move_slot <= len(moves):
-            return f"move slot {move_slot} is not available"
-        if moves[move_slot - 1]["pp"] <= 0:
-            return f"move slot {move_slot} has no PP"
+            return f"error: move slot {move_slot} is not available"
+        move = moves[move_slot - 1]
+        if move["pp"] <= 0:
+            return f"error: move slot {move_slot} has no PP"
+        before_pp = move["pp"]
+        battle = state["battle"]
+        before_enemy = battle["enemy"]["hp"] if battle.get("enemy") else None
+
         if state["situation"] == "battle_menu":
             self._reset_action_cursor()
             self._tap("a", 60)
             if self._state()["situation"] != "battle_moves":
-                return "could not open the move list"
+                return "error: could not open the move list"
+
         self._tap("up")
         self._tap("left")
-        for _ in range(move_slot - 1):
+        if move_slot in (2, 4):
+            self._tap("right")
+        if move_slot in (3, 4):
             self._tap("down")
         self._tap("a", 90)
-        return None
 
-    def run(self) -> str | None:
+        settled = self._settle_battle()
+        after_moves = self._battle_moves(settled)
+        if not after_moves:
+            after_moves = settled["party"][0]["moves"] if settled["party"] else []
+        if len(after_moves) < move_slot or after_moves[move_slot - 1]["pp"] >= before_pp:
+            return f"error: move slot {move_slot} did not consume PP"
+
+        enemy = settled["battle"]["enemy"] if settled.get("battle") else None
+        after_enemy = enemy["hp"] if enemy else None
+        enemy_text = f"{before_enemy}->{after_enemy}" if before_enemy is not None else "gone"
+        return (
+            f"ok: used {move['name']} (PP {after_moves[move_slot - 1]['pp']}/{move['max_pp']}); "
+            f"enemy HP {enemy_text}; situation {settled['situation']}"
+        )
+
+    def run(self) -> str:
         state = self._state()
         if state["situation"] != "battle_menu":
-            return "run is only legal in the battle action menu"
+            return "error: run is only legal in the battle action menu"
         if self.emu.read_u32(BATTLE_TYPE_FLAGS) & BATTLE_TYPE_TRAINER:
-            return "cannot run from a trainer battle"
+            return "error: cannot run from a trainer battle"
         self._reset_action_cursor()
         self._tap("down")
         self._tap("right")
         self._tap("a", 120)
-        return None
+        settled = self._settle_battle()
+        return f"ok: selected RUN; situation {settled['situation']}"
 
-    def switch(self, party_slot: int) -> str | None:
+    def switch(self, party_slot: int) -> str:
         state = self._state()
         if state["situation"] != "battle_menu":
-            return "switch is only legal in the battle action menu"
+            return "error: switch is only legal in the battle action menu"
         party = state["party"]
         if not 1 <= party_slot <= len(party):
-            return f"party slot {party_slot} is not available"
+            return f"error: party slot {party_slot} is not available"
         target = party[party_slot - 1]
         if target["hp"] <= 0:
-            return f"party slot {party_slot} has fainted"
+            return f"error: party slot {party_slot} has fainted"
         battle = state["battle"]
         player = battle.get("player") if battle else None
         active = 0
@@ -86,7 +125,7 @@ class Tools:
                     active = index
                     break
         if party_slot - 1 == active:
-            return "target is already active"
+            return "error: target is already active"
         self._reset_action_cursor()
         self._tap("down")  # POKeMON is bottom-left
         self._tap("a", 120)
@@ -94,25 +133,30 @@ class Tools:
         for _ in range(abs(party_slot - 1 - active)):
             self._tap(step)
         self._tap("a", 120)
-        return None
+        settled = self._settle_battle()
+        after_player = settled["battle"]["player"] if settled.get("battle") else None
+        if after_player and after_player["species"] == target["species"]:
+            return f"ok: switched to {target['name']}"
+        return "error: switch did not take effect"
 
-    def use_item(self, item: int | str, target: str | int = "active") -> str | None:
+    def use_item(self, item: int | str, target: str | int = "active") -> str:
         state = self._state()
         if state["situation"] != "battle_menu":
-            return "use_item is only legal in the battle action menu"
+            return "error: use_item is only legal in the battle action menu"
         item_id = item
         if isinstance(item, str):
             wanted = item.upper()
             matches = [key for key, name in ITEMS.items() if name.upper() == wanted]
             if not matches:
-                return f"unknown item {item!r}"
+                return f"error: unknown item {item!r}"
             item_id = matches[0]
         slots = state["bag"]["items"]
         index = next((i for i, slot in enumerate(slots) if slot["item"] == item_id), None)
         if index is None or slots[index]["quantity"] <= 0:
-            return f"item {item_id} is not in the bag"
+            return f"error: item {item_id} is not in the bag"
         if target not in ("active", "enemy") and not (isinstance(target, int) and 1 <= target <= 6):
-            return f"invalid target {target!r}"
+            return f"error: invalid target {target!r}"
+        before_quantity = slots[index]["quantity"]
         self._reset_action_cursor()
         self._tap("right")  # BAG is top-right
         self._tap("a", 120)
@@ -125,26 +169,37 @@ class Tools:
             for _ in range(target - 1):
                 self._tap("down")
             self._tap("a", 100)
-        return None
+        settled = self._settle_battle()
+        after = self._state()
+        after_slots = after["bag"]["items"]
+        after_quantity = next((slot["quantity"] for slot in after_slots if slot["item"] == item_id), 0)
+        if after_quantity < before_quantity:
+            return f"ok: used {ITEMS.get(item_id, item_id)}; quantity {before_quantity}->{after_quantity}; situation {settled['situation']}"
+        return "error: item was not consumed"
 
     # -- text and choices -------------------------------------------------
 
-    def advance(self) -> str | None:
+    def advance(self) -> str:
         state = self._state()
-        if state["situation"] not in ("battle", "dialogue"):
-            if state["situation"] == "choice":
-                return "this is a choice prompt; use choose"
-            return "advance is only legal on battle or dialogue text"
+        before = state["situation"]
+        if before not in ("battle", "dialogue"):
+            if before == "choice":
+                return "error: this is a choice prompt; use choose"
+            return "error: advance is only legal on battle or dialogue text"
         self._tap("a", 90)
-        return None
+        after = self._state()["situation"]
+        return f"ok: advanced {before} -> {after}"
 
-    def choose(self, answer: str) -> str | None:
+    def choose(self, answer: str) -> str:
         state = self._state()
         if state["situation"] != "choice":
-            return "choose is only legal on a choice prompt"
+            return "error: choose is only legal on a choice prompt"
         answer = answer.lower()
         if answer not in ("yes", "no"):
-            return "answer must be yes or no"
+            return "error: answer must be yes or no"
         self._tap("up" if answer == "yes" else "down")
         self._tap("a", 90)
-        return None
+        after = self._state()["situation"]
+        if after == "choice":
+            return "error: choice prompt did not close"
+        return f"ok: chose {answer}; situation {after}"

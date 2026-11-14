@@ -235,9 +235,10 @@ item names, and 110 type-chart entries with `type_multiplier()` and
 ## Tool layer and offline eval (T2)
 
 `src/pokellmon/tools.py` provides `fight`, `switch`, `use_item`, `run` and
-`advance`, plus `choose` for yes/no. Illegal calls return an error string
-before touching the emulator; `spike/tool_check.py` verifies that the RAM hash
-is unchanged.
+`advance`, plus `choose` for yes/no. Success returns an `ok: ...` string with
+the observed effect; an illegal call returns an `error: ...` string before
+touching the emulator; `spike/tool_check.py` verifies that the RAM hash is
+unchanged.
 
 Verified legal flows:
 
@@ -246,6 +247,16 @@ Verified legal flows:
 - `run` in a wild battle, returning "Got away safely!"
 - `choose` yes on the starter prompt and no on the nickname prompt
 
+The move list is a 2-column grid: slot 1 top-left, 2 top-right, 3 bottom-left,
+4 bottom-right. `fight` navigates RIGHT for slots 2/4 and DOWN for 3/4, then
+reads the PP after the turn. `tool_check.py` calls every available slot and
+asserts only that slot's PP dropped:
+
+- slot 1 -> Tackle PP 35 -> 34, enemy HP 16 -> 11
+- slot 2 -> Growl PP 40 -> 39, enemy HP unchanged
+
+This also fixes the earlier silent-success bug where `fight(2)` used slot 1.
+
 `switch` and `use_item` success paths are implemented but unverified: the
 current party has one Pokémon and the bag is empty. Their legality and error
 paths are verified, including refusing to run from a trainer battle.
@@ -253,7 +264,9 @@ paths are verified, including refusing to run from a trainer battle.
 `spike/eval_battle.py` replays `battle_moves`, `wild_moves` and
 `wild_run_menu`. The oracle picks the highest expected damage using move power,
 the pret type chart and STAB. The last-move stub scored 3/3 legal and 0/3 oracle
-agreement; the first-move stub scored 3/3 and 3/3.
+agreement; the first-move stub still scores 3/3 and 3/3 because all recorded
+states have Tackle as slot 1. Two states whose oracle is not slot 1 are still
+needed; the fixture battle on Route 7 is the intended source.
 
 ## Milestone signals
 

@@ -38,7 +38,7 @@ def main() -> None:
         before = emu.ram_hash()
         result = call()
         after = emu.ram_hash()
-        ok = isinstance(result, str) and before == after
+        ok = result.startswith("error:") and before == after
         print(f"illegal {label:34} {ok}  {result!r}")
 
     legal = [
@@ -54,11 +54,24 @@ def main() -> None:
         emu.load_state(state)
         result = call()
         situation = read_state(emu)["situation"]
-        ok = result is None
-        print(f"legal   {label:34} {ok}  situation={situation}")
+        ok = result.startswith("ok:")
+        print(f"legal   {label:34} {ok}  {result!r}")
         if ok:
             emu.save_state(evidence)
             emu.screenshot(evidence)
+
+    # Regression: the move list is a 2-column grid. Check every available slot.
+    emu.load_state("wild_moves")
+    moves = read_state(emu)["party"][0]["moves"]
+    for slot in range(1, len(moves) + 1):
+        emu.load_state("wild_moves")
+        before = {move["name"]: move["pp"] for move in read_state(emu)["party"][0]["moves"]}
+        result = tools.fight(slot)
+        after = {move["name"]: move["pp"] for move in read_state(emu)["party"][0]["moves"]}
+        changed = [name for name in after if after[name] != before.get(name)]
+        ok = result.startswith("ok:") and changed == [moves[slot - 1]["name"]]
+        print(f"slot    {slot} uses {moves[slot - 1]['name']:7} {ok}  {result!r}")
+        emu.screenshot(f"tool_fight_slot{slot}")
 
     print(
         "switch/use_item success paths need a second party member and an item; "

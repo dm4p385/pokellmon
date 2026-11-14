@@ -61,6 +61,27 @@ Done when:
 - an illegal call returns an error string and leaves the game state unchanged (check with a RAM hash)
 - the eval prints legality rate and oracle agreement for a stub policy
 
+### T2b. Fix `fight` slot selection and verify tool effects
+
+Found in review of T2: `Tools.fight(2)` returns `None` (success) but uses move 1. From the `wild_moves` state, `fight(2)` dropped TACKLE PP 35 to 34 and left GROWL at 40.
+
+Cause: `tools.py` presses `down` to reach slot 2. The move list is a 2x2 grid (slot 1 top-left, 2 top-right, 3 bottom-left, 4 bottom-right), so slot 2 needs `right` and slot 3 needs `down`. Confirm the grid layout against pret's move-selection input handler before changing it.
+
+Why it was missed: the eval counts "no error string" as legal, and every recorded state has Tackle first with Growl (power 0) second, so the oracle always picks slot 1.
+
+Do:
+- Navigate the grid correctly for slots 1-4.
+- Make each tool verify its effect and return a short result string instead of `None`: for `fight`, confirm the chosen move's PP dropped and report the move used and the HP change; return an error string if the effect did not happen.
+- Add an offline check that calls `fight(n)` for every available slot and asserts the PP of slot n dropped.
+- Add at least two states where the oracle's choice is not slot 1 (two damaging moves, or a type matchup that favours another move), so the eval can tell policies apart.
+- Check the other tools' navigation the same way. `switch` (party screen layout) and `use_item` success paths are unverified. Use a state with more than one party member and a non-empty bag; the fixture save in `scratch/fixture/` is allowed for tool checks.
+
+Done when:
+- `fight(1)` to `fight(n)` each use the intended move, verified by PP
+- the first-move stub no longer scores 100% oracle agreement on the eval
+- `switch` and `use_item` success paths are verified or listed as unverified with the reason
+- `FINDINGS.md` records the bug and the fix
+
 ### T3. Map and navigation (G3)
 
 Find the live map grid in RAM (pret `gBackupMapLayout` and related) or parse the map data from the ROM. Add the collision grid, connections and warps around the player. Implement `walk_to(x, y)` with pathfinding, `walk_to_map(name)`, `interact`, `face`.
@@ -94,7 +115,7 @@ Done when: the evidence tables in `FINDINGS.md` and `milestones.md` are updated.
 
 ## Gates
 
-After T2, stop and report before starting T3. T3 is the largest piece and may change the plan.
+After T2b, stop and report before starting T3. T3 is the largest piece and may change the plan.
 
 ## Report back
 
