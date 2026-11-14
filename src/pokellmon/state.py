@@ -77,6 +77,13 @@ MAP_NAMES = {
 
 # Live globals, fixed in IWRAM/EWRAM for US v1.0.
 IN_BATTLE = 0x03003529      # gMain + 0x439, bit 1
+GMAIN = 0x030030F0
+GMAIN_CALLBACK2 = GMAIN + 0x04
+START_MENU_WINDOW = 0x0203ABE0    # sStartMenuWindowId; 0xFF when the START menu is closed
+BATTLE_MAIN_FUNC = 0x03004F84     # gBattleMainFunc
+BATTLE_ACTION_MENU = 0x08014041   # gBattleMainFunc value at FIGHT/BAG/POKeMON/RUN
+CB2_PARTY_MENU = 0x0811EBA1       # gMain.callback2 while the party menu is open
+CB2_BAG_MENU = 0x08107EE1         # gMain.callback2 while the bag is open
 TEXT_STATE = 0x02021849     # 0 no text; 2 field dialogue; 0x2A battle text
 
 # Bag pockets: (SaveBlock1 offset, name), each an array of {u16 itemId, u16 quantity}.
@@ -179,6 +186,35 @@ def read_bag(save1: bytes, save2: bytes) -> dict[str, list[dict]]:
     return bag
 
 
+def classify(save1: bytes, emu: Emu) -> str:
+    """Return the situation the game is in.
+
+    Labels: non_gameplay, battle, battle_menu, menu, party_menu, bag_menu,
+    dialogue, free.
+
+    A yes/no box currently falls under dialogue: on v1.0 `sYesNoWindowId` is
+    not reset when the menu closes (pret guards that with REVISION >= 0xA),
+    so it cannot separate open from closed. The battle label also covers the
+    move list after FIGHT; only the FIGHT/BAG/POKeMON/RUN menu is battle_menu.
+    """
+    if u8(save1, SB1_LOCATION) == 0 and u8(save1, SB1_LOCATION + 1) == 0:
+        return "non_gameplay"
+    if emu.read_u8(IN_BATTLE) & 0x02:
+        if emu.read_u32(BATTLE_MAIN_FUNC) == BATTLE_ACTION_MENU:
+            return "battle_menu"
+        return "battle"
+    if emu.read_u8(START_MENU_WINDOW) != 0xFF:
+        callback = emu.read_u32(GMAIN_CALLBACK2)
+        if callback == CB2_PARTY_MENU:
+            return "party_menu"
+        if callback == CB2_BAG_MENU:
+            return "bag_menu"
+        return "menu"
+    if emu.read_u8(TEXT_STATE) != 0:
+        return "dialogue"
+    return "free"
+
+
 def read_state(emu: Emu) -> dict:
     save1 = read_save_block(emu, SAVE_BLOCK1_PTR)
     save2 = read_save_block(emu, SAVE_BLOCK2_PTR)
@@ -199,6 +235,10 @@ def read_state(emu: Emu) -> dict:
         "party": read_live_party(emu),
         "bag": read_bag(save1, save2),
         "in_battle": bool(emu.read_u8(IN_BATTLE) & 0x02),
+        "situation": classify(save1, emu),
+        "battle_main_func": emu.read_u32(BATTLE_MAIN_FUNC),
+        "start_menu_window": emu.read_u8(START_MENU_WINDOW),
+        "callback2": emu.read_u32(GMAIN_CALLBACK2),
         "text_state": text_state,
         "text_active": text_state != 0,
         "flags": {

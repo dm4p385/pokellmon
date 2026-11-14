@@ -10,9 +10,10 @@ exactly (US v1.0).
 **Passed.** Map, x/y, party species and HP, and the in-battle signal are all
 readable and were checked against screenshots or before/after events.
 Field dialogue and inventory are readable as well; inventory is item ids and
-quantities, so names need a lookup table. Brock's badge flag is
-source-verified and has a positive control, but its flip was not observed at
-runtime (see Limitations).
+quantities, so names need a lookup table. A situation classifier now separates
+free movement, dialogue, START/party/bag menus, battle and the battle action
+menu on all 26 named states. Brock's badge flag is source-verified and has a
+positive control, but its flip was not observed at runtime (see Limitations).
 
 ## Evidence levels used below
 
@@ -75,7 +76,7 @@ count at `0x02024280`; occupied slots are found by the box `hasSpecies` bit.
 | bag pockets | +`0x310`, `0x3B8`, `0x430`, `0x464`, `0x54C` | runtime-verified | item id plain, quantity XOR key |
 | bag quantity key | SaveBlock2 + `0xF20`, low 16 bits | runtime-verified | fixture key `0xEF9C` |
 | in battle | `0x03003529` bit 1 | runtime-verified | `gMain` at `0x030030F0`; set in battle, clear after |
-| text state | `0x02021849` | runtime-verified | `0` none, `2` field dialogue, `0x2A` battle text |
+| text activity | `0x02021849` | runtime-verified | `0` none, `2` field dialogue, `0x2A` battle text, `11` party menu; identity unknown |
 | `gBattleMons` | `0x02023BE4` | runtime-verified | **stale after battle**; do not use as battle flag |
 
 ## Party decoding
@@ -99,14 +100,57 @@ Blastoise, Nidoking, Pidgeot, Pikachu).
   `0x03003529`. It was set for the whole rival battle and clear afterwards.
   `gBattleMons` at `0x02023BE4` holds the battle party but is not cleared, so it
   is not a reliable battle flag.
-- **Text active**: `0x02021849` is `0` with no text, `2` while a field dialogue
-  box is open, and `0x2A` during battle text. It stayed `0` for the START menu,
-  the bag, and the diploma screen. Its source identity is not confirmed, so
-  treat it as an observed text-active signal, not as `sMessageBoxType`.
+- **Text activity**: `0x02021849` is `0` with no text, `2` while a field
+  dialogue box is open, `0x2A` during battle text, and `11` in the party menu.
+  It is **not** `sMessageBoxType`: the symbol map in a FireRed hack lists
+  `sMessageBoxType` at `0x0203709C`, but that byte read `2` before the sign text
+  and `0` while it was open, so that address does not hold here. The identity of
+  `0x02021849` remains unknown. It is used only as an auxiliary text-activity
+  signal, never as the field-message-box state.
 - **Bag**: the five pockets are arrays of `{u16 itemId, u16 quantity}`. Item ids
   are plain; quantity is XORed with the low 16 bits of the SaveBlock2
   encryption key. The fixture bag decoded as MAX REPEL 80, FULL RESTORE 99,
   MAX ELIXIR 99, ESCAPE ROPE 95, RARE CANDY 90, matching the screenshot.
+
+## Situation classifier
+
+`read_state()` returns `situation`, using these signals:
+
+| Signal | Address | Evidence |
+|---|---|---|
+| `sStartMenuWindowId` | `0x0203ABE0` | address from a FireRed symbol map with matching globals; behaviour runtime-verified (`0xFF` closed, `1` open) |
+| `gMain.callback2` | `0x030030F4` | source-backed struct field; runtime-verified values |
+| `gBattleMainFunc` | `0x03004F84` | address from two independent FireRed sources; runtime-verified |
+| `inBattle` | `0x03003529` bit 1 | runtime-verified |
+| text activity | `0x02021849` | runtime-verified behaviour; identity unknown |
+
+Rules, in order:
+
+1. map `(0, 0)` -> `non_gameplay`.
+2. `inBattle` and `gBattleMainFunc == 0x08014041` -> `battle_menu`.
+3. `inBattle` -> `battle`.
+4. `sStartMenuWindowId != 0xFF`:
+   - `callback2 == 0x0811EBA1` -> `party_menu`.
+   - `callback2 == 0x08107EE1` -> `bag_menu`.
+   - otherwise -> `menu`.
+5. text activity `!= 0` -> `dialogue`.
+6. otherwise -> `free`.
+
+Verified labels: 26 named states, each against its screenshot. `adv_3` (starter
+yes/no) and `dialogue_yesno` (nickname yes/no) both label `dialogue`; see
+Limitations. `menu_start`, `menu_party` and `fixture_bag` label `menu`,
+`party_menu` and `bag_menu`. `battle_menu` is the FIGHT/BAG/POKeMON/RUN menu;
+the move list after FIGHT is still labelled `battle`.
+
+Transition checks: closing the START menu sets the window back to `0xFF` and
+labels `free`; closing the bag or party returns to the START menu (window still
+`1`) and labels `menu`, matching the screenshots. `sStartMenuCallback` persists
+after close, so it is not used for the open/closed decision.
+
+Known gap: on v1.0, `sYesNoWindowId` is not reset when the menu closes (pret
+guards that with `REVISION >= 0xA`), so it cannot separate an open yes/no box
+from a closed one. No stable yes/no signal was found. A full-screen menu such as
+the diploma also labels `free`; that is outside the early-game action set.
 
 ## Milestone signals
 
@@ -125,11 +169,23 @@ and M3 must be map observations, not flags. pret's Pewter gym script sets
 
 ## Determinism
 
-From `states/bedroom.state`, the same input sequence (right 45 frames, up 64
-frames) produced the identical full-RAM hash in 4/4 runs, at frame 944 after
-loading the title state. Full WRAM + IWRAM hashing; an earlier hash bug
-(`ffi.buffer(ptr)` without a length hashed only pointer-sized slices) was found
-and fixed.
+Full WRAM + IWRAM hashes, every 500 frames, from a fixed save state. An earlier
+hash bug (`ffi.buffer(ptr)` without a length hashed only pointer-sized slices)
+was found and fixed.
+
+- **Battle**: `states/rival_battle.state`, 80 fixed A presses (hold 10 frames,
+  wait 90), including the move choice and battle text. 16 interval hashes, final
+  frame 29909, final situation `free`.
+- **Dialogue/walk**: `states/bedroom.state` through the walk to the Oak trigger
+  at `(12, 1)`, then 32 fixed A presses. 11 interval hashes, final frame 12717,
+  final situation `dialogue`.
+- 5/5 runs in one process matched for both replays, and a sixth run from a fresh
+  Python process matched the first run. No divergence, so no region search was
+  needed.
+
+Raw hashes: `spike/determinism.json` (5 runs) and
+`spike/determinism-fresh.json` (fresh process). Reproduce with
+`spike/determinism.py`.
 
 ## Fixture save
 
@@ -155,35 +211,49 @@ All are gitignored. Normal states use
 `scratch/rom/Pokemon - FireRed Version (USA, Europe).gba`; fixture states use
 `scratch/fixture/Pokemon FireRed.gba`.
 
-| State | Frame | Map | Position | Party | Notes |
-|---|---|---|---|---|---|
-| `title` | 870 | menu | - | 0 | title screen |
-| `intro_oak` | 1764 | intro | - | 0 | Oak speech |
-| `rival_name` | 5500 | intro | - | 0 | rival naming |
-| `bedroom` | 7204 | Player's house 2F | 6,6 | 0 | canonical start candidate |
-| `pallet_town` | 8045 | Pallet Town | 6,10 | 0 | first overworld state |
-| `oaks_lab` | 8485 | Oak's lab | 6,8 | 0 | before Oak trigger |
-| `starter_scene` | 12759 | Oak's lab | 6,4 | 0 | scene 2, choose a ball |
-| `adv_3` | 13421 | Oak's lab | 8,5 | 0 | Bulbasaur yes/no, YES selected |
-| `lab_after_starter` | 19993 | Oak's lab | 8,5 | 1 | `0x828` true |
-| `rival_battle` | 21909 | Oak's lab | 5,8 | 1 | battle intro, in battle |
-| `fight_78` | 29709 | Oak's lab | 5,8 | 1 | battle finished here (won); `0x258` true |
-| `post_battle_free` | 31729 | Oak's lab | 5,10 | 1 | free movement restored |
-| `sign_before` | 8113 | Pallet Town | 9,10 | 0 | facing the town sign |
-| `sign_open` | 8273 | Pallet Town | 9,10 | 0 | text state 2 |
-| `sign_closed` | 8365 | Pallet Town | 9,10 | 0 | text state 0 |
-| `fixture_free` | 3138 | Celadon Condominiums 3F | 3,9 | 6 | endgame fixture |
-| `fixture_bag` | 3554 | Celadon Condominiums 3F | 3,9 | 6 | bag open, items decoded |
-| `fixture_dialogue` | 2132 | Celadon Condominiums 3F | 3,9 | 6 | NPC dialogue, text state 2 |
+| State | Frame | Situation | Map | Position | Party | Notes |
+|---|---|---|---|---|---|---|
+| `title` | 870 | non_gameplay | menu | - | 0 | title screen |
+| `intro_oak` | 1764 | non_gameplay | intro | - | 0 | Oak speech |
+| `rival_name` | 5500 | non_gameplay | intro | - | 0 | rival naming |
+| `bedroom` | 7204 | free | Player's house 2F | 6,6 | 0 | canonical start |
+| `pallet_town` | 8045 | free | Pallet Town | 6,10 | 0 | first overworld state |
+| `oaks_lab` | 8485 | free | Oak's lab | 6,8 | 0 | before Oak trigger |
+| `starter_scene` | 12759 | free | Oak's lab | 6,4 | 0 | scene 2, choose a ball |
+| `adv_3` | 13421 | dialogue | Oak's lab | 8,5 | 0 | starter yes/no; yes/no gap |
+| `lab_after_starter` | 19993 | free | Oak's lab | 8,5 | 1 | `0x828` true |
+| `rival_battle` | 21909 | battle | Oak's lab | 5,8 | 1 | battle intro |
+| `battle_text` | 25029 | battle | Oak's lab | 5,8 | 1 | battle text, not the menu |
+| `battle_menu` | 25649 | battle_menu | Oak's lab | 5,8 | 1 | FIGHT/BAG/POKeMON/RUN |
+| `fight_78` | 29709 | free | Oak's lab | 5,8 | 1 | battle finished here (won); `0x258` true |
+| `post_battle_free` | 31729 | free | Oak's lab | 5,10 | 1 | free movement restored |
+| `sign_before` | 8113 | free | Pallet Town | 9,10 | 0 | facing the town sign |
+| `sign_open` | 8273 | dialogue | Pallet Town | 9,10 | 0 | text activity 2 |
+| `sign_closed` | 8365 | free | Pallet Town | 9,10 | 0 | text activity 0 |
+| `dialogue_yesno` | 14251 | dialogue | Oak's lab | 8,5 | 1 | nickname yes/no; yes/no gap |
+| `menu_start` | 3260 | menu | Celadon Condominiums 3F | 3,9 | 6 | START menu with description |
+| `menu_party` | 3512 | party_menu | Celadon Condominiums 3F | 3,9 | 6 | party screen |
+| `fixture_free` | 3138 | free | Celadon Condominiums 3F | 3,9 | 6 | endgame fixture |
+| `fixture_bag` | 3554 | bag_menu | Celadon Condominiums 3F | 3,9 | 6 | bag open, items decoded |
+| `fixture_dialogue` | 2132 | dialogue | Celadon Condominiums 3F | 3,9 | 6 | NPC dialogue |
+| `after_start_close` | 3442 | free | Celadon Condominiums 3F | 3,9 | 6 | START menu closed |
+| `after_party_close` | 3694 | menu | Celadon Condominiums 3F | 3,9 | 6 | party closed, back to START |
+| `after_bag_close` | 3736 | menu | Celadon Condominiums 3F | 3,9 | 6 | bag closed, back to START |
 
 ## Limitations and unverified items
 
 - Brock's flag flip was not observed at runtime. Source and positive control
   agree, but a pre-Brock save is still the missing evidence.
 - Viridian and Pewter were not visited. Their map ids come from pret.
-- The text-active byte's source identity is inferred, not confirmed.
-- Menus have no dedicated memory flag yet; START, bag and diploma all read as
-  text state 0 and must be distinguished another way.
+- The text-activity byte at `0x02021849` has unknown source identity. It is used
+  only as an auxiliary signal, not as `sMessageBoxType`.
+- A yes/no box labels as `dialogue`. On v1.0 `sYesNoWindowId` is not reset on
+  close (`REVISION >= 0xA` guard in pret), so it is not a stable open/closed
+  signal; no other stable signal was found.
+- The battle situation covers the move list, but only the
+  FIGHT/BAG/POKeMON/RUN menu is labelled `battle_menu`.
+- The classifier was checked on 26 named states, not on every menu (Pokédex,
+  save, options) or every full-screen UI. The diploma screen labels `free`.
 - Wild battles and trainer battles other than the rival were not tested.
 - Party decoding is verified on 7 species, not all 386.
 - Save-file parsing was not implemented; the fixture was loaded through mGBA.
@@ -205,6 +275,8 @@ PYTHONPATH=src .venv/bin/python -m pokellmon.emu \
 
 .venv/bin/python spike/explore.py --diff sign_open sign_closed \
   --rom "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
+
+.venv/bin/python spike/determinism.py --replay both --runs 5
 ```
 
 The ROM, saves, states and `scratch/` are gitignored and must not be published.
