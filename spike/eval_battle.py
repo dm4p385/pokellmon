@@ -54,7 +54,7 @@ def main() -> None:
     parser.add_argument("--policy", choices=["first", "last"], default="last")
     args = parser.parse_args()
 
-    emu = Emu(ROM, load_save=True, states_dir=STATES)
+    emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
     tools = Tools(emu)
     legal = 0
     agree = 0

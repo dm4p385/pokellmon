@@ -20,6 +20,21 @@ DIRS = {
     "right": (1, 0),
 }
 
+FACING = {1: "down", 2: "up", 3: "left", 4: "right"}
+
+# Metatile behaviors that only warp when entered in a specific direction.
+# Values are from pret include/constants/metatile_behaviors.h.
+ENTRY_DIRECTION = {
+    0x62: "right",  # east arrow warp
+    0x63: "left",   # west arrow warp
+    0x64: "up",     # north arrow warp
+    0x65: "down",   # south arrow warp
+    0x6C: "right",  # up-right stair warp
+    0x6D: "left",   # up-left stair warp
+    0x6E: "right",  # down-right stair warp
+    0x6F: "left",   # down-left stair warp
+}
+
 
 class Navigator:
     def __init__(self, emu: Emu) -> None:
@@ -239,48 +254,15 @@ class Navigator:
         finally:
             self.emu.release(direction)
 
-    def _try_warp(self, warp: dict, target: tuple[int, int]) -> str | None:
-        state = self._state()
-        mapdata = self._map(state)
-        if mapdata is None:
-            return None
-        extra = self._dynamic_objects(state)
-        path = self._path(mapdata, (state["x"], state["y"]), (warp["x"], warp["y"]), extra)
-        if path is None:
-            return None
-        source = (state["map_group"], state["map_num"])
+    def _neighbor_candidates(self, mapdata: dict, warp: dict, state: dict,
+                             extra: set[tuple[int, int]]) -> list[tuple[str, int, int]]:
+        """Walkable tiles around a warp, nearest first.
 
-        # Phase 1: stop next to the warp and hold outward. This is the door
-        # path; a normal 16-frame step onto a door tile can stall on its script.
-        approach = path[:-1] if path else []
-        result = self._walk_path(approach, allow_map=target)
-        if not result.startswith("ok"):
-            if result.startswith("error: left"):
-                return None
-            return result
-        state = self._state()
-        if (state["map_group"], state["map_num"]) == target:
-            return "ok"
-        snapshot = self.emu.snapshot()
-        for direction in ("down", "up", "right", "left"):
-            self.emu.restore(snapshot)
-            result = self._hold_until_warp(direction, target, source)
-            if result == "ok":
-                return "ok"
-            if result.startswith("error:"):
-                self.emu.restore(snapshot)
-                return result
-            if result == "other":
-                self.emu.restore(snapshot)
-        self.emu.restore(snapshot)
-
-        # Phase 2: directional stair warps only fire when the player enters the
-        # tile from a specific side. Walk to each walkable neighbour, then step
-        # into the warp tile.
-        neighbours = (
-            ("down", 0, -1), ("up", 0, 1), ("left", 1, 0), ("right", -1, 0),
-        )
-        for direction, dx, dy in neighbours:
+        The direction is the movement from the neighbour into the warp tile.
+        """
+        candidates = []
+        for direction, dx, dy in (
+                ("down", 0, -1), ("up", 0, 1), ("left", 1, 0), ("right", -1, 0)):
             nx, ny = warp["x"] + dx, warp["y"] + dy
             if not (0 <= nx < mapdata["width"] and 0 <= ny < mapdata["height"]):
                 continue
@@ -288,27 +270,55 @@ class Navigator:
                 continue
             if (nx, ny) in mapdata["objects"] or (nx, ny) in extra:
                 continue
-            # A paired stair tile is itself a warp; walking onto it from this
-            # side does not trigger it, and the hold below enters the target.
-            self.emu.restore(snapshot)
-            current = self._state()
-            neighbour_path = self._path(
-                mapdata, (current["x"], current["y"]), (nx, ny), extra)
-            if neighbour_path is None:
-                continue
-            walked = self._walk_path(neighbour_path, allow_map=target)
-            if not walked.startswith("ok"):
-                continue
+            candidates.append((direction, nx, ny))
+        candidates.sort(
+            key=lambda item: abs(item[1] - state["x"]) + abs(item[2] - state["y"]))
+        return candidates
+
+    def _try_warp(self, warp: dict, target: tuple[int, int]) -> str | None:
+        state = self._state()
+        mapdata = self._map(state)
+        if mapdata is None:
+            return None
+        extra = self._dynamic_objects(state)
+        source = (state["map_group"], state["map_num"])
+
+        # Directional warps (arrows and stairs) only fire from one side.
+        fixed = ENTRY_DIRECTION.get(warp.get("behavior"))
+        if fixed is not None:
+            dx, dy = DIRS[fixed]
+            candidates = [(fixed, warp["x"] - dx, warp["y"] - dy)]
+        else:
+            candidates = self._neighbor_candidates(mapdata, warp, state, extra)
+
+        for direction, nx, ny in candidates:
             state = self._state()
-            if (state["map_group"], state["map_num"]) == target:
+            current = (state["map_group"], state["map_num"])
+            if current == target:
                 return "ok"
-            result = self._hold_until_warp(direction, target, source)
-            if result == "ok":
+            if current != source:
+                return "other"
+            path = self._path(mapdata, (state["x"], state["y"]), (nx, ny), extra)
+            if path is None:
+                continue
+            walked = self._walk_path(path, allow_map=target)
+            state = self._state()
+            current = (state["map_group"], state["map_num"])
+            if current == target:
                 return "ok"
-            if result.startswith("error:"):
-                self.emu.restore(snapshot)
-                return result
-        self.emu.restore(snapshot)
+            if current != source:
+                return "other"
+            if not walked.startswith("ok"):
+                if walked.startswith("error: left"):
+                    continue
+                return walked
+            held = self._hold_until_warp(direction, target, source)
+            if held == "ok":
+                return "ok"
+            if held.startswith("error:"):
+                return held
+            if held == "other":
+                return "other"
         return None
 
     def walk_to_map(self, name: str) -> str:
@@ -322,16 +332,25 @@ class Navigator:
         if mapdata is None:
             return f"error: no map data for {state['map_name']}"
         extra = self._dynamic_objects(state)
-        base = self.emu.snapshot()
+        source = (state["map_group"], state["map_num"])
 
         for warp in mapdata["warps"]:
-            if warp["to"] == target:
-                self.emu.restore(base)
-                result = self._try_warp(warp, target)
-                if result == "ok":
-                    return f"ok: entered {name}"
-                if result and not result.startswith("error: left"):
-                    return result
+            if warp["to"] != target:
+                continue
+            result = self._try_warp(warp, target)
+            current = self._state()
+            if (current["map_group"], current["map_num"]) == target:
+                return f"ok: entered {name}"
+            if result == "ok":
+                return f"ok: entered {name}"
+            if result == "other":
+                return (f"error: a warp led to {current['map_name']}, "
+                        f"not {name}")
+            if result and result.startswith("error:") \
+                    and not result.startswith("error: left"):
+                return result
+            if (current["map_group"], current["map_num"]) != source:
+                return f"error: left {state['map_name']} during the warp"
 
         for connection in mapdata["connections"]:
             if connection["to"] != target:
@@ -341,7 +360,11 @@ class Navigator:
                 key=lambda tile: abs(tile[0] - state["x"]) + abs(tile[1] - state["y"]),
             )
             for tile in tiles:
-                self.emu.restore(base)
+                state = self._state()
+                if (state["map_group"], state["map_num"]) == target:
+                    return f"ok: entered {name}"
+                if (state["map_group"], state["map_num"]) != source:
+                    return f"error: left {name} while approaching the exit"
                 path = self._path(mapdata, (state["x"], state["y"]), tile, extra)
                 if path is None:
                     continue
@@ -358,7 +381,6 @@ class Navigator:
                     continue
                 if step in ("battle", "choice"):
                     return f"error: movement interrupted by {step}"
-        self.emu.restore(base)
         return f"error: no visible exit from {state['map_name']} to {name}"
 
     def interact(self) -> str:
@@ -374,12 +396,8 @@ class Navigator:
             return "ok: interacted; battle started"
         return "error: nothing to interact with"
 
-    def face(self, direction: str) -> str:
-        if direction not in DIRS:
-            return f"error: unknown direction {direction!r}"
-        state = self._state()
+    def _player_facing(self, state: dict) -> int | None:
         wram = self.emu.region("wram")
-        wanted = {"down": 1, "up": 2, "left": 3, "right": 4}[direction]
         for offset in range(0, len(wram) - 0x24, 4):
             if not (wram[offset] & 0x01):  # active
                 continue
@@ -389,9 +407,39 @@ class Navigator:
             y = int.from_bytes(wram[offset + 0x12:offset + 0x14], "little", signed=True)
             if (x, y) != (state["x"] + 7, state["y"] + 7):
                 continue
-            address = 0x02000000 + offset + 0x18
-            current = self.emu.read_u8(address)
-            self.emu.write_u8(address, (current & 0xF0) | wanted)
-            self.emu.step(2)
+            return wram[offset + 0x18] & 0xF
+        return None
+
+    def facing(self) -> str | None:
+        return FACING.get(self._player_facing(self._state()))
+
+    def face(self, direction: str) -> str:
+        """Turn in place using buttons only.
+
+        A one-frame direction press turns when the requested direction differs
+        from the current facing; holding it would take a step. Settle first so
+        an in-flight step cannot eat the press.
+        """
+        if direction not in DIRS:
+            return f"error: unknown direction {direction!r}"
+        wanted = {"down": 1, "up": 2, "left": 3, "right": 4}[direction]
+        self.emu.step(30)
+        state = self._state()
+        if state["situation"] != "free":
+            return f"error: face is only legal during free movement, not {state['situation']}"
+        current = self._player_facing(state)
+        if current is None:
+            return "error: could not find the player object event"
+        if current == wanted:
             return f"ok: facing {direction}"
-        return "error: could not find the player object event"
+        before = (state["x"], state["y"])
+        for _ in range(2):
+            self.emu.press(direction, frames=1)
+            self.emu.step(10)
+            after = self._state()
+            if (after["x"], after["y"]) != before:
+                return "error: face moved the player"
+            current = self._player_facing(after)
+            if current == wanted:
+                return f"ok: facing {direction}"
+        return "error: face did not change the facing"

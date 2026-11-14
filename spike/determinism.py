@@ -114,7 +114,7 @@ def main() -> None:
         "interval": INTERVAL,
         "replays": {},
     }
-    emu = Emu(ROM, load_save=True, states_dir=STATES)
+    emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
 
     for name, start, actions in replays:
         runs = []

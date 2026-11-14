@@ -48,6 +48,30 @@ def norm(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
+def tileset_slug(name: str) -> str:
+    """gTileset_GenericBuilding1 -> generic_building_1."""
+    name = name.removeprefix("gTileset_")
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
+    name = re.sub(r"(?<=[A-Za-z])(?=[0-9])", "_", name)
+    return name.lower()
+
+
+def load_attributes(path: Path) -> list[int]:
+    data = path.read_bytes()
+    return [struct.unpack_from("<I", data, index * 4)[0]
+            for index in range(len(data) // 4)]
+
+
+def metatile_behavior(block: int, primary: list[int], secondary: list[int]) -> int:
+    metatile = block & 0x3FF
+    if metatile < 640:
+        attributes = primary[metatile] if metatile < len(primary) else 0
+    else:
+        index = metatile - 640
+        attributes = secondary[index] if index < len(secondary) else 0
+    return attributes & 0x1FF
+
+
 def main() -> None:
     groups = json.loads((PRET / "map_groups.json").read_text())
     ids = {}
@@ -64,12 +88,28 @@ def main() -> None:
     raw_id_to_key = {}
     maps = {}
     aliases = {}
+    attribute_cache: dict[tuple[str, bool], list[int]] = {}
+
+    def attributes_for(tileset: str, secondary: bool) -> list[int]:
+        key = (tileset, secondary)
+        if key not in attribute_cache:
+            kind = "secondary" if secondary else "primary"
+            path = (PRET / f"data/tilesets/{kind}/{tileset_slug(tileset)}"
+                    / "metatile_attributes.bin")
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"missing {path}; fetch the pret tileset attributes first")
+            attribute_cache[key] = load_attributes(path)
+        return attribute_cache[key]
+
     for name in NAMES:
         meta = json.loads((PRET / f"maps/{name}/map.json").read_text())
         group, number = ids[name]
         layout = layouts[meta["layout"]]
         width, height = layout["width"], layout["height"]
         data = (PRET / layout["blockdata_filepath"]).read_bytes()
+        primary_attrs = attributes_for(layout["primary_tileset"], False)
+        secondary_attrs = attributes_for(layout["secondary_tileset"], True)
         rows = []
         for y in range(height):
             row = []
@@ -91,8 +131,11 @@ def main() -> None:
             "objects": [],
         }
         for warp in meta.get("warp_events") or []:
+            block = struct.unpack_from(
+                "<H", data, (warp["y"] * width + warp["x"]) * 2)[0]
             entry["warps"].append({
                 "x": warp["x"], "y": warp["y"], "to": warp["dest_map"],
+                "behavior": metatile_behavior(block, primary_attrs, secondary_attrs),
             })
         for connection in meta.get("connections") or []:
             entry["connections"].append({

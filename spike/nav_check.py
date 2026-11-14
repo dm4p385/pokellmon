@@ -23,7 +23,7 @@ def main() -> None:
     if not ROM.exists():
         print("skip: ROM absent")
         return
-    emu = Emu(ROM, load_save=True, states_dir=STATES)
+    emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
     nav = Navigator(emu)
     ok = True
 
@@ -58,9 +58,14 @@ def main() -> None:
     before = read_state(emu)
     result = nav.face("up")
     after = read_state(emu)
-    face_ok = result.startswith("ok:") and (before["x"], before["y"]) == (after["x"], after["y"])
+    facing = nav.facing()
+    face_ok = (
+        result.startswith("ok:")
+        and (before["x"], before["y"]) == (after["x"], after["y"])
+        and facing == "up"
+    )
     ok = ok and face_ok
-    print(f"{'face_up':26} {face_ok}  {result!r}")
+    print(f"{'face_up':26} {face_ok}  {result!r} facing={facing}")
 
     emu.load_state("sign_before")
     nav.face("down")

@@ -21,8 +21,26 @@ STATES = ROOT / "states"
 
 
 def main() -> None:
-    emu = Emu(ROM, load_save=True, states_dir=STATES)
+    emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
     tools = Tools(emu)
+
+    guards = [
+        ("write_u8", lambda: emu.write_u8(0x02000000, 0)),
+        ("write_u16", lambda: emu.write_u16(0x02000000, 0)),
+        ("snapshot", emu.snapshot),
+        ("restore", lambda: emu.restore(b"")),
+    ]
+    blocked = True
+    for label, call in guards:
+        try:
+            call()
+        except RuntimeError:
+            continue
+        blocked = False
+        print(f"strict {label:12} False")
+    print(f"strict mode blocks writes and snapshots {blocked}")
+    if not blocked:
+        raise SystemExit(1)
 
     illegal = [
         ("wild_menu", "advance at action menu", lambda: tools.advance()),

@@ -41,10 +41,12 @@ RAM_REGIONS = {
 
 class Emu:
     def __init__(self, rom: str | Path, *, load_save: bool = False,
-                 states_dir: str | Path = "states", quiet: bool = True) -> None:
+                 states_dir: str | Path = "states", quiet: bool = True,
+                 strict: bool = False) -> None:
         self.rom = Path(rom)
         self.states_dir = Path(states_dir)
         self.states_dir.mkdir(parents=True, exist_ok=True)
+        self.strict = strict
         if quiet:
             mgba.log.silence()
 
@@ -105,13 +107,20 @@ class Emu:
 
     # -- memory -----------------------------------------------------------
 
+    def _guard(self, operation: str) -> None:
+        if self.strict:
+            raise RuntimeError(
+                f"strict mode: {operation} is not allowed during a run")
+
     def read_u8(self, address: int) -> int:
         return self.core.memory.u8[address]
 
     def write_u8(self, address: int, value: int) -> None:
+        self._guard("a memory write")
         self.core._core.busWrite8(self.core._core, address, value)
 
     def write_u16(self, address: int, value: int) -> None:
+        self._guard("a memory write")
         self.core._core.busWrite16(self.core._core, address, value)
 
     def read_u16(self, address: int) -> int:
@@ -148,10 +157,12 @@ class Emu:
         return path
 
     def snapshot(self) -> bytes:
+        self._guard("a snapshot")
         state = self.core.save_raw_state()
         return bytes(ffi.buffer(state))
 
     def restore(self, data: bytes) -> None:
+        self._guard("a restore")
         state = ffi.new("unsigned char[]", data)
         if not self.core.load_raw_state(state):
             raise RuntimeError("could not restore snapshot")

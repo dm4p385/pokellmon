@@ -28,6 +28,42 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Task A, buttons-only tool layer
+
+**Status:** done
+
+**What I did:** Added `strict=True` to `Emu`; `write_u8`, `write_u16`, `snapshot` and `restore` now raise in strict mode. Removed every memory write and snapshot/restore from `src/pokellmon/navigation.py` and `src/pokellmon/tools.py`. `face` now turns in place with a one-frame direction press after a 30-frame settle. Warp entry is planned from each warp tile's metatile behavior, generated into `maps.py` from pret: arrows and directional stairs are entered from the required side, doors and cave doors from a walkable neighbour. Added `spike/make_fixtures.py` to rebuild the two memory-written tool-check fixtures outside strict mode.
+
+**What I verified:**
+- `spike/nav_check.py`: `T3 gate: PASS` in strict mode. `face_up` now also checks `nav.facing() == "up"`.
+- `spike/tool_check.py`: the strict guard blocks `write_u8`, `write_u16`, `snapshot` and `restore`; every legality and success check passes.
+- `spike/eval_battle.py`: `legal 5/5, oracle agreement 3/5`.
+- `spike/determinism.py`: both replays still match the committed hashes (final frames 29909 and 12717).
+- The Condominiums route 3F -> 2F -> 1F -> Celadon City -> Route 7 also ran in strict mode.
+- The synthetic fixtures were rebuilt by `spike/make_fixtures.py` and `tool_check.py` passed again afterwards.
+
+**What I guessed or did not verify:**
+- The 30-frame settle before `face` is an empirical timing. `face` is verified on the T3 states, not on every terrain or menu.
+- Warp behavior data covers the 16 maps in `maps.py`; unlisted maps still have no data. Arrow and stair values are from pret constants `0x62`-`0x65` and `0x6C`-`0x6F`.
+- A failed warp re-plans from the new position and never rolls back. A wrong warp is reported as an error; no route has hit one yet.
+- `load_state` and `save_state` remain allowed in strict mode because they are setup and evidence operations. The tools never call them.
+- `synth_menu` and `synth_switch2b` are memory-written fixtures, rebuilt by `spike/make_fixtures.py`, and used only by `tool_check.py`.
+
+**Surprises:**
+- A one-frame direction press walks if the avatar is mid-step; after a 30-frame settle the same press turns in place with no movement.
+- The T3 gate arrival tiles changed to Pallet `(16, 13)` and lab `(6, 12)` because the warp is now entered directly instead of stopping one tile away. The map names still match.
+- pret has dummy warp events with behavior `0` beside the real door tile; behavior-based entry picks the real tile.
+
+**Decisions I need from the user:** none for Task A.
+
+**Files changed:**
+- Code: `src/pokellmon/emu.py`, `src/pokellmon/navigation.py`, `src/pokellmon/maps.py`.
+- Scripts: `spike/gen_maps.py`, `spike/nav_check.py`, `spike/tool_check.py`, `spike/eval_battle.py`, `spike/determinism.py`, `spike/make_fixtures.py`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- `STATUS.md` was not edited.
+
+**Next, if told to continue:** Task B, the buttons-only route run to Brock.
+
 ## 2026-11-15: Condominiums stair warps and fixture Route 7
 
 **Status:** done
