@@ -1,0 +1,210 @@
+"""Decoded FireRed game state, read from emulator memory.
+
+Addresses and offsets come from pret/pokefirered's structures. The two
+save-block pointers were located by content in this ROM (see
+spike/FINDINGS.md); the save blocks themselves move at runtime, so always
+read through the pointers.
+"""
+
+from __future__ import annotations
+
+from .emu import Emu
+
+# IWRAM globals, fixed for US v1.0.
+SAVE_BLOCK1_PTR = 0x03005008
+SAVE_BLOCK2_PTR = 0x0300500C
+
+# SaveBlock1 offsets (include/global.h).
+SB1_POS = 0x00
+SB1_LOCATION = 0x04
+SB1_FLAGS = 0x0EE0
+SB1_VARS = 0x1000
+SB1_RIVAL_NAME = 0x3A4C
+
+# SaveBlock2 offsets.
+SB2_PLAYER_NAME = 0x00
+SB2_GENDER = 0x08
+SB2_ENCRYPTION_KEY = 0xF20
+
+PARTY_SIZE = 6
+POKEMON_SIZE = 0x64
+
+# The live party lives outside the save block. SaveBlock1.playerParty stayed
+# empty after the starter was received; read the live array during play.
+PLAYER_PARTY = 0x02024284
+
+# Offsets inside struct Pokemon (include/pokemon.h).
+MON_PERSONALITY = 0x00
+MON_OT_ID = 0x04
+MON_NICKNAME = 0x08
+MON_SECURE = 0x20
+MON_LEVEL = 0x54
+MON_HP = 0x56
+MON_MAX_HP = 0x58
+
+# GetSubstruct() order: personality % 24 -> (growth, attacks, evs, misc).
+SUBSTRUCT_ORDER = [
+    (0, 1, 2, 3), (0, 1, 3, 2), (0, 2, 1, 3), (0, 3, 1, 2),
+    (0, 2, 3, 1), (0, 3, 2, 1), (1, 0, 2, 3), (1, 0, 3, 2),
+    (2, 0, 1, 3), (3, 0, 1, 2), (2, 0, 3, 1), (3, 0, 2, 1),
+    (1, 2, 0, 3), (1, 3, 0, 2), (2, 1, 0, 3), (3, 1, 0, 2),
+    (2, 3, 0, 1), (3, 2, 0, 1), (1, 2, 3, 0), (1, 3, 2, 0),
+    (2, 1, 3, 0), (3, 1, 2, 0), (2, 3, 1, 0), (3, 2, 1, 0),
+]
+
+# Milestones.
+FLAG_BEAT_RIVAL_IN_OAKS_LAB = 0x258
+FLAG_BADGE01_GET = 0x820
+FLAG_SYS_POKEMON_GET = 0x828
+
+MAP_NAMES = {
+    (1, 0): "Viridian Forest",
+    (3, 0): "Pallet Town",
+    (3, 1): "Viridian City",
+    (3, 2): "Pewter City",
+    (3, 19): "Route 1",
+    (3, 20): "Route 2",
+    (4, 0): "Player's house 1F",
+    (4, 1): "Player's house 2F",
+    (4, 2): "Rival's house",
+    (4, 3): "Oak's lab",
+    (5, 1): "Viridian Gym",
+    (5, 4): "Viridian Pokemon Center",
+    (6, 2): "Pewter Gym",
+    (6, 5): "Pewter Pokemon Center",
+    (10, 9): "Celadon Condominiums 3F",
+}
+
+# Live globals, fixed in IWRAM/EWRAM for US v1.0.
+IN_BATTLE = 0x03003529      # gMain + 0x439, bit 1
+TEXT_STATE = 0x02021849     # 0 no text; 2 field dialogue; 0x2A battle text
+
+# Bag pockets: (SaveBlock1 offset, name), each an array of {u16 itemId, u16 quantity}.
+BAG_POCKETS = [
+    (0x310, "items"),
+    (0x3B8, "key_items"),
+    (0x430, "poke_balls"),
+    (0x464, "tm_hm"),
+    (0x54C, "berries"),
+]
+
+# Gen 3 text values for the characters we need to read names.
+CHARS = {0x00: " "}
+CHARS.update({0xA1 + i: str(i) for i in range(10)})
+CHARS.update({0xBB + i: chr(ord("A") + i) for i in range(26)})
+CHARS.update({0xD5 + i: chr(ord("a") + i) for i in range(26)})
+
+
+def u8(data: bytes, offset: int) -> int:
+    return data[offset]
+
+
+def u16(data: bytes, offset: int) -> int:
+    return int.from_bytes(data[offset:offset + 2], "little")
+
+
+def u32(data: bytes, offset: int) -> int:
+    return int.from_bytes(data[offset:offset + 4], "little")
+
+
+def decode_text(data: bytes) -> str:
+    out = []
+    for value in data:
+        if value == 0xFF:
+            break
+        out.append(CHARS.get(value, "?"))
+    return "".join(out).strip()
+
+
+def read_save_block(emu: Emu, pointer_address: int) -> bytes:
+    pointer = emu.read_u32(pointer_address)
+    if not 0x02000000 <= pointer < 0x02040000:
+        raise RuntimeError(f"implausible save-block pointer {pointer:#010x}")
+    return emu.read_bytes(pointer, 0x4000)
+
+
+def party_species(box: bytes) -> int:
+    personality = u32(box, MON_PERSONALITY)
+    key = personality ^ u32(box, MON_OT_ID)
+    secure = [u32(box, MON_SECURE + i * 4) ^ key for i in range(12)]
+    growth = SUBSTRUCT_ORDER[personality % 24][0]
+    return secure[growth * 3] & 0xFFFF
+
+
+def read_live_party(emu: Emu) -> list[dict]:
+    party = []
+    for index in range(PARTY_SIZE):
+        mon = emu.read_bytes(PLAYER_PARTY + index * POKEMON_SIZE, POKEMON_SIZE)
+        # Empty slots can hold stale bytes; bit 1 of the box flags is the
+        # game's own hasSpecies marker.
+        if not any(mon) or not (mon[0x13] & 0x02):
+            break
+        party.append(parse_mon(mon))
+    return party
+
+
+def parse_mon(mon: bytes) -> dict:
+    return {
+        "species": party_species(mon),
+        "nickname": decode_text(mon[MON_NICKNAME:MON_NICKNAME + 10]),
+        "level": u8(mon, MON_LEVEL),
+        "hp": u16(mon, MON_HP),
+        "max_hp": u16(mon, MON_MAX_HP),
+    }
+
+
+def read_flag(save1: bytes, flag_id: int) -> bool:
+    return bool(save1[SB1_FLAGS + (flag_id >> 3)] & (1 << (flag_id & 7)))
+
+
+def read_var(save1: bytes, var_id: int) -> int:
+    # VAR_ ids index u16 entries directly from the start of the vars array.
+    return u16(save1, SB1_VARS + (var_id & 0x3FFF) * 2)
+
+
+def read_bag(save1: bytes, save2: bytes) -> dict[str, list[dict]]:
+    # Item quantities are XORed with the low 16 bits of the save's
+    # encryption key; item IDs are plain. Verified against the bag UI.
+    key = u16(save2, SB2_ENCRYPTION_KEY)
+    bag = {}
+    for offset, name in BAG_POCKETS:
+        slots = []
+        for index in range(30):
+            item = u16(save1, offset + index * 4)
+            if item == 0:
+                break
+            quantity = u16(save1, offset + index * 4 + 2) ^ key
+            slots.append({"item": item, "quantity": quantity})
+        bag[name] = slots
+    return bag
+
+
+def read_state(emu: Emu) -> dict:
+    save1 = read_save_block(emu, SAVE_BLOCK1_PTR)
+    save2 = read_save_block(emu, SAVE_BLOCK2_PTR)
+    group = u8(save1, SB1_LOCATION)
+    number = u8(save1, SB1_LOCATION + 1)
+    text_state = emu.read_u8(TEXT_STATE)
+    return {
+        "map_group": group,
+        "map_num": number,
+        "map_name": MAP_NAMES.get((group, number), f"map {group},{number}"),
+        "x": u16(save1, SB1_POS),
+        "y": u16(save1, SB1_POS + 2),
+        "warp_x": u16(save1, SB1_LOCATION + 4),
+        "warp_y": u16(save1, SB1_LOCATION + 6),
+        "player_name": decode_text(save2[SB2_PLAYER_NAME:SB2_PLAYER_NAME + 8]),
+        "gender": u8(save2, SB2_GENDER),
+        "rival_name": decode_text(save1[SB1_RIVAL_NAME:SB1_RIVAL_NAME + 8]),
+        "party": read_live_party(emu),
+        "bag": read_bag(save1, save2),
+        "in_battle": bool(emu.read_u8(IN_BATTLE) & 0x02),
+        "text_state": text_state,
+        "text_active": text_state != 0,
+        "flags": {
+            "starter": read_flag(save1, FLAG_SYS_POKEMON_GET),
+            "rival_completed": read_flag(save1, FLAG_BEAT_RIVAL_IN_OAKS_LAB),
+            "brock_beaten": read_flag(save1, FLAG_BADGE01_GET),
+        },
+        "badges": [read_flag(save1, FLAG_BADGE01_GET + i) for i in range(8)],
+    }

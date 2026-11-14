@@ -1,0 +1,10 @@
+.venv/
+rom/
+scratch/
+states/
+*.gba
+*.sav
+*.state
+__pycache__/
+*.pyc
+.DS_Store

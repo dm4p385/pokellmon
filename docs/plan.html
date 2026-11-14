@@ -1,0 +1,693 @@
+<title>Pokémon Harness Plan</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: one reading column. Each phase is a card with tasks, a deliverable, and a pass/fail gate. */
+  :root {
+    --bg: #F5F6F8;
+    --surface: #FFFFFF;
+    --surface-2: #ECEEF2;
+    --fg: #151A22;
+    --muted: #596373;
+    --line: #D9DDE4;
+    --accent: #C9382A;
+    --accent-soft: #F9E4E1;
+    --ok: #1B7447;
+    --ok-soft: #DDF1E6;
+    --warn: #8F5F00;
+    --code-bg: #EEF0F4;
+    --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: "Space Grotesk", "Inter", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0F1217;
+      --surface: #171C23;
+      --surface-2: #1F252E;
+      --fg: #E8EBF0;
+      --muted: #98A3B3;
+      --line: #2B323D;
+      --accent: #FF7461;
+      --accent-soft: #3A1F1C;
+      --ok: #52C28A;
+      --ok-soft: #16322A;
+      --warn: #E0A93B;
+      --code-bg: #1B2129;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0F1217;
+    --surface: #171C23;
+    --surface-2: #1F252E;
+    --fg: #E8EBF0;
+    --muted: #98A3B3;
+    --line: #2B323D;
+    --accent: #FF7461;
+    --accent-soft: #3A1F1C;
+    --ok: #52C28A;
+    --ok-soft: #16322A;
+    --warn: #E0A93B;
+    --code-bg: #1B2129;
+    color-scheme: dark;
+  }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.6;
+    padding-block: 40px 72px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  .wrap { max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 56px; }
+  h1, h2, h3 { font-family: var(--font-head); line-height: 1.2; text-wrap: balance; margin: 0; }
+  h1 { font-size: clamp(30px, 5.5vw, 46px); font-weight: 700; letter-spacing: -0.02em; }
+  h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.01em; }
+  h3 { font-size: 18px; font-weight: 700; }
+  p { margin: 0; max-width: 68ch; }
+  .eyebrow { font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--accent); font-weight: 600; }
+  .lead { font-size: 19px; max-width: 60ch; }
+  .muted { color: var(--muted); }
+  header { display: flex; flex-direction: column; gap: 18px; }
+  section { display: flex; flex-direction: column; gap: 20px; scroll-margin-top: 16px; }
+  .section-head { display: flex; flex-direction: column; gap: 8px; }
+  a { color: var(--accent); text-underline-offset: 3px; }
+  code, pre { font-family: var(--font-mono); font-size: 13.5px; }
+  code { background: var(--code-bg); padding: 1px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; margin: 0; line-height: 1.55; }
+  a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+
+  .toc { display: flex; flex-wrap: wrap; gap: 8px; }
+  .toc a { font-size: 13.5px; text-decoration: none; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; }
+  .toc a:hover { border-color: var(--accent); color: var(--accent); }
+
+  .tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+  th, td { text-align: left; padding: 10px 14px; border-top: 1px solid var(--line); vertical-align: top; }
+  thead th { border-top: 0; background: var(--surface-2); font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  td:first-child { font-weight: 600; }
+  td ul { margin: 0; padding-left: 18px; }
+
+  .figure { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .scroll-x { overflow-x: auto; }
+  .scroll-x svg { min-width: 640px; width: 100%; height: auto; display: block; }
+  svg .box { fill: var(--surface-2); stroke: var(--line); stroke-width: 1.2; }
+  svg .box-own { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.6; }
+  svg .lbl { fill: var(--fg); font: 600 13px var(--font-body); }
+  svg .sub { fill: var(--muted); font: 400 11.5px var(--font-body); }
+  svg .tag { fill: var(--accent); font: 600 11px var(--font-body); letter-spacing: 0.08em; }
+  svg .arr { stroke: var(--muted); stroke-width: 1.4; fill: none; }
+  svg .arr-acc { stroke: var(--accent); stroke-width: 1.8; fill: none; }
+  svg marker path { fill: var(--muted); }
+  svg marker.acc path { fill: var(--accent); }
+  .caption { font-size: 14px; color: var(--muted); }
+
+  .phases { display: flex; flex-direction: column; gap: 20px; }
+  .phase { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; scroll-margin-top: 16px; }
+  .phase-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; padding: 18px 20px 14px; }
+  .phase-head .badge { font-family: var(--font-head); font-weight: 700; font-size: 13px; color: var(--accent); letter-spacing: 0.04em; text-transform: uppercase; }
+  .phase-head .time { font-size: 13.5px; color: var(--muted); margin-left: auto; }
+  .phase-body { display: flex; flex-direction: column; gap: 16px; padding: 0 20px 18px; }
+  .row-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); font-weight: 600; margin-bottom: 6px; }
+  ul.tight { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+  ul.tight li { max-width: 70ch; }
+  .gate { background: var(--ok-soft); border-top: 1px solid var(--line); padding: 14px 20px; }
+  .gate .row-label { color: var(--ok); }
+  .gate p { max-width: 74ch; }
+
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .panel.alert { border-color: var(--accent); }
+  .sources { font-size: 14px; }
+  .sources li { overflow-wrap: anywhere; }
+  footer { font-size: 13px; color: var(--muted); }
+</style>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow">Final plan</div>
+    <h1>Teach a small model to play FireRed, and measure why it works</h1>
+    <p class="lead">Build a harness that lets any model play the early game, score it against pre-registered milestones, then fine-tune a small open model on filtered successful play. The headline result is a controlled comparison: same harness, prompted versus fine-tuned, measured on milestone success and cost per milestone.</p>
+    <nav class="toc" aria-label="Contents">
+      <a href="#decisions">Decisions</a>
+      <a href="#pitfalls">First-SFT pitfalls</a>
+      <a href="#arch">Architecture</a>
+      <a href="#p0">Phase 0</a>
+      <a href="#p1">1</a>
+      <a href="#p2">2</a>
+      <a href="#p3">3</a>
+      <a href="#p4">4</a>
+      <a href="#p5">5</a>
+      <a href="#p6">6</a>
+      <a href="#p7">7</a>
+      <a href="#extensions">Extensions</a>
+      <a href="#budget">Time and money</a>
+      <a href="#risks">Risks</a>
+    </nav>
+  </header>
+
+  <section id="decisions">
+    <div class="section-head">
+      <div class="eyebrow">Locked in</div>
+      <h2>Decisions</h2>
+      <p>These are chosen so you do not have to reopen them. Change one only if a gate below fails.</p>
+    </div>
+    <div class="tbl">
+      <table>
+        <thead><tr><th>Item</th><th>Decision</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Game</td><td>Pokémon FireRed, US release, ROM you supply yourself</td><td>Addresses and community maps target the US release.</td></tr>
+          <tr><td>Emulator</td><td>mGBA, driven by a harness API</td><td>Scripting is built in. Pick Python bindings or a Lua bridge after a one-hour spike in Phase 1.</td></tr>
+          <tr><td>Model</td><td>Qwen3.5-4B, 16-bit LoRA if it fits a Kaggle T4 in fp16</td><td>Vendor-reported agent score about equal to the 9B at much lower memory.</td></tr>
+          <tr><td>Fallback rule</td><td>If it does not fit, use Qwen3.5-2B in 16-bit, or Gemma 4 E4B</td><td>Unsloth advises against 4-bit QLoRA on Qwen3.5. Decided in Phase 0.</td></tr>
+          <tr><td>Input to the model</td><td>Text state from memory reads, plus high-level tools. No screenshots.</td><td>Much easier for a small model and far cheaper per step.</td></tr>
+          <tr><td>Milestones</td><td>M1 to M4 (see Phase 2)</td><td>Reaching the first gym is a realistic target at this budget.</td></tr>
+          <tr><td>Headline experiment</td><td>Same harness: prompted model vs fine-tuned model, on milestone success and cost per milestone</td><td>A fair, measurable claim whichever way it comes out.</td></tr>
+          <tr><td>Training stack</td><td>Unsloth on Kaggle (Colab as backup)</td><td>Free, and the most common route for first fine-tunes.</td></tr>
+          <tr><td>Headline eval inference</td><td>vLLM on a GPU, at the same precision as training</td><td>Avoids a precision mismatch. See the adapter note in Phase 5.</td></tr>
+          <tr><td>dev machine use</td><td>Harness development and local runs with the base model</td><td>A CPU-only machine is fine for dev and a 4B model, not for training.</td></tr>
+          <tr><td>Budget rule</td><td>$0 through Phase 3. Cap at $10 by default. Spend only where measured quota is the bottleneck.</td><td>Honest note: the realistic range is higher. See Time and money.</td></tr>
+          <tr><td>GRPO and other RL</td><td>Out of scope unless an extension gate opens</td><td>Sparse reward over a long game. Hard to stabilize.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="pitfalls">
+    <div class="section-head">
+      <div class="eyebrow">Read before Phase 0</div>
+      <h2>First-SFT bugs to name now</h2>
+      <p>These cause most silent failures in a first fine-tune. Each reappears as a check in a phase gate.</p>
+    </div>
+    <div class="grid2">
+      <div class="panel alert">
+        <h3>Format must match, byte for byte</h3>
+        <p>The chat template, tool-call format, and amount of history in every training example must be exactly what the harness sends at inference. A mismatch is the most common silent failure: the model trains fine and then behaves worse in the harness.</p>
+        <p class="muted">Check: decode one training example and diff it against the harness prompt.</p>
+      </div>
+      <div class="panel alert">
+        <h3>Compute loss on the answer only</h3>
+        <p>Mask the prompt so loss is computed on the assistant (action) tokens only. Unsloth ships a helper for this. Look up its current name in the docs, since names change between versions.</p>
+        <p class="muted">Check: print the labels for one example and confirm the prompt tokens are masked.</p>
+      </div>
+      <div class="panel alert">
+        <h3>Split by run, not by step</h3>
+        <p>Adjacent steps from one run are near-duplicates. A random step-level split leaks them across train and validation and inflates your validation score. Split by run, and hold out whole start states for testing.</p>
+        <p class="muted">Check: no run_id or start_id appears in both splits.</p>
+      </div>
+      <div class="panel alert">
+        <h3>Loss is not the metric</h3>
+        <p>Validation loss only warns about overfitting. Whether a training round counts is decided by the milestone evals.</p>
+        <p class="muted">Check: every round ends with an eval report, not a loss plot.</p>
+      </div>
+      <div class="panel alert">
+        <h3>Hyperparameters are starting points</h3>
+        <p>Typical first values: LoRA rank 16 to 32, alpha equal to or double the rank, learning rate 1e-4 to 2e-4, 1 to 3 epochs. These are general guidelines, not facts about your setup. Check them against the current Unsloth docs for your model.</p>
+      </div>
+      <div class="panel alert">
+        <h3>Ablations can invalidate an adapter</h3>
+        <p>An adapter is trained on one prompt format. If an ablation changes the format, the adapter no longer matches. So run harness ablations on the prompted model, and use the adapter only in the final harness.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="arch">
+    <div class="section-head">
+      <div class="eyebrow">Architecture</div>
+      <h2>Two loops around one game</h2>
+      <p>The play loop is the model reading state and acting. The improvement loop turns logged plays into training data and puts a better model back into the play loop. You own the harness in the middle of both.</p>
+    </div>
+    <div class="figure">
+      <div class="scroll-x">
+        <svg viewBox="0 0 760 340" role="img" aria-label="Diagram. The game and the model connect through the harness. The harness logs every step to a trajectory log, which is filtered to successful runs, used for SFT, and produces a new checkpoint that returns to the model.">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="aha" class="acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"/></marker>
+          </defs>
+
+          <text class="tag" x="20" y="22">PLAY LOOP</text>
+
+          <rect class="box" x="20" y="40" width="150" height="70" rx="10"/>
+          <text class="lbl" x="95" y="70" text-anchor="middle">Game</text>
+          <text class="sub" x="95" y="90" text-anchor="middle">mGBA, FireRed</text>
+
+          <rect class="box-own" x="300" y="32" width="170" height="86" rx="10"/>
+          <text class="lbl" x="385" y="62" text-anchor="middle">Harness</text>
+          <text class="sub" x="385" y="82" text-anchor="middle">state to text, tools,</text>
+          <text class="sub" x="385" y="98" text-anchor="middle">save states, logging</text>
+
+          <rect class="box" x="590" y="40" width="150" height="70" rx="10"/>
+          <text class="lbl" x="665" y="70" text-anchor="middle">Model</text>
+          <text class="sub" x="665" y="90" text-anchor="middle">small open LLM</text>
+
+          <path class="arr" d="M172 62 H298" marker-end="url(#ah)"/>
+          <text class="sub" x="235" y="55" text-anchor="middle">memory reads</text>
+          <path class="arr" d="M298 90 H172" marker-end="url(#ah)"/>
+          <text class="sub" x="235" y="106" text-anchor="middle">actions</text>
+
+          <path class="arr" d="M472 62 H588" marker-end="url(#ah)"/>
+          <text class="sub" x="530" y="55" text-anchor="middle">text state</text>
+          <path class="arr" d="M588 90 H472" marker-end="url(#ah)"/>
+          <text class="sub" x="530" y="106" text-anchor="middle">tool call</text>
+
+          <text class="tag" x="20" y="232">IMPROVEMENT LOOP</text>
+
+          <path class="arr-acc" d="M385 120 V190 H90 V248" marker-end="url(#aha)"/>
+          <text class="sub" x="240" y="182" text-anchor="middle">every step logged</text>
+
+          <rect class="box" x="20" y="250" width="140" height="64" rx="10"/>
+          <text class="lbl" x="90" y="278" text-anchor="middle">Trajectory log</text>
+          <text class="sub" x="90" y="296" text-anchor="middle">runs + scores</text>
+
+          <rect class="box" x="205" y="250" width="140" height="64" rx="10"/>
+          <text class="lbl" x="275" y="278" text-anchor="middle">Keep the good</text>
+          <text class="sub" x="275" y="296" text-anchor="middle">successes, recoveries</text>
+
+          <rect class="box" x="390" y="250" width="140" height="64" rx="10"/>
+          <text class="lbl" x="460" y="278" text-anchor="middle">SFT with LoRA</text>
+          <text class="sub" x="460" y="296" text-anchor="middle">learn from examples</text>
+
+          <rect class="box" x="590" y="250" width="150" height="64" rx="10"/>
+          <text class="lbl" x="665" y="278" text-anchor="middle">New checkpoint</text>
+          <text class="sub" x="665" y="296" text-anchor="middle">scored on held-out starts</text>
+
+          <path class="arr" d="M162 282 H203" marker-end="url(#ah)"/>
+          <path class="arr" d="M347 282 H388" marker-end="url(#ah)"/>
+          <path class="arr" d="M532 282 H588" marker-end="url(#ah)"/>
+
+          <path class="arr-acc" d="M665 248 V114" marker-end="url(#aha)"/>
+          <text class="sub" x="673" y="190" text-anchor="start">new weights</text>
+        </svg>
+      </div>
+      <p class="caption">The eval runner is not drawn. It restores saved game states, runs each checkpoint, and reads milestone flags from game memory, so every score is automatic.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <div class="eyebrow">The phases</div>
+      <h2>Eight phases, each with a gate</h2>
+      <p>Do not start a phase until the previous gate passes. A failed gate tells you what to fix, not what to push through.</p>
+    </div>
+
+    <div class="phases">
+
+      <!-- Phase 0 -->
+      <article class="phase" id="p0">
+        <div class="phase-head"><span class="badge">Phase 0</span><h3>Toy SFT warm-up</h3><span class="time">2-4 days, before any game code</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Tasks</div>
+            <ul class="tight">
+              <li>Open an Unsloth notebook for your chosen model on Kaggle or Colab.</li>
+              <li>Generate 200-500 synthetic examples by code, in the real chat format: a made-up text state in, one tool call out (for example <code>walk_to("Route 2, north exit")</code>). Use a simple rule, such as always picking the exit toward the objective.</li>
+              <li>Hold out about 50 scenarios, split by scenario and not by row.</li>
+              <li>Try the 4B in 16-bit LoRA on a Kaggle T4 (fp16). If it runs out of memory, apply the fallback rule from Decisions now.</li>
+              <li>Train. Watch training and validation loss. Print the masked labels for one example to confirm loss is on the answer only.</li>
+              <li>Save the adapter, restart the notebook, reload base plus adapter, and run inference.</li>
+              <li>Compare tuned and base models on the held-out scenarios.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Deliverable</div>
+            <p>The notebook, the saved adapter, and a small table of exact-match on held-out prompts for base and tuned.</p>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>Loss falls. The reloaded adapter's output differs measurably from the base model, and exact-match on held-out prompts improves by a clear margin (I would call 20 points or more clear). The model choice is final.</p></div>
+      </article>
+
+      <!-- Phase 1 -->
+      <article class="phase" id="p1">
+        <div class="phase-head"><span class="badge">Phase 1</span><h3>Harness</h3><span class="time">Weeks 1-4</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Tasks</div>
+            <ul class="tight">
+              <li><b>Repo hygiene.</b> Add <code>.gitignore</code> entries for ROMs and save states. The README states that users must supply their own legally obtained ROM. Never commit one, and never upload one to a public dataset.</li>
+              <li><b>Emulator spike (one hour).</b> Try mGBA's Python bindings and its Lua scripting. Pick one. Confirm headless run, button input, frame stepping, and uncapped speed.</li>
+              <li><b>State extractor.</b> Location (map and coordinates), party, battle state, dialogue or menu state, and the flags that define milestones. Use the community RAM map and the pret pokefirered source. Verify three things before trusting it: Gen 3 save-block data can be relocated at runtime, so read it through pointers and not fixed addresses; party data is encrypted in memory; addresses are specific to the US release. Write tests against a known save with known expected values.</li>
+              <li><b>Save-state manager.</b> Named checkpoints with metadata, restore by name.</li>
+              <li><b>Tool layer.</b> <code>walk_to(place)</code>, <code>talk()</code>, <code>advance_dialogue()</code>, menu actions, <code>use_move(n)</code>, <code>switch_pokemon(n)</code>, <code>use_item(name)</code>, <code>wait(n)</code>. Every tool returns a structured result and a validity flag.</li>
+              <li><b>walk_to is real engineering.</b> Pathfinding needs map collision data. Budget two to three weeks for it, or reuse an existing harness's navigation. Check the licenses of pokemon-harness and the open-sourced FireRed harness before forking either.</li>
+              <li><b>Model adapter.</b> One OpenAI-compatible chat interface, so Ollama, vLLM, and APIs all plug in. A versioned prompt builder.</li>
+              <li><b>Trace store and replay viewer.</b> Use the schema below.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Trace schema (one row per step)</div>
+<pre>run_id, start_id, step
+model_id, adapter_id, harness_version, prompt_version
+prompt_sent            (the exact text, not a template)
+raw_model_output
+parsed_action, action_valid
+state_before, state_delta
+milestone_flags
+tokens_in, tokens_out, latency_ms
+idle_frames_injected   (see Phase 2)</pre>
+          </div>
+          <div>
+            <div class="row-label">Deliverable</div>
+            <p>A harness that drives a scripted agent from the game start to M2 through the tool layer, with a replay viewer and extractor unit tests.</p>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>A scripted or human-driven run reaches M2 using only the tool layer. Replaying its trace reproduces the same states. Extractor tests pass. No ROM is in the repo.</p></div>
+      </article>
+
+      <!-- Phase 2 -->
+      <article class="phase" id="p2">
+        <div class="phase-head"><span class="badge">Phase 2</span><h3>Evals, pre-registered</h3><span class="time">Weeks 4-5</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Tasks</div>
+            <p>Write the spec first, tag the commit, and only then run any model.</p>
+            <ul class="tight">
+              <li><b>Milestones</b>, each defined by a memory flag the extractor can read.</li>
+              <li><b>Start points</b>: named save states, each assigned to train, validation, or test. Test starts are never used to make training data.</li>
+              <li><b>Repeats</b>: 10 to 20 attempts per model per start (more if a result is borderline).</li>
+              <li><b>Randomness.</b> The emulator is deterministic: identical inputs give identical runs, so ten repeats can be ten copies of one run. Inject a random number of idle frames at the start and before key moments, log it, and run a check that repeat outcomes actually differ. Report the number of distinct trajectories next to every success rate.</li>
+              <li><b>Step cap</b> per attempt. Set it from the scripted run (for example three times its decision count) and fix it in the spec.</li>
+              <li><b>Metrics</b>: success rate per milestone with a Wilson confidence interval, decisions to milestone, tokens, seconds, dollars per success, invalid-action rate, stuck rate.</li>
+              <li><b>Failure taxonomy</b>: a fixed label set (stuck in menu, wrong destination, bad battle choice, malformed call, loop).</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Milestones</div>
+            <div class="tbl">
+              <table>
+                <thead><tr><th>Level</th><th>Event</th><th>What it tests</th></tr></thead>
+                <tbody>
+                  <tr><td>M1</td><td>Starter chosen, first rival battle done</td><td>Dialogue, menus, first battle</td></tr>
+                  <tr><td>M2</td><td>Reach Viridian City</td><td>Navigation, a short errand</td></tr>
+                  <tr><td>M3</td><td>Reach Pewter City</td><td>Longer route, wild battles, resources</td></tr>
+                  <tr><td>M4</td><td>Beat Brock, earn the Boulder Badge</td><td>First strategic test</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="caption">Adjust to what the flags let you detect reliably, then freeze.</p>
+          </div>
+          <div>
+            <div class="row-label">Deliverable</div>
+            <p>The spec document, an eval runner, and a report generator that produces tables and charts from traces.</p>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>The runner reproduces a scripted-agent result. The repeat check shows outcomes really vary across repeats. The spec is committed and tagged before the first model run.</p></div>
+      </article>
+
+      <!-- Phase 3 -->
+      <article class="phase" id="p3">
+        <div class="phase-head"><span class="badge">Phase 3</span><h3>Baselines, no training</h3><span class="time">Weeks 5-6</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Arms, all in the same harness and on the same starts</div>
+            <div class="tbl">
+              <table>
+                <thead><tr><th>Arm</th><th>What it is</th><th>Cost</th></tr></thead>
+                <tbody>
+                  <tr><td>A</td><td>Small model, prompted</td><td>$0 on a local CPU or free GPU</td></tr>
+                  <tr><td>B</td><td>Same model with best-of-N (for example N=4) and a checker that rejects invalid actions</td><td>$0, more tokens per step</td></tr>
+                  <tr><td>C</td><td>Stronger prompted model</td><td>Capped. With about $10 this is a few milestone attempts, not a full sweep. State that in the write-up.</td></tr>
+                  <tr><td>D</td><td>Scripted reference</td><td>$0. An upper bound for navigation.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <div class="row-label">Tasks</div>
+            <ul class="tight">
+              <li>Run a pilot to measure tokens per step and seconds per step. These two numbers replace most estimates on this page.</li>
+              <li>Run arms A and B on validation starts, then arm C within its cap.</li>
+              <li>If arm A already succeeds often at M2, aim the SFT data at M3 and M4 instead.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Deliverable</div>
+            <p>A baseline results table with confidence intervals, plus measured cost and latency per step.</p>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>Tokens per step and latency are recorded. You know which milestone the model fails at first. Total spend is still within the cap.</p></div>
+      </article>
+
+      <!-- Phase 4 -->
+      <article class="phase" id="p4">
+        <div class="phase-head"><span class="badge">Phase 4</span><h3>Training data</h3><span class="time">Weeks 6-7</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Sources, cheapest first</div>
+            <ul class="tight">
+              <li><b>Your own play</b> through the harness. As a rough guide, 1,000 decisions is two to three hours (my estimate, measure yours).</li>
+              <li><b>Scripted solver runs</b> for the parts the model should not have to decide.</li>
+              <li><b>Teacher runs</b> from a stronger model within a spend cap. Keep only runs that reached a milestone. Check the provider's terms on training from its outputs, or use an open-weights teacher.</li>
+              <li><b>Your own model's successes</b>, added in later rounds.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Target size</div>
+            <p>For the first round, aim for roughly 1,000 to 3,000 decision-level examples. This is a starting estimate to check against your Phase 0 results.</p>
+          </div>
+          <div>
+            <div class="row-label">Filtering rules</div>
+            <ul class="tight">
+              <li>Keep only runs that reached the milestone, plus labeled recovery segments (stuck, then fixed), about 10 to 20 percent of the data.</li>
+              <li>Drop examples with invalid actions, and drop loops (the same state repeated several times) unless they are the stuck half of a recovery segment.</li>
+              <li>Collapse near-identical consecutive steps.</li>
+              <li>Balance situation types (navigation choice, dialogue, menu, battle) so trivial steps do not make up most of the set.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Format and splits</div>
+            <ul class="tight">
+              <li>One JSON line per example: <code>messages</code> (system, user state, assistant tool call) plus metadata (<code>run_id</code>, <code>start_id</code>, source, situation type). Metadata is not trained on.</li>
+              <li>Train and validation are split by run. Test is split by start state and never touches training.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Deliverable</div>
+            <p>Dataset v1 and a short datasheet: counts by source, situation type, and split.</p>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>A validator confirms every example, rendered through the model's chat template, matches the harness prompt builder's output exactly. No run_id or start_id appears in two splits. Situation types are not dominated by one class.</p></div>
+      </article>
+
+      <!-- Phase 5 -->
+      <article class="phase" id="p5">
+        <div class="phase-head"><span class="badge">Phase 5</span><h3>SFT, then expert-iteration rounds</h3><span class="time">Weeks 7-10</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Round 0: first SFT</div>
+            <ul class="tight">
+              <li>Train on dataset v1 using the settings from the pitfalls section as a starting point (check the docs). Compute loss on the answer tokens only. Use the model's own chat template in training and in the harness.</li>
+              <li>Watch training and validation loss, and read a sample of generations by eye.</li>
+              <li>Run the milestone evals on validation starts only. Do not touch test starts yet.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Each later round</div>
+            <ul class="tight">
+              <li>Run the current checkpoint from the training and validation starts, in parallel.</li>
+              <li>Score runs with the milestone detectors. Keep successes and recovery segments.</li>
+              <li>Add them to the dataset and retrain from the base model on all data. Retraining from base each round is simpler and avoids drift from stacking adapters.</li>
+              <li>Evaluate on validation starts and compare to the previous round and to the best baseline arm.</li>
+              <li>Move start points back toward the game start as success rises.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Stop rule</div>
+            <p>Stop after three consecutive rounds with no milestone gain beyond the confidence intervals. Then run the test starts once.</p>
+          </div>
+          <div class="panel alert">
+            <h3>Adapter portability: pick one path</h3>
+            <p>You train on Kaggle (CUDA, 16-bit) but may want to run on a local machine (MLX or Ollama). A training adapter does not drop into either. You must merge it into the base model and convert it (MLX conversion or GGUF export), or evaluate on the GPU side.</p>
+            <p><b>Decision:</b> headline numbers come from vLLM on a GPU at the training precision. If you also want a local-inference arm, merge and convert, then evaluate it as a separate arm at the precision you will actually run, since a model trained in 16-bit and served at 4-bit can behave differently.</p>
+            <p><b>ROM check:</b> cloud rollouts mean copying the ROM to the platform. Keep it in a private dataset only if the platform's terms allow, never a public one. If they do not, run the emulator on a local machine and evaluate the converted model there.</p>
+          </div>
+          <div>
+            <div class="row-label">Deliverable</div>
+            <p>One checkpoint per round with its eval report, and a milestone success curve across rounds.</p>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>For every round, there is an eval report on validation starts. The final model is tested once on held-out test starts. The result is written down even if it did not beat the best baseline arm.</p></div>
+      </article>
+
+      <!-- Phase 6 -->
+      <article class="phase" id="p6">
+        <div class="phase-head"><span class="badge">Phase 6</span><h3>Harness ablations</h3><span class="time">Weeks 10-11</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Rule</div>
+            <p>Change one factor at a time against the baseline harness. Use the prompted model, not the adapter, because changing the prompt format would invalidate an adapter trained on a different one. Same starts, same repeats, report the delta with its interval.</p>
+          </div>
+          <div>
+            <div class="row-label">Matrix</div>
+            <div class="tbl">
+              <table>
+                <thead><tr><th>Factor</th><th>Baseline</th><th>Variants</th></tr></thead>
+                <tbody>
+                  <tr><td>State wording</td><td>Compact</td><td>Verbose</td></tr>
+                  <tr><td>History shown</td><td>5 steps</td><td>0 and 20 steps</td></tr>
+                  <tr><td>Notes tool</td><td>Off</td><td>On</td></tr>
+                  <tr><td>Tool granularity</td><td>walk_to(place)</td><td>Step-level moves</td></tr>
+                  <tr><td>Minimap in state</td><td>None</td><td>ASCII map</td></tr>
+                  <tr><td>Best-of-N</td><td>N=1</td><td>N=4</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <div class="row-label">Deliverable</div>
+            <p>An ablation chart and a failure taxonomy count for each variant.</p>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>Every row has results on identical starts with intervals. You can state which factor moved success most, and whether it moved more than fine-tuning did.</p></div>
+      </article>
+
+      <!-- Phase 7 -->
+      <article class="phase" id="p7">
+        <div class="phase-head"><span class="badge">Phase 7</span><h3>Write-up and release</h3><span class="time">Weeks 11-12</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Write-up outline</div>
+            <ul class="tight">
+              <li>The question and the pre-registered setup.</li>
+              <li>The harness: design choices and what you would change.</li>
+              <li>Baselines, with the budget limit on arm C stated plainly.</li>
+              <li>SFT: data, settings, rounds, and what each round changed.</li>
+              <li>Headline result: prompted vs fine-tuned, milestone success and cost per milestone.</li>
+              <li>Ablations and failure taxonomy.</li>
+              <li>What did not work, and limits (one game, one seed set, small model).</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Release checklist</div>
+            <ul class="tight">
+              <li>Repo with a one-command eval and a README. No ROM, ever.</li>
+              <li>Traces and the dataset card. Think carefully before publishing save states, since they can contain game data.</li>
+              <li>Adapter and model card, with the license of the base model.</li>
+              <li>Charts, a short replay clip, and the thread.</li>
+              <li>Confirm the licenses of any harness code you forked.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>Someone else can clone the repo, add their own ROM, and reproduce the baseline table with one command.</p></div>
+      </article>
+
+    </div>
+  </section>
+
+  <section id="extensions">
+    <div class="section-head">
+      <div class="eyebrow">Only after the core result</div>
+      <h2>Extensions, in order</h2>
+      <p>Each one has a gate. Skip any whose gate has not opened.</p>
+    </div>
+    <div class="tbl">
+      <table>
+        <thead><tr><th>Extension</th><th>Gate to start</th></tr></thead>
+        <tbody>
+          <tr><td>Best-of-N with a checker</td><td>Already in the plan as arm B and an ablation.</td></tr>
+          <tr><td>Teacher relabeling (DAgger-style)</td><td>The core result exists and failures are in states your data never covered.</td></tr>
+          <tr><td>DPO on success and failure pairs</td><td>SFT has plateaued and pairs from one start are truly comparable.</td></tr>
+          <tr><td>Battle-only RL (GRPO)</td><td>Battles are the dominant failure and you still have budget.</td></tr>
+          <tr><td>Process scoring</td><td>Too few runs succeed end to end to learn from.</td></tr>
+          <tr><td>Automated harness refinement</td><td>Ablations show the harness matters most.</td></tr>
+          <tr><td>Other base models, curriculum automation</td><td>The pipeline is stable.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="budget">
+    <div class="section-head">
+      <div class="eyebrow">Time and money</div>
+      <h2>What it takes</h2>
+      <p>Honest revision: with real navigation work, plan for 10 to 14 weeks part-time, not the 6 to 10 I suggested earlier.</p>
+    </div>
+    <div class="tbl">
+      <table>
+        <thead><tr><th>Phase</th><th>Time</th><th>Spend</th></tr></thead>
+        <tbody>
+          <tr><td>0 Toy SFT</td><td>2-4 days</td><td>$0 on free Kaggle or Colab</td></tr>
+          <tr><td>1 Harness</td><td>3-4 weeks (less if you reuse navigation)</td><td>$0</td></tr>
+          <tr><td>2 Evals</td><td>1-2 weeks</td><td>$0</td></tr>
+          <tr><td>3 Baselines</td><td>1-2 weeks</td><td>$0 for arms A, B, D. Arm C capped at a few dollars.</td></tr>
+          <tr><td>4 Data</td><td>1-2 weeks</td><td>$0 for your own play. A teacher adds a few dollars to tens.</td></tr>
+          <tr><td>5 SFT rounds</td><td>3-4 weeks</td><td>$0 on free GPU. Up to about $15 if you rent a 4090 for overflow (about $0.34-0.69 per hour).</td></tr>
+          <tr><td>6-7 Ablations and write-up</td><td>2-3 weeks</td><td>$0 to a few dollars</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="caption">Spend rule: stay at $0 through Phase 3. After that, spend only where a measurement shows quota is the bottleneck. A realistic total is $15 to $40. If the budget is tight, shrink arm C and the teacher, not the evals. Kaggle's free tier is commonly reported at about 30 GPU-hours a week, which Kaggle does not confirm.</p>
+  </section>
+
+  <section id="risks">
+    <div class="section-head">
+      <div class="eyebrow">Risks</div>
+      <h2>What can go wrong, and the fix</h2>
+    </div>
+    <div class="grid2">
+      <div class="panel">
+        <h3>SFT may not beat the prompted baseline</h3>
+        <p>A published open-model Pokémon loop used a process reward model and a frontier teacher. One summary says SFT plus offline GRPO alone showed no gains.</p>
+        <p class="muted">Fix: report it as a finding, and use the cost-per-milestone angle. A smaller model matching a bigger prompted one is still a result.</p>
+      </div>
+      <div class="panel">
+        <h3>Sparse reward</h3>
+        <p>A weak model may never reach a milestone.</p>
+        <p class="muted">Fix: start near the goal, seed with your own play, move the start back over rounds.</p>
+      </div>
+      <div class="panel">
+        <h3>Compounding errors</h3>
+        <p>One wrong move leaves the agent in an unseen state.</p>
+        <p class="muted">Fix: recovery segments, a stuck detector, and teacher relabeling if the gate opens.</p>
+      </div>
+      <div class="panel">
+        <h3>Fake error bars</h3>
+        <p>Identical inputs give identical runs, so repeats can be copies.</p>
+        <p class="muted">Fix: idle-frame injection and a check that repeat outcomes differ.</p>
+      </div>
+      <div class="panel">
+        <h3>Extractor errors</h3>
+        <p>Relocated save data, encrypted party data, and US-only addresses can all give wrong state.</p>
+        <p class="muted">Fix: pointer-based reads, unit tests against known saves, verification against pret.</p>
+      </div>
+      <div class="panel">
+        <h3>ROM and legal exposure</h3>
+        <p>Cloud runs mean copying game data to a platform.</p>
+        <p class="muted">Fix: user-supplied ROM only, private storage after checking terms, and a local-evaluation fallback.</p>
+      </div>
+      <div class="panel">
+        <h3>Navigation eats the schedule</h3>
+        <p>Pathfinding needs collision data and is the most time-consuming harness piece.</p>
+        <p class="muted">Fix: reuse an existing harness's navigation after checking its license.</p>
+      </div>
+      <div class="panel">
+        <h3>A crowded topic</h3>
+        <p>PokeAgent, PokéChamp, and open FireRed harnesses already exist.</p>
+        <p class="muted">Fix: lead with the controlled prompted-vs-fine-tuned comparison and the ablations, not "an LLM plays Pokémon".</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <div class="eyebrow">References</div>
+      <h2>Sources</h2>
+    </div>
+    <ul class="tight sources">
+      <li><a href="https://arxiv.org/pdf/2603.15563">The PokeAgent Challenge</a></li>
+      <li><a href="https://arxiv.org/html/2605.09998v1">Continual Harness</a> and a <a href="https://www.emergentmind.com/papers/2605.09998">summary</a></li>
+      <li><a href="https://arxiv.org/pdf/2605.23950">Stop Comparing LLM Agents Without Disclosing the Harness</a></li>
+      <li><a href="https://github.com/maxkskhor/pokemon-harness">pokemon-harness</a> and <a href="https://github.com/NousResearch/pokemon-agent">NousResearch/pokemon-agent</a></li>
+      <li><a href="https://mgba.io/docs/scripting.html">mGBA scripting docs</a> and the <a href="https://datacrystal.tcrf.net/wiki/Pokémon_FireRed_and_LeafGreen/RAM_map">FireRed RAM map</a></li>
+      <li><a href="https://glitchcity.info/wiki/RAM_map">Disassembly projects (pret)</a></li>
+      <li><a href="https://unsloth.ai/docs/models/gemma-4/train">Unsloth Gemma 4 guide</a> and <a href="https://unsloth.ai/docs/fr/modeles/qwen3.5/fine-tune">Qwen3.5 guide</a></li>
+      <li><a href="https://www.promptquorum.com/power-local-llm/best-local-models-tool-calling-2026">Small models for tool calling</a></li>
+      <li><a href="https://www.spheron.network/blog/gpu-cloud-pricing-comparison-runpod-vs-vastai-2026/">GPU rental pricing</a></li>
+    </ul>
+    <footer>Most numbers come from vendor pages and blogs, and several sources disagree. Hyperparameters, data sizes, and effort estimates are starting points to check, not measured facts. Verify anything a decision depends on.</footer>
+  </section>
+
+</div>
