@@ -20,7 +20,8 @@ NAMES = [
     "PalletTown_ProfessorOaksLab", "Route1", "ViridianCity", "Route2",
     "ViridianForest", "PewterCity", "PewterCity_Gym", "CeladonCity",
     "CeladonCity_Condominiums_1F", "CeladonCity_Condominiums_2F",
-    "CeladonCity_Condominiums_3F", "Route7",
+    "CeladonCity_Condominiums_3F", "CeladonCity_Condominiums_Roof",
+    "Route7",
 ]
 
 FRIENDLY = {
@@ -38,6 +39,7 @@ FRIENDLY = {
     "CeladonCity_Condominiums_1F": "Celadon Condominiums 1F",
     "CeladonCity_Condominiums_2F": "Celadon Condominiums 2F",
     "CeladonCity_Condominiums_3F": "Celadon Condominiums 3F",
+    "CeladonCity_Condominiums_Roof": "Celadon Condominiums Roof",
     "Route7": "Route 7",
 }
 

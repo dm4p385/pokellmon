@@ -64,7 +64,7 @@ Change from v1: the model now owns objective and target choice, not just battle.
 
 - **Labels:** `free`.
 - **State now:** map, x/y, `warp_x`/`warp_y`, party summary, flags, badges,
-  plus a generated collision grid, warps and connections for 15 early maps
+  plus a generated collision grid, warps and connections for 16 early maps
   (`src/pokellmon/maps.py`, from pret JSON and `map.bin`).
 - **State missing:**
   - **G3 residual:** full-map coverage (caves, water, multi-map routes) and a
@@ -74,7 +74,9 @@ Change from v1: the model now owns objective and target choice, not just battle.
 - **Tools:** `walk_to(x, y)`, `walk_to_map(name)`, `interact()` and `face(dir)`
   are implemented in `src/pokellmon/navigation.py`; `note(text)` waits for T4.
   They handle ledges by replanning, field dialogue by advancing it, wild
-  battles by running, and warps by snapshotting and trying the outward step.
+  battles by running, and warps by snapshotting and polling while the direction
+  is held. Directional stair warps are entered from the paired tile sideways.
+  `walk_to_map` handles one map hop per call.
 - **Decides:** **model** chooses the target (which exit, which building, which NPC, when to heal). **Oracle executes** the walk by pathfinding on the collision grid.
 - **Exits shown to the model:** for the current map, each exit with its direction and destination name. This is world knowledge the game does not show up front, so it makes the task easier. It keeps the eval on planning, not on blind exploration (Open decision 1).
 - **Memory (G6):** the harness keeps a rolling summary and a `note()` store, and includes both in every prompt. Without this a small model forgets where it has been over thousands of steps.
@@ -101,7 +103,7 @@ Scripted start. Not part of any model eval.
 |---|---|---|---|
 | G2 | Battle and name data: own moves and PP, enemy state, status, lookup tables | Battle tools and eval | medium, **done** |
 | G4 | Tool layer: legality checks, error strings, one call per tool above | Everything | medium, **done for battle/dialogue; switch/use_item success unverified** |
-| G3 | Collision grid, connections, warps, `walk_to` | Navigation and objectives | large, **done for 15 early maps; fixture Condominiums gap** |
+| G3 | Collision grid, connections, warps, `walk_to` | Navigation and objectives | large, **done for 16 early maps; Condominiums route to Route 7 verified** |
 | G6 | Memory: rolling summary and `note()` store | Long runs | small to medium |
 | G1 | On-screen text decoding | Unknown prompts | small |
 | G5 | Unverified items: wild and trainer battles, new prompts, whiteout, Viridian, Pewter, Brock flag flip | H3-H5 | needs a route run |

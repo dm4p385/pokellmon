@@ -28,6 +28,50 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Condominiums stair warps and fixture Route 7
+
+**Status:** done
+
+**What I did:** Diagnosed the 3F stair warps: the tiles are directional stair warps (`0x6C` up-right, `0x6F` down-left) and only trigger when entered moving east or west; the navigator approached from below and held the key for a fixed 200 frames. Fixed `_try_warp` to poll the map id every frame and to stand on each walkable neighbour, including the paired stair tile, before stepping in. Added the Condominiums roof to the generated map table (16 maps).
+
+**What I verified:**
+- From the endgame fixture in 3F: 3F -> roof (10,10), roof -> 3F (10,9), 3F -> 2F (10,8), 2F -> 1F (10,7), 1F -> Celadon City (3,6), Celadon -> Route 7 (3,25). Screenshots `states/fixroof_*` and `states/fix2_*`.
+- The live map header warps match pret: (2,2), (4,2), (11,2), (12,2), all elevation 3; the player elevation is 3.
+- Route 7 grass encounter: wild Growlithe, level 18, 52 HP.
+- Captured `fixture_venusaur_moves` (oracle Strength, slot 2) and `fixture_nidoking_moves` (oracle Thunder, slot 4).
+- `spike/eval_battle.py`: legal 5/5, first-move oracle agreement 3/5.
+- `spike/nav_check.py`: T3 gate PASS. `spike/tool_check.py`: all checks pass.
+- Determinism replays still match (frames 29909 and 12717).
+
+**What I guessed or did not verify:**
+- The roof was added to the table and both roof stairs were tested from 3F and back, but the roof room (10,11) is not in the table.
+- `walk_to_map` still handles one hop per call; the Route 7 route needs four calls (2F, 1F, Celadon City, Route 7).
+- Growlithe can use Roar and end the wild battle on the switch turn; the two captures used a 3-frame and a 19-frame delay. Re-running the capture at other timings can end the battle instead.
+- The `switch`/`use_item` success tests in `tool_check.py` still use the synthetic party and copied Potion; the fixture bag has no Potion in its first slots and its party is at full HP.
+
+**Surprises:**
+- `IsDirectionalStairWarpMetatileBehavior` only handles DIR_WEST and DIR_EAST; entering from the north or south never warps.
+- The fixed 200-frame hold was a second bug: when the warp did fire, the remaining frames walked the player into the destination map and sometimes back, so the post-release check saw the original map.
+- The 1F and 2F stairs are paired the same way; the route only works when the player steps from the opposite stair tile.
+
+**Decisions I need from the user:**
+1. What should I do next?
+   - A. T4 memory, then T5 text decoding. **Recommended.**
+   - B. T5 text decoding first.
+   - C. T6 route run (Pallet to Pewter), now that the fixture reaches Route 7.
+2. Should `walk_to_map` get multi-hop routing now?
+   - A. Not yet; keep one hop per call and let the model chain them. **Recommended** for T4.
+   - B. Add multi-hop BFS across maps before T4.
+
+**Files changed:**
+- Code: `src/pokellmon/navigation.py`, `src/pokellmon/maps.py`.
+- Scripts: `spike/gen_maps.py`, `spike/eval_battle.py`.
+- Docs: `spike/FINDINGS.md`, `docs/situation-spec.md`, `docs/agent-log.md`.
+- Fetched only: `scratch/pret/maps/CeladonCity_Condominiums_Roof/map.json`, `scratch/pret/data/layouts/CeladonCity_Condominiums_Roof/map.bin`, `scratch/pret/data/tilesets/secondary/celadon_city/metatile_attributes.bin`.
+- `STATUS.md` was not edited.
+
+**Next, if told to continue:** T4 memory, then T5 text decoding.
+
 ## 2026-11-15: T2b tool effects and oracle diversity
 
 **Status:** done with a synthetic fixture; Condominiums warp still broken

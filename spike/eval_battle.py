@@ -23,7 +23,7 @@ ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
 DEFAULT_STATES = [
     "battle_moves", "wild_moves", "wild_run_menu",
-    "synth3_venusaur_moves", "synth3_nidoking_moves",
+    "fixture_venusaur_moves", "fixture_nidoking_moves",
 ]
 
 

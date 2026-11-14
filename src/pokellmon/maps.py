@@ -153,6 +153,16 @@ MAPS = {
         'connections': [],
         'objects': ((0, 10), (3, 8), (4, 10), (0, 13)),
     },
+    (10, 10): {
+        'name': 'Celadon Condominiums Roof',
+        'raw': 'CeladonCity_Condominiums_Roof',
+        'id': 'MAP_CELADON_CITY_CONDOMINIUMS_ROOF',
+        'width': 14, 'height': 23,
+        'collision': ('11111111111111', '11111111111111', '10000111000111', '10000111000111', '10000001000001', '10000001000111', '11111001000001', '11111001000111', '11111001000001', '11111001000111', '11111001000001', '11111001000111', '11011001000001', '10000001000001', '10000001000001', '11111111000001', '10000000000001', '11100000000001', '11111111111111', '11111111111111', '11111111111111', '11111111111111', '11111111111111'),
+        'warps': [{'x': 4, 'y': 2, 'to': (10, 9)}, {'x': 10, 'y': 2, 'to': (10, 9)}, {'x': 2, 'y': 12, 'to': (10, 11)}],
+        'connections': [],
+        'objects': (),
+    },
 }
 
 ALIASES = {
@@ -160,13 +170,16 @@ ALIASES = {
     'celadoncitycondominiums1f': (10, 7),
     'celadoncitycondominiums2f': (10, 8),
     'celadoncitycondominiums3f': (10, 9),
+    'celadoncitycondominiumsroof': (10, 10),
     'celadoncondominiums1f': (10, 7),
     'celadoncondominiums2f': (10, 8),
     'celadoncondominiums3f': (10, 9),
+    'celadoncondominiumsroof': (10, 10),
     'mapceladoncity': (3, 6),
     'mapceladoncitycondominiums1f': (10, 7),
     'mapceladoncitycondominiums2f': (10, 8),
     'mapceladoncitycondominiums3f': (10, 9),
+    'mapceladoncitycondominiumsroof': (10, 10),
     'mappallettown': (3, 0),
     'mappallettownplayershouse1f': (4, 0),
     'mappallettownplayershouse2f': (4, 1),

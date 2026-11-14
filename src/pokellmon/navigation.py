@@ -218,6 +218,27 @@ class Navigator:
         edge = 0 if direction == "left" else mapdata["width"] - 1
         return [(edge, y) for y in range(low, high)]
 
+    def _hold_until_warp(self, direction: str, target: tuple[int, int],
+                         source: tuple[int, int], frames: int = 150) -> str:
+        """Hold a direction until the map changes or the hold runs out."""
+        self.emu.hold(direction)
+        try:
+            for _ in range(frames):
+                self.emu.step(1)
+                state = self._state()
+                current = (state["map_group"], state["map_num"])
+                if current == target:
+                    return "ok"
+                if current != source:
+                    return "other"
+                if state["in_battle"]:
+                    return "error: a wild battle interrupted the warp"
+                if state["situation"] == "choice":
+                    return "error: a choice prompt interrupted the warp"
+            return "no"
+        finally:
+            self.emu.release(direction)
+
     def _try_warp(self, warp: dict, target: tuple[int, int]) -> str | None:
         state = self._state()
         mapdata = self._map(state)
@@ -227,8 +248,10 @@ class Navigator:
         path = self._path(mapdata, (state["x"], state["y"]), (warp["x"], warp["y"]), extra)
         if path is None:
             return None
-        # Stop next to the warp; the outward hold below triggers it. Stepping
-        # onto the tile with a normal 16-frame move can stall on the door script.
+        source = (state["map_group"], state["map_num"])
+
+        # Phase 1: stop next to the warp and hold outward. This is the door
+        # path; a normal 16-frame step onto a door tile can stall on its script.
         approach = path[:-1] if path else []
         result = self._walk_path(approach, allow_map=target)
         if not result.startswith("ok"):
@@ -241,14 +264,50 @@ class Navigator:
         snapshot = self.emu.snapshot()
         for direction in ("down", "up", "right", "left"):
             self.emu.restore(snapshot)
-            self.emu.hold(direction)
-            self.emu.step(200)
-            self.emu.release(direction)
+            result = self._hold_until_warp(direction, target, source)
+            if result == "ok":
+                return "ok"
+            if result.startswith("error:"):
+                self.emu.restore(snapshot)
+                return result
+            if result == "other":
+                self.emu.restore(snapshot)
+        self.emu.restore(snapshot)
+
+        # Phase 2: directional stair warps only fire when the player enters the
+        # tile from a specific side. Walk to each walkable neighbour, then step
+        # into the warp tile.
+        neighbours = (
+            ("down", 0, -1), ("up", 0, 1), ("left", 1, 0), ("right", -1, 0),
+        )
+        for direction, dx, dy in neighbours:
+            nx, ny = warp["x"] + dx, warp["y"] + dy
+            if not (0 <= nx < mapdata["width"] and 0 <= ny < mapdata["height"]):
+                continue
+            if mapdata["collision"][ny][nx] == "1":
+                continue
+            if (nx, ny) in mapdata["objects"] or (nx, ny) in extra:
+                continue
+            # A paired stair tile is itself a warp; walking onto it from this
+            # side does not trigger it, and the hold below enters the target.
+            self.emu.restore(snapshot)
+            current = self._state()
+            neighbour_path = self._path(
+                mapdata, (current["x"], current["y"]), (nx, ny), extra)
+            if neighbour_path is None:
+                continue
+            walked = self._walk_path(neighbour_path, allow_map=target)
+            if not walked.startswith("ok"):
+                continue
             state = self._state()
             if (state["map_group"], state["map_num"]) == target:
                 return "ok"
-            if state["in_battle"] or state["situation"] == "choice":
-                return "error: movement interrupted by battle or choice"
+            result = self._hold_until_warp(direction, target, source)
+            if result == "ok":
+                return "ok"
+            if result.startswith("error:"):
+                self.emu.restore(snapshot)
+                return result
         self.emu.restore(snapshot)
         return None
 
