@@ -11,9 +11,10 @@ exactly (US v1.0).
 readable and were checked against screenshots or before/after events.
 Field dialogue and inventory are readable as well; inventory is item ids and
 quantities, so names need a lookup table. A situation classifier now separates
-free movement, dialogue, START/party/bag menus, battle and the battle action
-menu on all 26 named states. Brock's badge flag is source-verified and has a
-positive control, but its flip was not observed at runtime (see Limitations).
+free movement, dialogue, yes/no choice boxes, START/party/bag menus, battle,
+the action menu and the move list on all 27 named states. Brock's badge flag is
+source-verified and has a positive control, but its flip was not observed at
+runtime (see Limitations).
 
 ## Evidence levels used below
 
@@ -120,37 +121,54 @@ Blastoise, Nidoking, Pidgeot, Pikachu).
 |---|---|---|
 | `sStartMenuWindowId` | `0x0203ABE0` | address from a FireRed symbol map with matching globals; behaviour runtime-verified (`0xFF` closed, `1` open) |
 | `gMain.callback2` | `0x030030F4` | source-backed struct field; runtime-verified values |
-| `gBattleMainFunc` | `0x03004F84` | address from two independent FireRed sources; runtime-verified |
+| `gBattleCommunication[0]` | `0x02023E82` | `MULTIUSE_STATE`; `1` action menu, `2` move list; runtime-verified |
 | `inBattle` | `0x03003529` bit 1 | runtime-verified |
+| `gWindows` | `0x020204B4` | 32 windows, 12 bytes each; active 6x4 window marks a choice box |
 | text activity | `0x02021849` | runtime-verified behaviour; identity unknown |
+| `gBattleMainFunc` | `0x03004F84` | diagnostic only; the action menu and move list share the same value |
 
 Rules, in order:
 
 1. map `(0, 0)` -> `non_gameplay`.
-2. `inBattle` and `gBattleMainFunc == 0x08014041` -> `battle_menu`.
-3. `inBattle` -> `battle`.
-4. `sStartMenuWindowId != 0xFF`:
+2. `inBattle`:
+   - `gBattleCommunication[0] == 1` -> `battle_menu`.
+   - `gBattleCommunication[0] == 2` -> `battle_moves`.
+   - otherwise -> `battle`.
+3. `sStartMenuWindowId != 0xFF`:
    - `callback2 == 0x0811EBA1` -> `party_menu`.
    - `callback2 == 0x08107EE1` -> `bag_menu`.
    - otherwise -> `menu`.
-5. text activity `!= 0` -> `dialogue`.
-6. otherwise -> `free`.
+4. text activity `!= 0`:
+   - an active 6x4 window -> `choice`.
+   - otherwise -> `dialogue`.
+5. otherwise -> `free`.
 
-Verified labels: 26 named states, each against its screenshot. `adv_3` (starter
-yes/no) and `dialogue_yesno` (nickname yes/no) both label `dialogue`; see
-Limitations. `menu_start`, `menu_party` and `fixture_bag` label `menu`,
-`party_menu` and `bag_menu`. `battle_menu` is the FIGHT/BAG/POKeMON/RUN menu;
-the move list after FIGHT is still labelled `battle`.
+Verified labels: 27 named states, each against its screenshot. `adv_3` (starter
+yes/no) and `dialogue_yesno` (nickname yes/no) now label `choice`; `battle_menu`
+is FIGHT/BAG/POKeMON/RUN and `battle_moves` is the move list. `menu_start`,
+`menu_party` and `fixture_bag` label `menu`, `party_menu` and `bag_menu`.
 
 Transition checks: closing the START menu sets the window back to `0xFF` and
 labels `free`; closing the bag or party returns to the START menu (window still
 `1`) and labels `menu`, matching the screenshots. `sStartMenuCallback` persists
 after close, so it is not used for the open/closed decision.
 
-Known gap: on v1.0, `sYesNoWindowId` is not reset when the menu closes (pret
-guards that with `REVISION >= 0xA`), so it cannot separate an open yes/no box
-from a closed one. No stable yes/no signal was found. A full-screen menu such as
-the diploma also labels `free`; that is outside the early-game action set.
+### Early-game choice rule
+
+- At `choice`, A selects the current default and B selects NO/cancel. Do not
+  treat it as "press A to advance".
+- Starter confirmation: `choice`, party 0, `FLAG_SYS_POKEMON_GET` false -> A
+  selects YES.
+- Nickname prompt: `choice`, party 1, `FLAG_SYS_POKEMON_GET` true -> B selects
+  NO and returns to the game. A enters the naming screen.
+- Generic yes/no prompts may differ; the situation spec should encode a
+  per-prompt policy, or script the starter sequence end to end.
+
+Caveats: the choice detector is structural (an active 6x4 window), verified on
+the starter and nickname prompts; another dialogue with a 6x4 window could
+false-positive. `gBattleCommunication` was verified on the rival battle, not on
+wild battles or every trainer class. A full-screen menu such as the diploma
+labels `free`; that is outside the early-game action set.
 
 ## Milestone signals
 
@@ -220,17 +238,18 @@ All are gitignored. Normal states use
 | `pallet_town` | 8045 | free | Pallet Town | 6,10 | 0 | first overworld state |
 | `oaks_lab` | 8485 | free | Oak's lab | 6,8 | 0 | before Oak trigger |
 | `starter_scene` | 12759 | free | Oak's lab | 6,4 | 0 | scene 2, choose a ball |
-| `adv_3` | 13421 | dialogue | Oak's lab | 8,5 | 0 | starter yes/no; yes/no gap |
+| `adv_3` | 13421 | choice | Oak's lab | 8,5 | 0 | starter yes/no; A selects YES |
 | `lab_after_starter` | 19993 | free | Oak's lab | 8,5 | 1 | `0x828` true |
 | `rival_battle` | 21909 | battle | Oak's lab | 5,8 | 1 | battle intro |
 | `battle_text` | 25029 | battle | Oak's lab | 5,8 | 1 | battle text, not the menu |
 | `battle_menu` | 25649 | battle_menu | Oak's lab | 5,8 | 1 | FIGHT/BAG/POKeMON/RUN |
+| `battle_moves` | 25809 | battle_moves | Oak's lab | 5,8 | 1 | TACKLE/GROWL move list |
 | `fight_78` | 29709 | free | Oak's lab | 5,8 | 1 | battle finished here (won); `0x258` true |
 | `post_battle_free` | 31729 | free | Oak's lab | 5,10 | 1 | free movement restored |
 | `sign_before` | 8113 | free | Pallet Town | 9,10 | 0 | facing the town sign |
 | `sign_open` | 8273 | dialogue | Pallet Town | 9,10 | 0 | text activity 2 |
 | `sign_closed` | 8365 | free | Pallet Town | 9,10 | 0 | text activity 0 |
-| `dialogue_yesno` | 14251 | dialogue | Oak's lab | 8,5 | 1 | nickname yes/no; yes/no gap |
+| `dialogue_yesno` | 14251 | choice | Oak's lab | 8,5 | 1 | nickname yes/no; B selects NO |
 | `menu_start` | 3260 | menu | Celadon Condominiums 3F | 3,9 | 6 | START menu with description |
 | `menu_party` | 3512 | party_menu | Celadon Condominiums 3F | 3,9 | 6 | party screen |
 | `fixture_free` | 3138 | free | Celadon Condominiums 3F | 3,9 | 6 | endgame fixture |
@@ -247,12 +266,12 @@ All are gitignored. Normal states use
 - Viridian and Pewter were not visited. Their map ids come from pret.
 - The text-activity byte at `0x02021849` has unknown source identity. It is used
   only as an auxiliary signal, not as `sMessageBoxType`.
-- A yes/no box labels as `dialogue`. On v1.0 `sYesNoWindowId` is not reset on
-  close (`REVISION >= 0xA` guard in pret), so it is not a stable open/closed
-  signal; no other stable signal was found.
-- The battle situation covers the move list, but only the
-  FIGHT/BAG/POKeMON/RUN menu is labelled `battle_menu`.
-- The classifier was checked on 26 named states, not on every menu (Pokédex,
+- The choice detector is structural: an active 6x4 window. It was verified on
+  the starter and nickname prompts; another dialogue with a 6x4 window could
+  false-positive.
+- `gBattleCommunication` menu states were verified on the rival battle only;
+  wild battles and other trainer classes are untested.
+- The classifier was checked on 27 named states, not on every menu (Pokédex,
   save, options) or every full-screen UI. The diploma screen labels `free`.
 - Wild battles and trainer battles other than the rival were not tested.
 - Party decoding is verified on 7 species, not all 386.

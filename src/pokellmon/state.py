@@ -81,7 +81,12 @@ GMAIN = 0x030030F0
 GMAIN_CALLBACK2 = GMAIN + 0x04
 START_MENU_WINDOW = 0x0203ABE0    # sStartMenuWindowId; 0xFF when the START menu is closed
 BATTLE_MAIN_FUNC = 0x03004F84     # gBattleMainFunc
-BATTLE_ACTION_MENU = 0x08014041   # gBattleMainFunc value at FIGHT/BAG/POKeMON/RUN
+BATTLE_COMMUNICATION = 0x02023E82  # gBattleCommunication[0] = MULTIUSE_STATE
+BATTLE_ACTION_MENU_STATE = 1       # FIGHT/BAG/POKeMON/RUN
+BATTLE_MOVE_MENU_STATE = 2         # move list after FIGHT
+GWINDOWS = 0x020204B4              # gWindows
+WINDOW_STRIDE = 12
+WINDOWS_MAX = 32
 CB2_PARTY_MENU = 0x0811EBA1       # gMain.callback2 while the party menu is open
 CB2_BAG_MENU = 0x08107EE1         # gMain.callback2 while the bag is open
 TEXT_STATE = 0x02021849     # 0 no text; 2 field dialogue; 0x2A battle text
@@ -186,22 +191,42 @@ def read_bag(save1: bytes, save2: bytes) -> dict[str, list[dict]]:
     return bag
 
 
+def choice_box_open(emu: Emu) -> bool:
+    """True when an active 6x4 window is present.
+
+    Both yes/no prompts observed so far use a 6x4 window; plain field text
+    uses a 26x4 window. This is a structural signal, not a dedicated yes/no
+    flag, and is only consulted while field text is active.
+    """
+    for index in range(WINDOWS_MAX):
+        base = GWINDOWS + index * WINDOW_STRIDE
+        if emu.read_u8(base) == 0xFF:
+            continue
+        if emu.read_u8(base + 3) == 6 and emu.read_u8(base + 4) == 4:
+            return True
+    return False
+
+
 def classify(save1: bytes, emu: Emu) -> str:
     """Return the situation the game is in.
 
-    Labels: non_gameplay, battle, battle_menu, menu, party_menu, bag_menu,
-    dialogue, free.
+    Labels: non_gameplay, battle, battle_menu, battle_moves, menu, party_menu,
+    bag_menu, choice, dialogue, free.
 
-    A yes/no box currently falls under dialogue: on v1.0 `sYesNoWindowId` is
-    not reset when the menu closes (pret guards that with REVISION >= 0xA),
-    so it cannot separate open from closed. The battle label also covers the
-    move list after FIGHT; only the FIGHT/BAG/POKeMON/RUN menu is battle_menu.
+    A yes/no box is `choice`. It is detected by an active 6x4 window while field
+    text is shown; there is no stable dedicated yes/no flag on v1.0 because
+    `sYesNoWindowId` is not reset when the menu closes (pret guards that with
+    REVISION >= 0xA). The starter confirmation and nickname prompts both use
+    this window shape.
     """
     if u8(save1, SB1_LOCATION) == 0 and u8(save1, SB1_LOCATION + 1) == 0:
         return "non_gameplay"
     if emu.read_u8(IN_BATTLE) & 0x02:
-        if emu.read_u32(BATTLE_MAIN_FUNC) == BATTLE_ACTION_MENU:
+        battle_state = emu.read_u8(BATTLE_COMMUNICATION)
+        if battle_state == BATTLE_ACTION_MENU_STATE:
             return "battle_menu"
+        if battle_state == BATTLE_MOVE_MENU_STATE:
+            return "battle_moves"
         return "battle"
     if emu.read_u8(START_MENU_WINDOW) != 0xFF:
         callback = emu.read_u32(GMAIN_CALLBACK2)
@@ -211,6 +236,8 @@ def classify(save1: bytes, emu: Emu) -> str:
             return "bag_menu"
         return "menu"
     if emu.read_u8(TEXT_STATE) != 0:
+        if choice_box_open(emu):
+            return "choice"
         return "dialogue"
     return "free"
 
@@ -237,7 +264,9 @@ def read_state(emu: Emu) -> dict:
         "in_battle": bool(emu.read_u8(IN_BATTLE) & 0x02),
         "situation": classify(save1, emu),
         "battle_main_func": emu.read_u32(BATTLE_MAIN_FUNC),
+        "battle_communication": emu.read_u8(BATTLE_COMMUNICATION),
         "start_menu_window": emu.read_u8(START_MENU_WINDOW),
+        "choice_box": choice_box_open(emu),
         "callback2": emu.read_u32(GMAIN_CALLBACK2),
         "text_state": text_state,
         "text_active": text_state != 0,
