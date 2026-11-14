@@ -147,10 +147,9 @@ class Emu:
         if not self.core.load_raw_state(state):
             raise RuntimeError(f"mGBA could not load {path}")
 
-    def screenshot(self, name: str) -> Path:
+    def _write_png(self, path: Path) -> Path:
         # The bundled mgba.image.save_png() targets a newer libmgba than the
         # one built here, so use the 0.10.x C signatures directly.
-        path = self.states_dir / f"{name}.png"
         with path.open("wb") as fileobj:
             vfile = vfs_open(fileobj)
             png = lib.PNGWriteOpen(vfile.handle)
@@ -161,6 +160,17 @@ class Emu:
         if not ok:
             raise RuntimeError(f"could not write {path}")
         return path
+
+    def screenshot(self, name: str) -> Path:
+        return self._write_png(self.states_dir / f"{name}.png")
+
+    def live(self) -> Path:
+        """Publish the current frame for the browser viewer."""
+        temp = self.states_dir / "live.tmp.png"
+        self._write_png(temp)
+        final = self.states_dir / "live.png"
+        temp.replace(final)
+        return final
 
 
 if __name__ == "__main__":
