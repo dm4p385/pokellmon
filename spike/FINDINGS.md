@@ -542,6 +542,56 @@ this`, because the clerk says "take it to him". Token counts use characters/4
 until a tokenizer is approved. The source `sign` is inferred from the player's
 facing tile.
 
+## Observation (H3)
+
+`src/pokellmon/observation.py` defines `Observation(goal, subgoals, plan,
+situation, tools, location, position, party, bag, badges, local_map, known,
+failures, journal, recent, enemy, prompt_version, caps)`. `from_state()` builds
+it from `read_state()`, `WorldMemory` and `Journal`; `render()` reads only the
+dataclass fields and makes no model calls. `prompt_version` is
+`0.1-provisional`.
+
+The renderer emits blocks: system/version, goal and placeholders, situation and
+party/bag/badges/tools, local map with frontier and exits, known visited maps
+and failures, journal text, and recent steps. Caps follow harness-spec section
+4: system 400, goal 250, situation 300, local map 500, known 150, journal 300,
+recent 250, total 2,150. Token counts are `len(text)//4`; an overflowing block
+drops its trailing lines; recent steps keep the newest.
+
+Information rule: enemy HP is an integer percentage; enemy moves and PP are not
+in the observation; party moves/PP are the player's own; location is the
+current map (visited); exits to unvisited maps say `unvisited exit`.
+
+Evidence from `spike/observation_check.py` (PASS) and
+`spike/observation_samples.txt` (10 prompts, 14,167 chars):
+
+| State | Kind | Total tokens |
+|---|---|---:|
+| `route_00_bedroom` | free | 288 |
+| `route_06_viridian` | navigation | 302 |
+| `debug_grind5` | forest | 306 |
+| `debug_after_brock` | gym | 304 |
+| `wild_menu` | battle menu | 311 |
+| `battle_moves` | move list | 317 |
+| `battle_text` | battle text | 315 |
+| `sign_open` | dialogue | 305 |
+| `dialogue_yesno` | choice | 295 |
+| `menu_start` | menu | 419 |
+
+Block token ranges: system 7, goal 21, situation 28-165, local map 151-174,
+known 14-19, journal 3-19, recent 37. Every block is under its cap and every
+total is under 2,150. `wild_menu` prints `Enemy: PIDGEY Lv3 HP 100%` and no
+enemy move; `sign_open` prints only the visible sign page; `route_00_bedroom`
+shows `unvisited exit` for the stair warp.
+
+Caveats: subgoals and plan are placeholders until H4; recent steps and failures
+are caller-supplied, not yet wired into the runner; the system/tool-schema
+block is only the version line (the full system text and tool schema belong to
+the runner/H4); the local map is the H1 15x10 render; token counts are
+characters/4; map names for exits are from visited maps, while names learned
+only from on-screen text are not yet merged; the `menu_start` sample is from the
+fixture save.
+
 ## World memory (H1)
 
 `src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and

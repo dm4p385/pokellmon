@@ -118,14 +118,14 @@ class WorldMemory:
             if tile not in seen:
                 continue
             target = warp["to"]
-            label = MAPS.get(target, {}).get("name") if target in self.visited else "unvisited"
+            label = MAPS.get(target, {}).get("name") if target in self.visited else "unvisited exit"
             exits.append(f"warp {tile} -> {label}")
         for connection in mapdata["connections"]:
             tiles = self._connection_tiles(mapdata, connection)
             if not any(tile in seen for tile in tiles):
                 continue
             target = connection["to"]
-            label = MAPS.get(target, {}).get("name") if target in self.visited else "unvisited"
+            label = MAPS.get(target, {}).get("name") if target in self.visited else "unvisited exit"
             exits.append(f"{connection['direction']} -> {label}")
         return exits
 

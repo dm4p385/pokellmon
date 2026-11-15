@@ -28,6 +28,42 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Observation Part 3, H3 observation renderer
+
+**Status:** done
+
+**What I did:** Added `src/pokellmon/observation.py` with the `Observation` dataclass and text renderer, the spec block caps, `prompt_version 0.1-provisional`, enemy HP percentage formatting and field-only journal retrieval for non-battle states. Added `spike/observation_check.py`; it writes `spike/observation_samples.txt` with the 10 rendered prompts.
+
+**What I verified:**
+- `spike/observation_check.py` prints `H3 observation: PASS` and the per-block/total table for 10 states: bedroom, Viridian navigation, forest, gym, battle menu, move list, battle text, sign dialogue, yes/no choice and menu.
+- Totals are 288, 302, 306, 304, 311, 317, 315, 305, 295 and 419 estimated tokens; all are under the 2,150 total. Block ranges: system 7, goal 21, situation 28-165, local map 151-174, known 14-19, journal 3-19, recent 37; no block exceeds its cap.
+- `spike/observation_samples.txt` contains all 10 prompts (14,167 chars) with block token counts.
+- `wild_menu` renders `Enemy: PIDGEY Lv3 HP 100%` and no enemy move; party moves/PP are the player's own.
+- `sign_open` renders only the visible sign page; `route_00_bedroom` shows `unvisited exit` for the stair warp.
+- Strict checks: T3 gate PASS, `tool_check` PASS, `eval_battle` 5/5 legal and 3/5 agreement, `text_check` PASS, `world_check` PASS, `journal_check` PASS, determinism hashes unchanged (29909 and 12717).
+
+**What I guessed or did not verify:**
+- Subgoals and plan are placeholders until H4; recent steps and failures are caller-supplied and not wired into a runner.
+- The system/tool-schema block is only the version line; the full system text and tool schema belong to the runner/H4. The 400-token system cap is reserved but unused.
+- Token estimates are characters/4; the real tokenizer is not approved.
+- Exit destination names come from visited maps; names learned only from on-screen text are not merged into the observation yet.
+- The `menu_start` sample uses the fixture save; the other nine use normal/route states.
+
+**Surprises:**
+- All 10 prompts are far under the 2,150 cap (288-419); the local map is the largest block at 151-174 tokens.
+- The fixture menu state has the largest situation block (165) because of its six level-100 party members and items.
+- Enemy HP percentage and hidden enemy moves fit the existing `read_state()` battle data with no new RAM reads.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/observation.py`, `src/pokellmon/world.py` (unvisited-exit label).
+- Scripts: `spike/observation_check.py`, `spike/observation_samples.txt`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- `docs/milestones.md` and `docs/situation-spec.md` remain user-modified and uncommitted; `STATUS.md` was not edited.
+
+**Next, if told to continue:** Part 4, `spike/check_all.py`.
+
 ## 2026-11-15: Observation Part 2, H2 journal and retrieval
 
 **Status:** done
