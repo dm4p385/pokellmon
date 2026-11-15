@@ -28,6 +28,64 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-16: Step 2, H4 plans, prompts and output parsing
+
+**Status:** done
+
+**What I did:** Added `src/pokellmon/plan.py` (the `Subgoal` and `Plan` structures, `CheckContext`, the seven-check menu, the D2 named-place rule, plan JSON shape). Added `src/pokellmon/prompts.py` with the real executor and planner system text, `prompt_version 0.2-provisional` and a tool schema built from the tools offered in the current situation. Added `src/pokellmon/output.py` to parse and validate one tool call per step and to validate the planner JSON. Filled the system block in `Observation`, added plan/subgoal status rendering and a planner prompt renderer. Added `spike/prompt_check.py` and wired it into `spike/check_all.py`. D3 was parked by the user after the step was dispatched, so only the plan arm exists; there is no no-plan prompt or token row.
+
+**What I verified:**
+- `spike/prompt_check.py` prints `H4 prompts: PASS`, writes `spike/prompt_samples.txt` (52,703 chars) with the token table, the full check tables and 20 prompts (10 executor, 10 planner).
+- Executor token counts per block (characters/4), all under the existing caps (`system` 400, `goal` 250, `situation` 300, `local_map` 500, `known` 150, `journal` 300, `recent` 250, total 2,150):
+
+  | State | system | goal | situation | map | known | journal | recent | total |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | `route_00_bedroom` | 241 | 59 | 24 | 158 | 16 | 3 | 37 | 544 |
+  | `route_06_viridian` | 241 | 59 | 36 | 158 | 19 | 3 | 37 | 558 |
+  | `debug_grind5` | 241 | 59 | 46 | 155 | 16 | 3 | 37 | 561 |
+  | `debug_after_brock` | 241 | 59 | 49 | 151 | 14 | 3 | 37 | 560 |
+  | `wild_menu` | 224 | 59 | 46 | 156 | 14 | 3 | 37 | 544 |
+  | `battle_moves` | 185 | 59 | 47 | 172 | 14 | 3 | 37 | 522 |
+  | `battle_text` | 184 | 59 | 45 | 172 | 14 | 12 | 37 | 528 |
+  | `sign_open` | 184 | 59 | 24 | 174 | 15 | 17 | 37 | 515 |
+  | `dialogue_yesno` | 185 | 59 | 35 | 152 | 14 | 19 | 37 | 506 |
+  | `menu_start` | 176 | 59 | 165 | 156 | 18 | 3 | 37 | 618 |
+
+  Planner totals are 404 to 529. No block and no total is over its cap.
+- Tool schema: every tool in `TOOL_SPECS` resolves to `Navigator` or `Tools`; parameter and required counts match the callables (10 of 10); every offered tool has a spec; `Tools` and `Navigator` have no `note` method.
+- Malformed executor replies: 19 cases, each returning the expected `error: ...` string, including `error: unknown tool 'note'; offered now: walk_to, walk_to_map, interact, face`, `error: run is not offered in situation 'free'; offered now: walk_to, walk_to_map, interact, face`, `error: walk_to target (19, 0) has not been seen`, `error: more than one tool call; reply with exactly one`, `error: unexpected text after the tool call: 'please'`, `error: walk_to expects 2 arguments (x, y), got 1` and `error: walk_to argument 2 (y) must be an integer, got '30'`.
+- Malformed planner replies: 14 cases, each returning the expected string, including `error: planner reply is not valid JSON (expected an object with subgoals and plan)`, `error: subgoal 1 check 'note' is not in the menu: reach_map, reach_new_map, have_item, badge_count, talked_to, party_hp_full, battle_won`, `error: subgoal 1 check have_item needs arg (item name)`, `error: subgoal 1 check badge_count arg must be an integer, got 'two'` and `error: subgoal 1 check reach_map names 'Viridian City', but no in-game source has named it; use reach_new_map` (D2). The exact rows are in `spike/prompt_samples.txt`.
+- Subgoal predicates on real states: named start map true, start map not new false, empty party not full, no badge false, no potion false, met and unmet `talked_to`, one battle won true, a new map reached from the `maps_at_plan` baseline, `badge_count(1)` true on `debug_brock_done`, held item `TEACHY TV` true there, `party_hp_full` true on `debug_after_brock` and false on the battle-worn `debug_brock_done` party (35/40).
+- `spike/observation_check.py` prints `H3 observation: PASS` at `0.2-provisional`; `spike/observation_samples.txt` totals are 506 to 618 and every block is under its cap.
+- `spike/check_all.py --full` on 2026-11-16 at 00:01: `commit: 02bf54c`, `tree: 22bd3dfd4c85bf388e2f78832c59dc6c79f012b9`, `code_clean: True`, every check PASS including `prompt_check: PASS  H4 prompts: PASS` and `route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}`, `summary: PASS`. `spike/check_results.txt` records that run.
+- Git checks before the commit: `git ls-files | grep -E '\.(gba|sav|state)$|^(rom|states|scratch)/'` printed nothing; `git diff --check` printed nothing. Commit `02bf54c` contains only code, checks, `spike/FINDINGS.md` and the two generated sample files.
+
+**What I guessed or did not verify:**
+- `talked_to` and `battle_won` are interfaces only. No harness producer fills the talked-to set or the win counter until Step 3; the predicates were tested with injected values.
+- `reach_map` and `reach_new_map` are evaluated per step; sticky "reached" statuses and persisting plan status between steps belong to the runner (Step 3). `Plan.maps_at_plan` must be set when a plan is adopted; the planner validator does not set it because the planner sees no map.
+- `named_places()` sees visited map names and map names in journal text. A place label the game displays on entry is covered by "visited"; a name shown in a menu or on a page that was never journalled is not.
+- The parser accepts bare and unquoted strings (`walk_to_map(Route 1)`) and an omitted `use_item` target. Fenced code blocks are not stripped; they are rejected as malformed. A reply with several faults reports the first in reading order.
+- No model has seen these prompts yet. Token counts are characters/4 and exclude any chat template or tokenizer overhead; a 4B's JSON and tool-call compliance is untested until the Step 6 pilot.
+- The no-plan arm from D3 is not built, by the user's later instruction. `docs/milestones.md` and `docs/situation-spec.md` still mention a plan ablation; the user owns those files.
+- `menu`, `party_menu` and `bag_menu` offer no tools, so any call in those situations is rejected; whether the runner ever sends those states to the model is a Step 3/H5 decision.
+- The planner prompts in `spike/prompt_samples.txt` use one sample plan with generic wording; they are not a planner quality test.
+- The system block is 176 to 241 tokens with the widest current tool set. A later tool set that overflows 400 would silently drop schema lines, but `prompt_check` asserts every offered signature is present, so it would fail loudly.
+
+**Surprises:**
+- `debug_after_brock` has zero badges while `debug_brock_done` has badge 1; the badge predicate test failed on the first state and was moved to `debug_brock_done`. The names are easy to confuse.
+- The full check passed on the first run after the version bump, including the 1,394-call route replay.
+- The no-plan variant was implemented and then removed when the user parked D3; no trace of it remains in the code.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/plan.py`, `src/pokellmon/prompts.py`, `src/pokellmon/output.py`, `src/pokellmon/observation.py`.
+- Checks/evidence: `spike/prompt_check.py`, `spike/prompt_samples.txt`, `spike/observation_check.py`, `spike/observation_samples.txt`, `spike/check_all.py`, `spike/check_results.txt`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- `STATUS.md`, `CLAUDE.md`, `docs/milestones.md`, `docs/situation-spec.md` and the untracked handoffs were not edited.
+
+**Next, if told to continue:** Step 3, H5 runner, memory save and load, replay and budget counters.
+
 ## 2026-11-15: Observation Step 1, journal, text validity, nickname and PP Ups
 
 **Status:** done

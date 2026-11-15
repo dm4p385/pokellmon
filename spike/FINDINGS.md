@@ -777,13 +777,14 @@ states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
 journal, observation, prompt and route-breakdown checks; `--full` also replays
 the continuous route. It refuses to start when `src/` or `spike/` is dirty
 (except the generated `check_results.txt`, `observation_samples.txt` and
-`prompt_samples.txt`), and records the tested commit and tree. The full run on 2026-11-15 at 23:35 (commit
-`f6e1420`, tree `ac1449c5fbc949caa803add372c5f56428e85894`,
-`code_clean: True`) wrote `spike/check_results.txt` with every check PASS,
-including `route_replay: checks: {'map': True, 'position': True, 'flags':
-True, 'level': True, 'hp': True, 'ram': True}`. The route replay is skipped
-by default; the checked code uses `Emu(strict=True)` in all emulator checks.
-If the memory-written tool fixtures are missing, `check_all` runs
+`prompt_samples.txt`), and records the tested commit and tree. The full run on
+2026-11-16 at 00:01 (commit `02bf54c`, tree
+`22bd3dfd4c85bf388e2f78832c59dc6c79f012b9`, `code_clean: True`) wrote
+`spike/check_results.txt` with every check PASS, including `prompt_check: PASS
+H4 prompts: PASS` and `route_replay: checks: {'map': True, 'position': True,
+'flags': True, 'level': True, 'hp': True, 'ram': True}`. The route replay is
+skipped by default; the checked code uses `Emu(strict=True)` in all emulator
+checks. If the memory-written tool fixtures are missing, `check_all` runs
 `spike/make_fixtures.py` first as a non-strict setup step.
 
 ## Milestone signals

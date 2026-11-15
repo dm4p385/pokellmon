@@ -1,6 +1,6 @@
-timestamp: 2026-11-15T23:35:04
-commit: f6e1420
-tree: ac1449c5fbc949caa803add372c5f56428e85894
+timestamp: 2026-11-16T00:01:43
+commit: 02bf54c
+tree: 22bd3dfd4c85bf388e2f78832c59dc6c79f012b9
 code_clean: True
 python: 3.15.0
 full: True
@@ -12,6 +12,7 @@ text_check: PASS  T5 text: PASS
 world_check: PASS  H1 world: PASS
 journal_check: PASS  H2 journal: PASS
 observation_check: PASS  H3 observation: PASS
+prompt_check: PASS  H4 prompts: PASS
 route_breakdown: PASS  rows 1394
 route_replay: PASS  checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}
 summary: PASS
