@@ -1,0 +1,15 @@
+timestamp: 2026-11-15T21:50:34
+commit: 8bb2177
+python: 3.15.0
+full: True
+nav_check: PASS  T3 gate PASS, 11 checks
+tool_check: PASS  18 checks, no False
+eval_battle: PASS  policy first: legal 5/5, oracle agreement 3/5
+determinism: PASS  battle: 16 intervals, final frame 29909, situation free, identical True | intro: 11 intervals, final frame 12717, situation dialogue, identical True
+text_check: PASS  T5 text: PASS
+world_check: PASS  H1 world: PASS
+journal_check: PASS  H2 journal: PASS
+observation_check: PASS  H3 observation: PASS
+route_breakdown: PASS  rows 1394
+route_replay: PASS  checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}
+summary: PASS

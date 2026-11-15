@@ -28,6 +28,36 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Observation Part 4, check_all
+
+**Status:** done
+
+**What I did:** Added `spike/check_all.py` to run the nav, tool, eval, determinism, text, world, journal, observation and route-breakdown checks and write `spike/check_results.txt`. It skips the continuous route replay unless `--full` is passed, and runs `spike/make_fixtures.py` as a non-strict setup step only if the tool fixtures are missing. The individual checks use `Emu(strict=True)`.
+
+**What I verified:**
+- `spike/check_all.py --full` prints `summary: PASS` and writes `spike/check_results.txt`.
+- The file records: `nav_check PASS` (T3 gate, 11 checks); `tool_check PASS` (18 checks, no False); `eval_battle PASS` (legal 5/5, agreement 3/5); `determinism PASS` (frames 29909 and 12717, identical True); `text_check PASS`; `world_check PASS`; `journal_check PASS`; `observation_check PASS`; `route_breakdown PASS` (rows 1394); `route_replay PASS` with map/position/flags/level/HP/RAM all True; `summary: PASS`.
+- Timestamp `2026-11-15T21:50:34`, commit `8bb2177`, Python 3.15.0, `full: True`.
+
+**What I guessed or did not verify:**
+- The default `check_all` (without `--full`) skips the route replay and writes `route_replay: SKIP`; the full run above includes it.
+- The check parser treats each script's pass marker and exit code as the result; the scripts themselves do the strict-mode enforcement.
+- The results file cites the commit that was checked (`8bb2177`); the check_all script and results file are committed after that cited commit.
+- The full check took several minutes; the route replay is the long part. No separate timing breakdown was recorded.
+
+**Surprises:**
+- All checks passed on the first full run, including the replay's RAM hash.
+- The route replay confirms the 1,394-call log still replays after the visible-page, NPC, journal and observation changes.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Scripts: `spike/check_all.py`, `spike/check_results.txt`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- `docs/milestones.md` and `docs/situation-spec.md` remain user-modified and uncommitted; `STATUS.md` was not edited.
+
+**Next, if told to continue:** do not start H4, H5 or T4 without a new handoff.
+
 ## 2026-11-15: Observation Part 3, H3 observation renderer
 
 **Status:** done

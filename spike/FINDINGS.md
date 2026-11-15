@@ -637,6 +637,18 @@ Percent seen uses all map tiles, not only reachable tiles. Some route
 checkpoints were captured mid-fade (black), so the five samples use settled
 states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
 
+## Unified checks
+
+`spike/check_all.py` runs the nav, tool, eval, determinism, text, world,
+journal, observation and route-breakdown checks; `--full` also replays the
+continuous route. The full run on 2026-11-15 (commit `8bb2177`) wrote
+`spike/check_results.txt` with every check PASS, including
+`route_replay: checks: {'map': True, 'position': True, 'flags': True,
+'level': True, 'hp': True, 'ram': True}`. The route replay is skipped by
+default; the checked code uses `Emu(strict=True)` in all emulator checks.
+If the memory-written tool fixtures are missing, `check_all` runs
+`spike/make_fixtures.py` first as a non-strict setup step.
+
 ## Milestone signals
 
 | Milestone | Predicate | Evidence |
