@@ -29,7 +29,7 @@ def git(*args: str) -> str:
 def dirty_code() -> list[str]:
     dirty = []
     for line in git("status", "--porcelain", "--", "src", "spike").splitlines():
-        path = line[3:].strip().strip('"')
+        path = line[2:].strip().strip('"')
         if path in ALLOWED_CHANGES:
             continue
         dirty.append(line)
