@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.journal import Journal  # noqa: E402
 from pokellmon.observation import CAPS, TOTAL_CAP, Observation  # noqa: E402
-from pokellmon.state import read_state  # noqa: E402
+from pokellmon.state import CHARS, parse_mon, pp_with_bonus, read_state  # noqa: E402
 from pokellmon.world import WorldMemory  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
@@ -72,6 +72,54 @@ def main() -> None:
     text = "\n".join(chunks)
     OUT.write_text(f"prompt_version 0.1-provisional\ntotal cap {TOTAL_CAP}\n\n{text}")
     print(f"wrote {OUT} ({len(text)} chars)")
+
+    # Nickname rendering: the battle screenshot shows AAAAAAAAAA for the
+    # BULBASAUR starter, so the party line must be NICK (SPECIES).
+    emu.load_state("wild_menu")
+    emu.step(30)
+    state = read_state(emu)
+    world = WorldMemory().update(state)
+    obs = Observation.from_state(state, world, Journal(), 0)
+    nicknamed = bool(obs.party) and obs.party[0].startswith(
+        "AAAAAAAAAA (BULBASAUR) Lv6")
+    ok = ok and nicknamed
+    print(f"nickname label: {nicknamed}  {obs.party[0] if obs.party else 'none'}")
+
+    # PP Ups: build a valid box with TACKLE 3 PP Ups and GROWL 1 PP Up.
+    def encode_name(name: str) -> bytes:
+        reverse = {value: key for key, value in CHARS.items()}
+        return bytes(reverse[char] for char in name) + b"\xff"
+
+    box = bytearray(0x64)
+    box[0x13] |= 0x02  # hasSpecies
+    nickname = encode_name("BULBASAUR")
+    box[0x08:0x08 + len(nickname)] = nickname
+    growth = 0x20  # personality 0 -> growth/attacks/evs/misc order
+    box[growth:growth + 2] = (1).to_bytes(2, "little")  # species
+    box[growth + 8] = 0x07  # TACKLE 3 PP Ups, GROWL 1 PP Up
+    attacks = growth + 12
+    for index, move in enumerate((33, 45, 0, 0)):
+        box[attacks + index * 2:attacks + index * 2 + 2] = move.to_bytes(2, "little")
+    box[attacks + 8:attacks + 12] = bytes((56, 48, 0, 0))
+    box[0x54] = 6
+    box[0x56:0x58] = (20).to_bytes(2, "little")
+    box[0x58:0x5A] = (20).to_bytes(2, "little")
+    mon = parse_mon(bytes(box))
+    pp_ups = [(move["name"], move["pp_ups"], move["max_pp"])
+              for move in mon["moves"]]
+    expected = [("TACKLE", 3, 56), ("GROWL", 1, 48)]
+    pp_ok = pp_ups == expected
+    ok = ok and pp_ok
+    print(f"pp ups: {pp_ok}  {pp_ups}  formula={pp_with_bonus(35, 0x07, 0)}")
+
+    emu.load_state("debug_after_brock")
+    emu.step(30)
+    baseline = read_state(emu)["party"][0]
+    base_pp = [(move["name"], move["pp_ups"], move["max_pp"])
+               for move in baseline["moves"]]
+    base_ok = all(bonus == 0 and max_pp > 0 for _name, bonus, max_pp in base_pp)
+    ok = ok and base_ok
+    print(f"pp ups baseline: {base_ok}  {base_pp}")
 
     # Information rule: unvisited exits are not named.
     emu.load_state("route_00_bedroom")

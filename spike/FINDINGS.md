@@ -226,7 +226,10 @@ Checked values:
 Screenshots match species, level, player HP, enemy HP bar and PP. The enemy
 slot layout and PP fields are confirmed on the rival and wild states. Status was
 `OK` everywhere; nonzero status logic is source-verified only. Enemy moves are
-deliberately not read (hidden information), and PP Ups are not modelled.
+deliberately not read (hidden information). PP Ups are decoded from the
+growth substruct's `ppBonuses` byte and added to max PP (pret
+`CalculatePPWithBonus`); the battle player's max PP uses the matching party
+mon's bonuses.
 
 `src/pokellmon/data.py` is generated from pret by `spike/gen_data.py`: 411
 species (name, types), 355 moves (name, type, power, PP, accuracy, effect), 374
@@ -470,14 +473,18 @@ byte sequences overlap letter glyphs; single-byte Latin entries win over
 duplicate kana entries (`é` at `0x1B`).
 
 `read_state()` returns `text` (the visible page, or `None` when no text is
-active), `text_source` (`field`, `sign` or `battle`) and `text_page`. A sign is
-detected by checking the player's facing tile against the map's sign list. The message printer
+active), `text_source` (`field`, `sign` or `battle`), `text_page` and
+`text_valid`. A sign is detected by checking the player's facing tile against
+the map's sign list. The message printer
 is `sTextPrinters[0]` at `0x02020034` (pret `src/text_printer.c`; the static
 array address was located by scanning EWRAM). Its `currentChar` selects the
 text printed on the current page; when the printer is waiting at a page break
 (state 2), the previous page is still on screen and is returned.
 `TextTracker.update(state)` returns the text once, then only when it changes or
-the box reopens.
+the box reopens. `decode_page()` reports whether every byte decoded; unknown
+glyphs or control bytes set `text_valid` false. The journal stores only a
+message box from `dialogue`, `choice` or `battle` and rejects invalid pages, so
+menu text and the move-list glyphs never enter the journal.
 
 Evidence from `spike/text_check.py` (PASS; screenshots `states/text_*`):
 
@@ -491,56 +498,67 @@ Evidence from `spike/text_check.py` (PASS; screenshots `states/text_*`):
 | Parcel request | `You know PROF. OAK, right?` (page 1) |
 | Battle | `AAAAAAAAAA used\nTACKLE!` |
 | Wild intro | `Wild PIDGEY appeared!` |
+| Move list (menu) | `TYPE/...NORMAL` with `text_valid=False` |
 
 The same state decoded twice gives the same text; the tracker returns the box
 once, then the next box. Page checks: old man page 1 returns only the first
 page and page 2 returns `This is private property!`; the parcel request page 1
-returns `You know PROF. OAK, right?` and not the later order text. Caveats: a
-`\l` scroll page is not separately cropped; battle menus with active text
-return the move description and the journal should filter by situation;
-Japanese kana and emoji glyphs are not decoded; `gStringVar4` can hold stale
-text when `text_state` is 0 and `read_state` returns `None` then.
+returns `You know PROF. OAK, right?` and not the later order text; the move-list
+menu is invalid and is not a message box. Caveats: a `\l` scroll page is not
+separately cropped; battle menus with active text return the move description
+and the journal rejects them by situation; Japanese kana and emoji glyphs are
+not decoded; `gStringVar4` can hold stale text when `text_state` is 0 and
+`read_state` returns `None` then.
 
 ## Journal (H2)
 
 `src/pokellmon/journal.py` stores `JournalEntry(step, map, x, y, source, page,
-text)`. `Journal.add(state, step)` adds only when a text box is active and the
-page text is new; identical text is deduplicated. If the same page is still
-printing (same map/position/source/page and the new text extends the previous
-one), the last entry is updated in place instead of adding a duplicate.
+text)`. `Journal.add(state, step)` adds only when a text box is active, its
+page is valid (`text_valid`), the situation is a message box (`dialogue`,
+`choice` or `battle`), and the page text is new; identical text is deduplicated.
+If the same page is still printing (same map/position/source/page and the new
+text extends the previous one), the last entry is updated in place instead of
+adding a duplicate. Menu pages and pages with undecodable characters are
+rejected.
 
-Retrieval is deterministic: +3 if the entry is from the current map, +2 if the
-text matches an instruction pattern (`need`, `must`, `have to`, `deliver`,
-`take this`, `take it`, `bring`, `can't`) and is unresolved, and +1 decaying as
-`1/(1+age/10)`. Results sort by score, then newer step, then later index; top 5
-within 300 estimated tokens (`len(text)//4`). Field retrieval excludes entries
-whose source is `battle`; battle text stays available in the journal for battle
-context.
+The instruction vocabulary is frozen:
 
-"Unresolved" means an instruction-pattern entry has no later entry on the same
-map containing a completion word: `received`, `got`, `delivered`, `done`,
-`took`, `put the`, `obtained`.
+```
+need | must | have to | deliver | take this | take it | bring | can't
+```
+
+No event-specific words are added. Retrieval is deterministic: +3 if the entry
+is from the current map, +2 if the text matches the frozen instruction pattern,
+and +1 decaying as `1/(1+age/10)`. The two most recent instruction entries from
+any map are pinned into the result, newest first, and remain in the top five
+until newer instructions replace them. There is no completion or "resolved"
+detection. The remaining slots are filled by score, then newer step, then later
+index; the result is capped at 5 entries and 300 estimated tokens
+(`len(text)//4`). Field retrieval excludes entries whose source is `battle`.
 
 Evidence from `spike/journal_check.py` (PASS):
 
 | Check | Result |
 |---|---|
 | Sign source | `PALLET TOWN...` stored as `sign` |
-| Old man retrieval | page 2 `This is private property!` first, page 1 next |
-| Mart clerk retrieval | `Hey!\nYou came from PALLET TOWN?` first on its own |
-| Parcel retrieval | page 2 instruction `...take it to him?` first, score 6.00 |
-| Item received | `...put the OAK'S PARCEL...` added; instruction score falls to 3.91 |
+| Message boxes | old man, Mart, parcel, item, Oak and battle text added |
+| Menu rejected | `menu_start` (`EXIT`, situation `menu`) adds no entry |
+| Undecodable rejected | move-list page has `text_valid=False`; adds no entry |
+| Route 1 | parcel instruction in position 1 of 5 after step 6 |
+| Pallet Town | parcel instruction in position 1 of 5 after step 6 |
+| Oak's lab, parcel received | parcel instruction in position 1 of 5 after step 6 |
+| Delivery offer | `must be talented` pinned 1, parcel instruction pinned 2 |
+| Delivery thanks | `must be talented` pinned 1, parcel instruction pinned 2 |
 | Battle field retrieval | no `battle` source in the field result |
 | Stable order | every retrieval called twice gives identical `(score, text)` |
-| Token cap | 28-44 estimated tokens for the top 5, under 300 |
-| Dedupe | adding `text_parcel` again leaves 8 entries |
+| Token cap | 44-51 estimated tokens for the top 5, under 300 |
+| Dedupe | adding `text_parcel` again leaves 11 entries |
 
-Caveats: dedupe is by exact page text; a page that is still printing is updated
-in place, but two different boxes with identical text collapse to one entry.
-The instruction pattern includes `take it` in addition to the spec's `take
-this`, because the clerk says "take it to him". Token counts use characters/4
-until a tokenizer is approved. The source `sign` is inferred from the player's
-facing tile.
+Caveats: dedupe is by exact page text; two different boxes with identical text
+collapse to one entry. Token counts use characters/4 until a tokenizer is
+approved. The source `sign` is inferred from the player's facing tile. The two
+newest instructions are pinned even when their score is below a current-map
+entry, so the result is not a pure score order.
 
 ## Observation (H3)
 
@@ -562,8 +580,15 @@ Information rule: enemy HP is an integer percentage; enemy moves and PP are not
 in the observation; party moves/PP are the player's own; location is the
 current map (visited); exits to unvisited maps say `unvisited exit`.
 
+Party lines show `NICK (SPECIES)` when the nickname differs from the species
+name; the route starter's nickname is `BULBASAUR`, so it renders as
+`BULBASAUR`. Moves show real max PP including PP Ups: the `ppBonuses` byte in
+the growth substruct holds two bits per move slot, and
+`pp_with_bonus(base, bonuses, index)` follows pret `CalculatePPWithBonus`
+(`base + base*20*bonus/100`).
+
 Evidence from `spike/observation_check.py` (PASS) and
-`spike/observation_samples.txt` (10 prompts, 14,167 chars):
+`spike/observation_samples.txt` (10 prompts, 14,102 chars):
 
 | State | Kind | Total tokens |
 |---|---|---:|
@@ -571,18 +596,23 @@ Evidence from `spike/observation_check.py` (PASS) and
 | `route_06_viridian` | navigation | 302 |
 | `debug_grind5` | forest | 306 |
 | `debug_after_brock` | gym | 304 |
-| `wild_menu` | battle menu | 311 |
-| `battle_moves` | move list | 317 |
-| `battle_text` | battle text | 315 |
+| `wild_menu` | battle menu | 305 |
+| `battle_moves` | move list | 311 |
+| `battle_text` | battle text | 318 |
 | `sign_open` | dialogue | 305 |
 | `dialogue_yesno` | choice | 295 |
-| `menu_start` | menu | 419 |
+| `menu_start` | menu | 412 |
 
 Block token ranges: system 7, goal 21, situation 28-165, local map 151-174,
 known 14-19, journal 3-19, recent 37. Every block is under its cap and every
 total is under 2,150. `wild_menu` prints `Enemy: PIDGEY Lv3 HP 100%` and no
 enemy move; `sign_open` prints only the visible sign page; `route_00_bedroom`
-shows `unvisited exit` for the stair warp.
+shows `unvisited exit` for the stair warp. `wild_menu` renders
+`AAAAAAAAAA (BULBASAUR) Lv6 ...`; the screenshot `states/wild_menu_step1.png`
+shows the same `AAAAAAAAAA` name in the battle HUD. A synthetic box with
+TACKLE 3 PP Ups and GROWL 1 PP Up parses as `TACKLE 3/56` and `GROWL 1/48`;
+the route starter with no PP Ups keeps `TACKLE 0/35`, `GROWL 0/40`,
+`LEECH SEED 0/10`, `VINE WHIP 0/10`.
 
 Caveats: subgoals and plan are placeholders until H4; recent steps and failures
 are caller-supplied, not yet wired into the runner; the system/tool-schema
@@ -764,8 +794,9 @@ All are gitignored. Normal states use
   wild battles, other species, forced switches and the "use next POKeMON?"
   prompt are untested.
 - Nonzero status and enemy moves are not covered; status is all `OK` in the
-  recorded states. PP Ups are not modelled: `max_pp` is the base value, while
-  fixture PP can be higher (Cut 48/30).
+  recorded states. PP Ups are decoded from the party `ppBonuses` byte; the
+  synthetic fixture's Cut 48/30 is still a hand-written fixture, not a
+  PP-Up-verified save.
 - `switch` and `use_item` success paths use a synthetic fixture party and a
   copied Potion; they are not normal play. The endgame fixture route to Route 7
   now works, but its bag has no Potion in the first slots and its first battle

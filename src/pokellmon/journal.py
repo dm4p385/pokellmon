@@ -1,7 +1,9 @@
 """H2 journal: text read, with deterministic retrieval.
 
 The journal stores the visible page only. Entries are added when the current
-page text is new; identical text is deduplicated across the run.
+page text is new; identical text is deduplicated across the run. Only a
+message box is stored: menu text and pages containing undecodable characters
+are rejected.
 """
 
 from __future__ import annotations
@@ -9,10 +11,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+# Frozen instruction vocabulary. Do not add event-specific words here.
 INSTRUCTION = re.compile(
     r"\b(need|must|have to|deliver|take (this|it)|bring|can't)\b", re.IGNORECASE)
-COMPLETION = ("received", "got", "delivered", "done", "took", "put the",
-              "obtained")
+# Situations whose visible text is a message box, not a menu.
+MESSAGE_BOX_SITUATIONS = {"dialogue", "choice", "battle"}
+PINNED_INSTRUCTIONS = 2
 
 
 @dataclass
@@ -34,6 +38,10 @@ class Journal:
     def add(self, state: dict, step: int) -> JournalEntry | None:
         text = state.get("text")
         if not text or not state.get("text_active"):
+            return None
+        if not state.get("text_valid"):
+            return None
+        if state.get("situation") not in MESSAGE_BOX_SITUATIONS:
             return None
         if text in self.seen:
             return None
@@ -66,41 +74,60 @@ class Journal:
     def _instruction(text: str) -> bool:
         return bool(INSTRUCTION.search(text))
 
-    def _unresolved(self, index: int) -> bool:
-        """An instruction is unresolved until a later same-map entry has a
-        completion word (received/got/delivered/done/took/put the/obtained)."""
-        entry = self.entries[index]
-        for later in self.entries[index + 1:]:
-            if later.map != entry.map:
-                continue
-            if any(word in later.text.lower() for word in COMPLETION):
-                return False
-        return True
+    def instruction_indices(self, limit: int = PINNED_INSTRUCTIONS,
+                            max_step: int | None = None) -> list[int]:
+        """Most recent instruction entries, newest first, from any map."""
+        matches = [index for index, entry in enumerate(self.entries)
+                   if (max_step is None or entry.step <= max_step)
+                   and self._instruction(entry.text)]
+        return list(reversed(matches[-limit:]))
 
     def retrieve(self, state: dict, step: int, field_only: bool = True,
                  limit: int = 5, token_cap: int = 300) -> list[tuple[float, JournalEntry]]:
         scored = []
         for index, entry in enumerate(self.entries):
+            if entry.step > step:
+                continue
             if field_only and entry.source == "battle":
                 continue
             score = 0.0
             if entry.map == state["map_name"]:
                 score += 3.0
-            if self._instruction(entry.text) and self._unresolved(index):
+            if self._instruction(entry.text):
                 score += 2.0
             age = max(0, step - entry.step)
             score += 1.0 / (1.0 + age / 10.0)  # +1 decaying with age
             scored.append((score, index, entry))
         scored.sort(key=lambda item: (-item[0], -item[2].step, -item[1]))
 
+        score_by_index = {index: score for score, index, _entry in scored}
         selected: list[tuple[float, JournalEntry]] = []
+        selected_indices: set[int] = set()
         tokens = 0
-        for score, _index, entry in scored:
+
+        def take(index: int, score: float) -> None:
+            nonlocal tokens
+            entry = self.entries[index]
             estimate = max(1, len(entry.text) // 4)
             if selected and tokens + estimate > token_cap:
-                break
+                return
             selected.append((score, entry))
+            selected_indices.add(index)
             tokens += estimate
+
+        # Pin the two most recent instructions from any map. They stay until
+        # newer instructions replace them; there is no completion detection.
+        for index in self.instruction_indices(max_step=step):
             if len(selected) >= limit:
                 break
+            if field_only and self.entries[index].source == "battle":
+                continue
+            take(index, score_by_index.get(index, 0.0))
+
+        for score, index, _entry in scored:
+            if len(selected) >= limit:
+                break
+            if index in selected_indices:
+                continue
+            take(index, score)
         return selected

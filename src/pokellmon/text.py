@@ -24,6 +24,10 @@ PRINTER_CURRENT_CHAR = 0x00
 PRINTER_STATE = 0x1C
 MAX_KEY = max(len(key) for key in TEXT_CHARS)
 
+# 0xFC is the line-scroll control (\l). It is not a glyph, but it is valid
+# message data; emit a newline instead of marking the page undecodable.
+CONTROL = {0xFC: "\n"}
+
 # The font renders these fullwidth punctuation marks; normalise for text.
 PUNCTUATION = str.maketrans({
     "！": "!", "？": "?", "。": ".", "、": ",", "…": "...", "ー": "-",
@@ -31,8 +35,14 @@ PUNCTUATION = str.maketrans({
 })
 
 
-def decode_message(data: bytes) -> str:
+def decode_page(data: bytes) -> tuple[str, bool]:
+    """Decode one page and report whether every byte was decodable.
+
+    A page with any unknown glyph or control byte is invalid. The journal
+    drops invalid pages rather than storing ``?`` placeholders.
+    """
     out: list[str] = []
+    valid = True
     index = 0
     while index < len(data):
         if data[index] == 0xFF:  # end of string
@@ -44,18 +54,29 @@ def decode_message(data: bytes) -> str:
                 index += size
                 break
         else:
-            out.append("?")
+            value = data[index]
+            if value in CONTROL:
+                out.append(CONTROL[value])
+            else:
+                out.append("?")
+                valid = False
             index += 1
-    return "".join(out).translate(PUNCTUATION).strip()
+    text = "".join(out).translate(PUNCTUATION).strip()
+    return text, valid
 
 
-def _visible_page(emu: Emu, buffer: int, size: int) -> tuple[str, int]:
+def decode_message(data: bytes) -> str:
+    return decode_page(data)[0]
+
+
+def _visible_page(emu: Emu, buffer: int, size: int) -> tuple[str, int, bool]:
     raw = emu.read_bytes(buffer, size)
     current = emu.read_u32(TEXT_PRINTERS + PRINTER_CURRENT_CHAR)
     state = emu.read_u8(TEXT_PRINTERS + PRINTER_STATE)
     offset = current - buffer
     if not 0 <= offset <= len(raw):
-        return decode_message(raw), 1
+        text, _valid = decode_page(raw)
+        return text, 1, False
 
     page = raw[:offset].count(b"\xfb") + 1
     start = raw.rfind(b"\xfb", 0, offset) + 1
@@ -66,21 +87,23 @@ def _visible_page(emu: Emu, buffer: int, size: int) -> tuple[str, int]:
         page -= 1
         end = raw.rfind(b"\xfb", 0, start)
         start = raw.rfind(b"\xfb", 0, end) + 1
-    return decode_message(raw[start:end]), page
+    text, valid = decode_page(raw[start:end])
+    return text, page, valid
 
 
 def read_current_text(emu: Emu, in_battle: bool,
-                      text_state: int) -> tuple[str | None, str | None, int | None]:
-    """Return the visible page text, source and 1-based page."""
+                      text_state: int
+                      ) -> tuple[str | None, str | None, int | None, bool]:
+    """Return the visible page text, source, 1-based page and validity."""
     if not text_state:
-        return None, None, None
+        return None, None, None, False
     if in_battle:
-        text, page = _visible_page(emu, BATTLE_TEXT, BATTLE_SIZE)
+        text, page, valid = _visible_page(emu, BATTLE_TEXT, BATTLE_SIZE)
         source = "battle"
     else:
-        text, page = _visible_page(emu, FIELD_TEXT, FIELD_SIZE)
+        text, page, valid = _visible_page(emu, FIELD_TEXT, FIELD_SIZE)
         source = "field"
-    return (text or None), source, page
+    return (text or None), source, page, valid
 
 
 class TextTracker:

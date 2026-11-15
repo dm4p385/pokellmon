@@ -42,6 +42,15 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+def mon_label(mon: dict) -> str:
+    """Species name, or ``NICK (SPECIES)`` when the mon is nicknamed."""
+    species = mon.get("name") or "?"
+    nickname = (mon.get("nickname") or "").strip()
+    if nickname and nickname.upper() != species.upper():
+        return f"{nickname} ({species})"
+    return species
+
+
 def _fit(lines: list[str], cap: int) -> str:
     out: list[str] = []
     for line in lines:
@@ -97,7 +106,7 @@ class Observation:
                 f"{move['name']} {move['pp']}/{move['max_pp']}"
                 for move in mon["moves"])
             party.append(
-                f"{mon['name']} Lv{mon['level']} HP {mon['hp']}/{mon['max_hp']}"
+                f"{mon_label(mon)} Lv{mon['level']} HP {mon['hp']}/{mon['max_hp']}"
                 + (f" | {moves}" if moves else ""))
         bag = []
         for pocket in ("items", "key_items", "poke_balls", "tm_hm", "berries"):

@@ -35,10 +35,11 @@ def main() -> None:
         data = read_state(emu)
         text = data["text"] or ""
         good = all(needle.lower() in text.lower() for needle in must)
+        good = good and data["text_valid"]
         if source is not None:
             good = good and data["text_source"] == source
         ok = ok and good
-        print(f"{label:12} {good}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
+        print(f"{label:12} {good}  page={data['text_page']} valid={data['text_valid']} source={data['text_source']!r} text={text!r}")
         emu.screenshot(f"text_{label}")
         return data
 
@@ -62,9 +63,10 @@ def main() -> None:
         "forbid" in text.lower()
         and "private property" not in text.lower()
         and data["text_page"] == 1
+        and data["text_valid"]
     )
     ok = ok and roadblock
-    print(f"{'oldman':12} {roadblock}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
+    print(f"{'oldman':12} {roadblock}  page={data['text_page']} valid={data['text_valid']} source={data['text_source']!r} text={text!r}")
     emu.save_state("text_oldman")
     emu.screenshot("text_oldman")
     emu.press("a")
@@ -74,9 +76,10 @@ def main() -> None:
     oldman_second = (
         "private property" in second_text.lower()
         and second["text_page"] == 2
+        and second["text_valid"]
     )
     ok = ok and oldman_second
-    print(f"{'oldman2':12} {oldman_second}  page={second['text_page']} source={second['text_source']!r} text={second_text!r}")
+    print(f"{'oldman2':12} {oldman_second}  page={second['text_page']} valid={second['text_valid']} source={second['text_source']!r} text={second_text!r}")
     emu.save_state("text_oldman2")
     emu.screenshot("text_oldman2")
 
@@ -87,8 +90,9 @@ def main() -> None:
     data = read_state(emu)
     text = data["text"] or ""
     clerk = any(word in text.lower() for word in ("parcel", "prof. oak", "pallet"))
+    clerk = clerk and data["text_valid"]
     ok = ok and clerk
-    print(f"{'mart':12} {clerk}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
+    print(f"{'mart':12} {clerk}  page={data['text_page']} valid={data['text_valid']} source={data['text_source']!r} text={text!r}")
     emu.save_state("text_mart")
     emu.screenshot("text_mart")
 
@@ -103,9 +107,10 @@ def main() -> None:
             text = data["text"] or ""
             parcel_ok = (
                 data["text_page"] == 1
+                and data["text_valid"]
                 and "order came in" not in text.lower()
             )
-            print(f"{'parcel':12} {parcel_ok}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
+            print(f"{'parcel':12} {parcel_ok}  page={data['text_page']} valid={data['text_valid']} source={data['text_source']!r} text={text!r}")
             emu.save_state("text_parcel")
             emu.screenshot("text_parcel")
             emu.press("a")
@@ -114,12 +119,13 @@ def main() -> None:
             page2_text = page2["text"] or ""
             parcel2_ok = (
                 page2["text_page"] == 2
+                and page2["text_valid"]
                 and "order" in page2_text.lower()
                 and "take it" in page2_text.lower()
             )
             ok = ok and parcel2_ok
             print(f"{'parcel2':12} {parcel2_ok}  page={page2['text_page']} "
-                  f"source={page2['text_source']!r} text={page2_text!r}")
+                  f"valid={page2['text_valid']} source={page2['text_source']!r} text={page2_text!r}")
             emu.save_state("text_parcel2")
             emu.screenshot("text_parcel2")
             break
@@ -131,6 +137,17 @@ def main() -> None:
     ok = ok and parcel_ok
     if not parcel_ok:
         print(f"{'parcel':12} False")
+
+    # Menu pages are not message boxes; the move list also contains glyphs the
+    # decoder cannot map, so it is exposed as invalid.
+    emu.load_state("battle_moves")
+    emu.step(30)
+    moves = read_state(emu)
+    menu_invalid = (not moves["text_valid"]
+                    and moves["situation"] == "battle_moves")
+    ok = ok and menu_invalid
+    print(f"{'menu':12} {menu_invalid}  situation={moves['situation']} "
+          f"valid={moves['text_valid']} text={moves['text']!r}")
 
     # Same state decoded twice gives the same text.
     emu.load_state("sign_open")

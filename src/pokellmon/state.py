@@ -178,10 +178,22 @@ def status_label(status: int) -> str:
     return "OK"
 
 
+def pp_with_bonus(base_pp: int, pp_bonuses: int, move_index: int) -> int:
+    """Max PP with PP Ups, matching pret `CalculatePPWithBonus`.
+
+    `ppBonuses` is one byte in the growth substruct: two bits per move slot,
+    each holding 0-3 PP Ups. Each PP Up adds 20% of the base PP, rounded down.
+    """
+    bonus = (pp_bonuses >> (2 * move_index)) & 0x3
+    return base_pp + (base_pp * 20 * bonus) // 100
+
+
 def parse_mon(mon: bytes) -> dict:
     personality, secure = decrypted_secure(mon)
     order = SUBSTRUCT_ORDER[personality % 24]
-    species = u16(secure, order[0] * 12)
+    growth = order[0]
+    species = u16(secure, growth * 12)
+    pp_bonuses = u8(secure, growth * 12 + 8)
     attacks = order[1]
     moves = []
     for index in range(4):
@@ -189,13 +201,15 @@ def parse_mon(mon: bytes) -> dict:
         if move_id == 0:
             continue
         move = MOVES.get(move_id, {})
+        base_pp = move.get("pp", 0)
         moves.append({
             "id": move_id,
             "name": move.get("name", "?"),
             "type": move.get("type", ""),
             "power": move.get("power", 0),
             "pp": u8(secure, attacks * 12 + 8 + index),
-            "max_pp": move.get("pp", 0),
+            "max_pp": pp_with_bonus(base_pp, pp_bonuses, index),
+            "pp_ups": (pp_bonuses >> (2 * index)) & 0x3,
         })
     status = u32(mon, MON_STATUS)
     info = SPECIES.get(species, {})
@@ -209,11 +223,13 @@ def parse_mon(mon: bytes) -> dict:
         "max_hp": u16(mon, MON_MAX_HP),
         "status": status,
         "status_label": status_label(status),
+        "pp_bonuses": pp_bonuses,
         "moves": moves,
     }
 
 
-def parse_battle_mon(emu: Emu, address: int, include_moves: bool) -> dict | None:
+def parse_battle_mon(emu: Emu, address: int, include_moves: bool,
+                     pp_bonuses: int = 0) -> dict | None:
     species = emu.read_u16(address)
     if species == 0:
         return None
@@ -225,13 +241,15 @@ def parse_battle_mon(emu: Emu, address: int, include_moves: bool) -> dict | None
             if move_id == 0:
                 continue
             move = MOVES.get(move_id, {})
+            base_pp = move.get("pp", 0)
             moves.append({
                 "id": move_id,
                 "name": move.get("name", "?"),
                 "type": move.get("type", ""),
                 "power": move.get("power", 0),
                 "pp": emu.read_u8(address + BATTLE_MON_PP + index),
-                "max_pp": move.get("pp", 0),
+                "max_pp": pp_with_bonus(base_pp, pp_bonuses, index),
+                "pp_ups": (pp_bonuses >> (2 * index)) & 0x3,
             })
     status = emu.read_u32(address + BATTLE_MON_STATUS)
     return {
@@ -247,11 +265,24 @@ def parse_battle_mon(emu: Emu, address: int, include_moves: bool) -> dict | None
     }
 
 
-def read_battle(emu: Emu) -> dict | None:
+def read_battle(emu: Emu, party: list[dict] | None = None) -> dict | None:
     if not (emu.read_u8(IN_BATTLE) & 0x02):
         return None
+    if party is None:
+        party = read_live_party(emu)
+    species = emu.read_u16(BATTLE_MONS)
+    level = emu.read_u8(BATTLE_MONS + BATTLE_MON_LEVEL)
+    hp = emu.read_u16(BATTLE_MONS + BATTLE_MON_HP)
+    max_hp = emu.read_u16(BATTLE_MONS + BATTLE_MON_MAX_HP)
+    active = next(
+        (mon for mon in party
+         if (mon["species"], mon["level"], mon["hp"], mon["max_hp"])
+         == (species, level, hp, max_hp)),
+        None,
+    )
+    pp_bonuses = active.get("pp_bonuses", 0) if active else 0
     return {
-        "player": parse_battle_mon(emu, BATTLE_MONS, True),
+        "player": parse_battle_mon(emu, BATTLE_MONS, True, pp_bonuses),
         "enemy": parse_battle_mon(emu, BATTLE_MONS + BATTLE_MON_SIZE, False),
     }
 
@@ -382,7 +413,8 @@ def read_state(emu: Emu) -> dict:
     text_state = emu.read_u8(TEXT_STATE)
     in_battle = bool(emu.read_u8(IN_BATTLE) & 0x02)
     objects = read_object_events(emu)
-    text, text_source, text_page = read_current_text(emu, in_battle, text_state)
+    text, text_source, text_page, text_valid = read_current_text(
+        emu, in_battle, text_state)
     if text and text_source == "field":
         player = next((obj for obj in objects if obj["is_player"]), None)
         signs = MAPS.get((group, number), {}).get("signs", ())
@@ -391,6 +423,7 @@ def read_state(emu: Emu) -> dict:
                 player["facing"], (0, 0))
             if (player["x"] + dx, player["y"] + dy) in signs:
                 text_source = "sign"
+    party = read_live_party(emu)
     return {
         "map_group": group,
         "map_num": number,
@@ -403,8 +436,8 @@ def read_state(emu: Emu) -> dict:
         "player_name": decode_text(save2[SB2_PLAYER_NAME:SB2_PLAYER_NAME + 8]),
         "gender": u8(save2, SB2_GENDER),
         "rival_name": decode_text(save1[SB1_RIVAL_NAME:SB1_RIVAL_NAME + 8]),
-        "party": read_live_party(emu),
-        "battle": read_battle(emu),
+        "party": party,
+        "battle": read_battle(emu, party),
         "bag": read_bag(save1, save2),
         "object_events": objects,
         "in_battle": in_battle,
@@ -419,6 +452,7 @@ def read_state(emu: Emu) -> dict:
         "text": text,
         "text_source": text_source,
         "text_page": text_page,
+        "text_valid": text_valid,
         "flags": {
             "starter": read_flag(save1, FLAG_SYS_POKEMON_GET),
             "pokedex": read_flag(save1, FLAG_SYS_POKEDEX_GET),
