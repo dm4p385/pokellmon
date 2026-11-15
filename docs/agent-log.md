@@ -28,6 +28,45 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Part 3, H1 world memory
+
+**Status:** done
+
+**What I did:** Added terrain and sign data to `spike/gen_maps.py` and `src/pokellmon/maps.py` (walkable, blocked, tall grass, water, ice, door/warp), added `src/pokellmon/world.py` with per-map seen tiles, seen objects/signs, exits, percent seen, frontier and a 15x10 ASCII render, and added an optional `Navigator(emu, world)` check that rejects unseen `walk_to` targets without changing path planning. Added `spike/world_check.py`.
+
+**What I verified:**
+- `spike/world_check.py` prints `H1 world: PASS` on five states: bedroom, Pallet Town, Viridian City edge, Viridian Forest (`debug_grind5`) and Pewter Gym (`debug_after_brock`).
+- The render has 10 rows of 15 tiles, with the player `P` at column 7/row 4; the bedroom/Pallet doorway `D` is visible; the Viridian bottom-edge render has `?` rows beyond the map.
+- Seen tiles grew from 75 to 135 over four `up` steps in Viridian.
+- A seen target returns `ok: reached`; unseen `(19, 0)` returns `error: target (19, 0) has not been seen`.
+- Percent seen and the frontier list are printed; after the walk, 7.0% and `(25, 31)` at 4 steps.
+- Screenshots: `states/world_route_00_bedroom.png`, `world_pallet_town.png`, `world_route_06_viridian.png`, `world_debug_grind5.png`, `world_debug_after_brock.png`.
+- Existing checks still pass in strict mode: T3 gate, `tool_check.py`, `eval_battle.py` (5/5 legal, 3/5 agreement), `text_check.py`, determinism hashes (frames 29909 and 12717).
+
+**What I guessed or did not verify:**
+- The window is assumed 15x10 and player-centred. `gCamera` is not read; at map edges the out-of-map border renders as `?`, not the decorative border tile. The five screenshots match the in-map tiles, not the border decoration.
+- Dynamic NPCs (the Viridian old man, the Pallet sign lady) are not in `maps.py`; the render shows only static objects and signs.
+- `walk_to_map` targets are exits and are not seen-checked; only `walk_to` has the separate seen check.
+- Percent seen uses all map tiles, not only reachable or walkable tiles.
+- Some route checkpoints were captured mid-fade (black screenshots), so the five samples use settled states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
+- The local render is 15x10; the spec's 6x5 example is a smaller prompt crop, not this render.
+
+**Surprises:**
+- Several route checkpoints (`route_02_pallet`, `route_13_forest`, `route_17_gym`) are mid-transition and render black; settled states were needed for the screenshot comparison.
+- The player-centred 15x10 window matches the visible map on the five samples; no camera read was needed for the in-map tiles.
+- CharMap/terrain generation shows doors and stairs as `D` even when their collision bit is set, which is useful for the seen exits.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/world.py`, `src/pokellmon/navigation.py`, `src/pokellmon/maps.py`.
+- Scripts: `spike/gen_maps.py`, `spike/world_check.py`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- Evidence screenshots under `states/` (gitignored).
+- `docs/milestones.md` and `docs/situation-spec.md` remain user-modified and uncommitted; `STATUS.md` was not edited.
+
+**Next, if told to continue:** do not start H2, H3 or T4 until told.
+
 ## 2026-11-15: Part 2, T5 on-screen text decoding
 
 **Status:** done

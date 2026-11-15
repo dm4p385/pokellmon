@@ -462,6 +462,46 @@ description; the journal should filter by situation. Japanese kana and emoji
 glyphs are not decoded. `gStringVar4` can hold stale text when `text_state` is
 0; `read_state` returns `None` then.
 
+## World memory (H1)
+
+`src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and
+visited maps. `update(state)` marks the 15x10 player-centred window (7 tiles
+left/right, 4 up and 5 down) as seen, but only in-bounds map tiles. Terrain
+comes from `maps.py`, generated from pret metatile behaviours: `.` walkable,
+`#` blocked, `G` tall grass, `W` water, `I` ice, `D` door/warp. Static NPCs
+and signs render as `N`/`S`, the player as `P`, unseen or out-of-map tiles as
+`?`.
+
+`render(state)` prints the local window, percent of the map seen, exits seen
+(warps/connections whose tile is seen; destination names only for visited maps)
+and the nearest frontier: seen walkable tiles next to unseen tiles, with BFS
+step counts. `Navigator(emu, world)` rejects `walk_to` targets that are not
+seen, as a separate check; path planning is unchanged.
+
+Evidence from `spike/world_check.py` (PASS; screenshots `states/world_*`):
+
+| State | Check |
+|---|---|
+| `route_00_bedroom` | 10 rows, P at column 7/row 4, stair `D` visible |
+| `pallet_town` | house door `D`, sign `S`, NPC `N` visible |
+| `route_06_viridian` | bottom-edge `?` rows beyond the map |
+| `debug_grind5` | Viridian Forest terrain and player |
+| `debug_after_brock` | Pewter Gym terrain, NPCs and signs |
+
+- Seen grew from 75 to 135 tiles over four `up` steps in Viridian City.
+- Seen target `(25, 35)` returns `ok`; unseen target `(19, 0)` returns
+  `error: target (19, 0) has not been seen`.
+- After the walk, percent seen is 7.0% and the frontier lists `(25, 31)` at
+  4 steps.
+
+Caveats: the window is player-centred; `gCamera` is not read, so out-of-map
+border tiles render as `?` rather than the decorative border. Dynamic NPCs
+(the old man, the sign lady) are not in `maps.py`; only static objects and signs
+are shown. `walk_to` has the seen check; `walk_to_map` targets are exits and are
+not seen-checked. Percent seen uses all map tiles, not only reachable tiles.
+Some route checkpoints were captured mid-fade (black), so the five samples use
+settled states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
+
 ## Milestone signals
 
 | Milestone | Predicate | Evidence |

@@ -27,6 +27,10 @@ NAMES = [
     "Route7",
 ]
 
+GRASS_BEHAVIORS = {0x02}  # MB_TALL_GRASS
+WATER_BEHAVIORS = {0x13, 0x15, 0x16, 0x17, 0x22}  # waterfall/ocean/puddle/shallow/seaweed
+ICE_BEHAVIORS = {0x23}
+
 FRIENDLY = {
     "PalletTown": "Pallet Town",
     "PalletTown_PlayersHouse_1F": "Player's house 1F",
@@ -118,13 +122,33 @@ def main() -> None:
         data = (PRET / layout["blockdata_filepath"]).read_bytes()
         primary_attrs = attributes_for(layout["primary_tileset"], False)
         secondary_attrs = attributes_for(layout["secondary_tileset"], True)
+        warp_tiles = {(warp["x"], warp["y"])
+                      for warp in meta.get("warp_events") or []}
         rows = []
+        terrain_rows = []
         for y in range(height):
             row = []
+            terrain_row = []
             for x in range(width):
                 value = struct.unpack_from("<H", data, (y * width + x) * 2)[0]
-                row.append("1" if (value >> 10) & 3 else "0")
+                collision = (value >> 10) & 3
+                row.append("1" if collision else "0")
+                behavior = metatile_behavior(value, primary_attrs, secondary_attrs)
+                if (x, y) in warp_tiles:
+                    tile = "D"
+                elif collision:
+                    tile = "#"
+                elif behavior in GRASS_BEHAVIORS:
+                    tile = "G"
+                elif behavior in WATER_BEHAVIORS:
+                    tile = "W"
+                elif behavior in ICE_BEHAVIORS:
+                    tile = "I"
+                else:
+                    tile = "."
+                terrain_row.append(tile)
             rows.append("".join(row))
+            terrain_rows.append("".join(terrain_row))
 
         raw_id_to_key[meta["id"].upper()] = (group, number)
         entry = {
@@ -134,6 +158,7 @@ def main() -> None:
             "width": width,
             "height": height,
             "collision": tuple(rows),
+            "terrain": tuple(terrain_rows),
             "warps": [],
             "connections": [],
             "objects": [],
@@ -153,6 +178,11 @@ def main() -> None:
             })
         for obj in meta.get("object_events") or []:
             entry["objects"].append((obj["x"], obj["y"]))
+        entry["signs"] = [
+            (event["x"], event["y"])
+            for event in meta.get("bg_events") or []
+            if event.get("type") == "sign"
+        ]
         maps[(group, number)] = entry
         aliases[norm(name)] = (group, number)
         aliases[norm(FRIENDLY[name])] = (group, number)
@@ -182,9 +212,11 @@ def main() -> None:
         lines.append(f"        'id': {entry['id']!r},")
         lines.append(f"        'width': {entry['width']}, 'height': {entry['height']},")
         lines.append(f"        'collision': {entry['collision']!r},")
+        lines.append(f"        'terrain': {entry['terrain']!r},")
         lines.append(f"        'warps': {entry['warps']!r},")
         lines.append(f"        'connections': {entry['connections']!r},")
         lines.append(f"        'objects': {tuple(entry['objects'])!r},")
+        lines.append(f"        'signs': {tuple(entry['signs'])!r},")
         lines.append("    },")
     lines += ["}", "", "ALIASES = {"]
     for alias, key in sorted(aliases.items()):

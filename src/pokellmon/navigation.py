@@ -12,6 +12,7 @@ from .emu import Emu
 from .maps import MAPS, resolve
 from .state import read_state
 from .tools import Tools
+from .world import WorldMemory
 
 DIRS = {
     "up": (0, -1),
@@ -37,9 +38,10 @@ ENTRY_DIRECTION = {
 
 
 class Navigator:
-    def __init__(self, emu: Emu) -> None:
+    def __init__(self, emu: Emu, world: WorldMemory | None = None) -> None:
         self.emu = emu
         self.tools = Tools(emu)
+        self.world = world
 
     def _state(self) -> dict:
         return read_state(self.emu)
@@ -218,6 +220,8 @@ class Navigator:
             return f"error: target ({x}, {y}) is occupied"
         if mapdata["collision"][y][x] == "1":
             return f"error: target ({x}, {y}) is blocked"
+        if self.world is not None and not self.world.is_seen(state, x, y):
+            return f"error: target ({x}, {y}) has not been seen"
         extra = self._dynamic_objects(state)
         result = self._walk_to_tile(mapdata, (x, y), extra)
         if result.startswith("ok"):
