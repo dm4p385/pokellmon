@@ -120,6 +120,18 @@ def main() -> None:
     battle = retrieve("battle-field", "battle_text", 10, field_only=True)
     ok = ok and all(entry.source != "battle" for _score, entry in battle)
 
+    # A newer battle instruction must not consume a field-retrieval pin.
+    edge = Journal()
+    edge_state = load("text_parcel2")
+    edge.add(dict(edge_state, text="You must deliver this parcel.",
+                  situation="dialogue", text_valid=True), 1)
+    edge.add(dict(edge_state, text="You can't run from a trainer battle!",
+                  situation="battle", text_source="battle", text_valid=True), 2)
+    battle_pin = edge.instruction_indices(max_step=2, field_only=True) == [0]
+    ok = ok and battle_pin
+    print(f"battle pin filter: {battle_pin}  indices="
+          f"{edge.instruction_indices(max_step=2, field_only=True)}")
+
     before = len(journal.entries)
     add("text_parcel", 13)
     deduped = len(journal.entries) == before

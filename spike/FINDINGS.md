@@ -550,6 +550,7 @@ Evidence from `spike/journal_check.py` (PASS):
 | Delivery offer | `must be talented` pinned 1, parcel instruction pinned 2 |
 | Delivery thanks | `must be talented` pinned 1, parcel instruction pinned 2 |
 | Battle field retrieval | no `battle` source in the field result |
+| Battle pin filter | newer battle instruction excluded from field pins |
 | Stable order | every retrieval called twice gives identical `(score, text)` |
 | Token cap | 44-51 estimated tokens for the top 5, under 300 |
 | Dedupe | adding `text_parcel` again leaves 11 entries |

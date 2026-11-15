@@ -75,10 +75,12 @@ class Journal:
         return bool(INSTRUCTION.search(text))
 
     def instruction_indices(self, limit: int = PINNED_INSTRUCTIONS,
-                            max_step: int | None = None) -> list[int]:
+                            max_step: int | None = None,
+                            field_only: bool = False) -> list[int]:
         """Most recent instruction entries, newest first, from any map."""
         matches = [index for index, entry in enumerate(self.entries)
                    if (max_step is None or entry.step <= max_step)
+                   and not (field_only and entry.source == "battle")
                    and self._instruction(entry.text)]
         return list(reversed(matches[-limit:]))
 
@@ -117,11 +119,10 @@ class Journal:
 
         # Pin the two most recent instructions from any map. They stay until
         # newer instructions replace them; there is no completion detection.
-        for index in self.instruction_indices(max_step=step):
+        for index in self.instruction_indices(max_step=step,
+                                              field_only=field_only):
             if len(selected) >= limit:
                 break
-            if field_only and self.entries[index].source == "battle":
-                continue
             take(index, score_by_index.get(index, 0.0))
 
         for score, index, _entry in scored:
