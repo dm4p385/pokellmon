@@ -11,15 +11,14 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .plan import CHECK_MENU, Plan, Subgoal
-from .prompts import GOAL, TOOL_SPECS
+from .plan import ADVISORY, ALL_CHECKS, CHECK_MENU, Plan, Subgoal
+from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS,
+                      STRATEGY_MAX_CHARS, TOOL_SPECS)
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 INTEGER = re.compile(r"-?[0-9]+\Z")
 BARE = re.compile(r"[A-Za-z_][A-Za-z0-9_'.\- ]*\Z")
 ANY_CALL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\s*\(")
-MAX_SUBGOALS = 5
-MAX_STEPS = 5
 
 
 class OutputError(ValueError):
@@ -227,10 +226,16 @@ def _validate_subgoal(index: int, item, named: set[str] | None):
     if not isinstance(text, str) or not text.strip():
         return None, f"error: {label} text must be a non-empty string"
     check = item.get("check")
-    if not isinstance(check, str) or check not in CHECK_MENU:
-        menu = ", ".join(CHECK_MENU)
-        return None, (f"error: {label} check {check!r} is not in the menu: "
-                      f"{menu}")
+    if not isinstance(check, str) or check not in ALL_CHECKS:
+        allowed = ", ".join(ALL_CHECKS)
+        return None, (f"error: {label} check {check!r} is not one of the "
+                      f"allowed checks: {allowed}")
+    if check == ADVISORY:
+        arg = item.get("arg")
+        if arg is not None:
+            return None, (f"error: {label} check advisory takes no arg, got "
+                          f"{arg!r}")
+        return Subgoal(text.strip(), check), None
     spec = CHECK_MENU[check]
     arg = item.get("arg")
     if spec["arg"] is None:
@@ -266,14 +271,23 @@ def validate_planner_output(text: str, *, named: set[str] | None = None,
         data = json.loads(text.strip())
     except (ValueError, TypeError):
         return None, ("error: planner reply is not valid JSON (expected an "
-                      "object with subgoals and plan)")
+                      "object with strategy, subgoals and plan)")
     if not isinstance(data, dict):
         return None, ("error: planner reply must be a JSON object with "
-                      "subgoals and plan")
-    unknown = sorted(set(data) - {"subgoals", "plan"})
+                      "strategy, subgoals and plan")
+    unknown = sorted(set(data) - {"strategy", "subgoals", "plan"})
     if unknown:
         return None, (f"error: planner reply has unknown key {unknown[0]!r}; "
-                      "allowed keys are subgoals, plan")
+                      "allowed keys are strategy, subgoals, plan")
+    if "strategy" not in data:
+        return None, "error: planner reply is missing 'strategy'"
+    strategy = data["strategy"]
+    if not isinstance(strategy, str) or not strategy.strip():
+        return None, "error: planner reply strategy must be a non-empty string"
+    strategy = strategy.strip()
+    if len(strategy) > STRATEGY_MAX_CHARS:
+        return None, (f"error: planner reply strategy must be at most "
+                      f"{STRATEGY_MAX_CHARS} characters, got {len(strategy)}")
     if "subgoals" not in data:
         return None, "error: planner reply is missing 'subgoals'"
     if "plan" not in data:
@@ -292,12 +306,12 @@ def validate_planner_output(text: str, *, named: set[str] | None = None,
         parsed.append(subgoal)
     steps = data["plan"]
     if not isinstance(steps, list):
-        return None, f"error: plan must be a list of 1 to {MAX_STEPS} strings"
-    if not 1 <= len(steps) <= MAX_STEPS:
-        return None, (f"error: plan must have 1 to {MAX_STEPS} entries, got "
-                      f"{len(steps)}")
+        return None, f"error: plan must be a list of 1 to {MAX_PLAN_STEPS} strings"
+    if not 1 <= len(steps) <= MAX_PLAN_STEPS:
+        return None, (f"error: plan must have 1 to {MAX_PLAN_STEPS} entries, "
+                      f"got {len(steps)}")
     for index, step in enumerate(steps, 1):
         if not isinstance(step, str) or not step.strip():
             return None, f"error: plan step {index} must be a non-empty string"
-    return Plan(goal=goal, subgoals=parsed,
+    return Plan(goal=goal, strategy=strategy, subgoals=parsed,
                 steps=[step.strip() for step in steps]), None

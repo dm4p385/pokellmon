@@ -1,11 +1,11 @@
-"""Verify H4: prompt templates, plan checks and output validation.
+"""Verify H4/2b: plans, prompts and output validation.
 
 Reads the 10 states used by the observation check, renders the executor prompt
 (plan arm only; D3 parked the no-plan arm) and the planner prompt, prints token
 counts per block (characters/4) and writes the full prompts to
 `spike/prompt_samples.txt`. Then prints the malformed-output table with the
-exact error string each case returns, and checks the subgoal menu against real
-states.
+exact error string each case returns, checks the specific and advisory plan
+shapes on real states, and checks the subgoal menu.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import io
+import json
 import sys
 from pathlib import Path
 
@@ -28,10 +29,10 @@ from pokellmon.observation import (CAPS, TOTAL_CAP, TOOLS,  # noqa: E402
                                    Observation)
 from pokellmon.output import (parse_tool_call,  # noqa: E402
                               validate_planner_output, validate_tool_call)
-from pokellmon.plan import (CheckContext, Plan, Subgoal,  # noqa: E402
-                            check_subgoal, named_places)
-from pokellmon.prompts import (GOAL, PROMPT_VERSION, TOOL_SPECS,  # noqa: E402
-                               signature)
+from pokellmon.plan import (ADVISORY, CheckContext, Plan,  # noqa: E402
+                            Subgoal, check_subgoal, named_places)
+from pokellmon.prompts import (GOAL, MAX_PLAN_STEPS, PROMPT_VERSION,  # noqa: E402
+                               STRATEGY_MAX_CHARS, TOOL_SPECS, signature)
 from pokellmon.state import read_state  # noqa: E402
 from pokellmon.tools import Tools  # noqa: E402
 from pokellmon.world import WorldMemory  # noqa: E402
@@ -41,6 +42,39 @@ STATES = ROOT / "states"
 OUT = ROOT / "spike/prompt_samples.txt"
 BLOCKS = ("system", "goal", "situation", "local_map", "known", "journal",
           "recent")
+
+
+def plan_json(strategy, subgoals, steps) -> str:
+    return json.dumps({"strategy": strategy, "subgoals": subgoals,
+                       "plan": steps})
+
+
+SPECIFIC_PLAN = plan_json(
+    "Deliver OAK'S PARCEL to PROF. OAK in OAK'S LAB, then head north.",
+    [{"text": "Get OAK'S PARCEL", "check": "have_item", "arg": "OAK'S PARCEL"},
+     {"text": "Deliver it to PROF. OAK", "check": "talked_to", "arg": "PROF. OAK"}],
+    ["Talk to PROF. OAK.",
+     "Hand over the parcel when he asks.",
+     "Leave OAK'S LAB.",
+     "Head north out of PALLET TOWN."])
+
+ADVISORY_PLAN = plan_json(
+    "Catch a Pidgey if one appears, then keep the party healthy.",
+    [{"text": "Catch a Pidgey", "check": ADVISORY},
+     {"text": "Reach a place you have not visited", "check": "reach_new_map"}],
+    ["Walk into the grass.", "Throw a ball at a Pidgey."])
+
+TEN_STEPS = ["Go north.", "Cross the grass.", "Heal at the centre.",
+             "Talk to the guide.", "Check the sign.", "Enter the building.",
+             "Climb the stairs.", "Open the bag.", "Use a potion.",
+             "Follow the route."]
+TEN_STEP_PLAN = plan_json("Walk a long route and stay healthy.",
+                          [{"text": "Reach a place you have not visited",
+                            "check": "reach_new_map"}], TEN_STEPS)
+ELEVEN_STEP_PLAN = plan_json("Walk a long route.",
+                             [{"text": "Reach a place you have not visited",
+                               "check": "reach_new_map"}],
+                             TEN_STEPS + ["Rest."])
 
 # Malformed executor replies: (label, situation, offered, text, expected error).
 MALFORMED_CALLS = [
@@ -104,46 +138,69 @@ MALFORMED_CALLS = [
 # Malformed planner replies: (label, JSON text, named places, expected error).
 MALFORMED_PLANS = [
     ("not JSON", "plan please", {"Pallet Town"},
-     "error: planner reply is not valid JSON (expected an object with subgoals and plan)"),
+     "error: planner reply is not valid JSON (expected an object with strategy, subgoals and plan)"),
     ("not an object", '["a"]', {"Pallet Town"},
-     "error: planner reply must be a JSON object with subgoals and plan"),
+     "error: planner reply must be a JSON object with strategy, subgoals and plan"),
     ("unknown top key",
-     '{"subgoals":[{"text":"x","check":"reach_new_map"}],"plan":["a"],"note":"hi"}',
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}],"plan":["a"],"note":"hi"}',
      {"Pallet Town"},
-     "error: planner reply has unknown key 'note'; allowed keys are subgoals, plan"),
-    ("missing plan", '{"subgoals":[{"text":"x","check":"reach_new_map"}]}',
+     "error: planner reply has unknown key 'note'; allowed keys are strategy, subgoals, plan"),
+    ("missing strategy",
+     '{"subgoals":[{"text":"x","check":"reach_new_map"}],"plan":["a"]}',
+     {"Pallet Town"}, "error: planner reply is missing 'strategy'"),
+    ("strategy not text",
+     '{"strategy":5,"subgoals":[{"text":"x","check":"reach_new_map"}],"plan":["a"]}',
+     {"Pallet Town"},
+     "error: planner reply strategy must be a non-empty string"),
+    ("strategy too long",
+     json.dumps({"strategy": "x" * (STRATEGY_MAX_CHARS + 100),
+                 "subgoals": [{"text": "x", "check": "reach_new_map"}],
+                 "plan": ["a"]}),
+     {"Pallet Town"},
+     f"error: planner reply strategy must be at most {STRATEGY_MAX_CHARS} characters, got {STRATEGY_MAX_CHARS + 100}"),
+    ("missing subgoals", '{"strategy":"s","plan":["a"]}', {"Pallet Town"},
+     "error: planner reply is missing 'subgoals'"),
+    ("missing plan", '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}]}',
      {"Pallet Town"}, "error: planner reply is missing 'plan'"),
-    ("empty subgoals", '{"subgoals":[],"plan":["a"]}', {"Pallet Town"},
-     "error: subgoals must have 1 to 5 entries, got 0"),
+    ("empty subgoals", '{"strategy":"s","subgoals":[],"plan":["a"]}',
+     {"Pallet Town"}, "error: subgoals must have 1 to 5 entries, got 0"),
     ("too many subgoals",
-     '{"subgoals":[' + ",".join('{"text":"s%d","check":"reach_new_map"}' % i
-                                for i in range(6)) + '],"plan":["a"]}',
+     '{"strategy":"s","subgoals":[' + ",".join(
+         '{"text":"s%d","check":"reach_new_map"}' % i for i in range(6)
+     ) + '],"plan":["a"]}',
      {"Pallet Town"}, "error: subgoals must have 1 to 5 entries, got 6"),
     ("unknown check",
-     '{"subgoals":[{"text":"x","check":"note"}],"plan":["a"]}', {"Pallet Town"},
-     "error: subgoal 1 check 'note' is not in the menu: reach_map, reach_new_map, have_item, badge_count, talked_to, party_hp_full, battle_won"),
+     '{"strategy":"s","subgoals":[{"text":"x","check":"note"}],"plan":["a"]}',
+     {"Pallet Town"},
+     "error: subgoal 1 check 'note' is not one of the allowed checks: reach_map, reach_new_map, have_item, badge_count, talked_to, party_hp_full, battle_won, advisory"),
     ("note key in subgoal",
-     '{"subgoals":[{"text":"x","check":"reach_new_map","note":"hi"}],"plan":["a"]}',
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map","note":"hi"}],"plan":["a"]}',
      {"Pallet Town"},
      "error: subgoal 1 has unknown key 'note'; allowed keys are text, check, arg"),
-    ("missing arg", '{"subgoals":[{"text":"x","check":"have_item"}],"plan":["a"]}',
+    ("missing arg",
+     '{"strategy":"s","subgoals":[{"text":"x","check":"have_item"}],"plan":["a"]}',
      {"Pallet Town"}, "error: subgoal 1 check have_item needs arg (item name)"),
     ("bad arg type",
-     '{"subgoals":[{"text":"x","check":"badge_count","arg":"two"}],"plan":["a"]}',
+     '{"strategy":"s","subgoals":[{"text":"x","check":"badge_count","arg":"two"}],"plan":["a"]}',
      {"Pallet Town"},
      "error: subgoal 1 check badge_count arg must be an integer, got 'two'"),
     ("extra arg",
-     '{"subgoals":[{"text":"x","check":"party_hp_full","arg":"now"}],"plan":["a"]}',
+     '{"strategy":"s","subgoals":[{"text":"x","check":"party_hp_full","arg":"now"}],"plan":["a"]}',
      {"Pallet Town"}, "error: subgoal 1 check party_hp_full takes no arg, got 'now'"),
+    ("advisory with arg",
+     '{"strategy":"s","subgoals":[{"text":"x","check":"advisory","arg":"now"}],"plan":["a"]}',
+     {"Pallet Town"}, "error: subgoal 1 check advisory takes no arg, got 'now'"),
     ("unnamed reach_map",
-     '{"subgoals":[{"text":"x","check":"reach_map","arg":"Viridian City"}],"plan":["a"]}',
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_map","arg":"Viridian City"}],"plan":["a"]}',
      {"Pallet Town"},
      "error: subgoal 1 check reach_map names 'Viridian City', but no in-game source has named it; use reach_new_map"),
     ("empty plan",
-     '{"subgoals":[{"text":"x","check":"reach_new_map"}],"plan":[]}',
-     {"Pallet Town"}, "error: plan must have 1 to 5 entries, got 0"),
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}],"plan":[]}',
+     {"Pallet Town"}, "error: plan must have 1 to 10 entries, got 0"),
+    ("eleven steps", ELEVEN_STEP_PLAN, {"Pallet Town"},
+     "error: plan must have 1 to 10 entries, got 11"),
     ("bad plan step",
-     '{"subgoals":[{"text":"x","check":"reach_new_map"}],"plan":[3]}',
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}],"plan":[3]}',
      {"Pallet Town"}, "error: plan step 1 must be a non-empty string"),
 ]
 
@@ -166,26 +223,42 @@ VALID_CALLS = [
 
 VALID_PLANS = [
     ("generic",
-     '{"subgoals":[{"text":"Reach a place you have not visited","check":"reach_new_map"},'
-     '{"text":"Have all party HP full","check":"party_hp_full"}],'
-     '"plan":["Walk to the nearest unseen exit.","Heal before the next battle."]}',
+     plan_json("Explore safely and keep the party healthy.",
+               [{"text": "Reach a place you have not visited",
+                 "check": "reach_new_map"},
+                {"text": "Have all party HP full", "check": "party_hp_full"}],
+               ["Walk to the nearest unseen exit.",
+                "Heal before the next battle."]),
      {"Pallet Town"}),
     ("named place",
-     '{"subgoals":[{"text":"Reach the named town","check":"reach_map","arg":"Pallet Town"},'
-     '{"text":"Hold a potion","check":"have_item","arg":"POTION"},'
-     '{"text":"Earn a badge","check":"badge_count","arg":1},'
-     '{"text":"Talk to the guide","check":"talked_to","arg":"OLD MAN"},'
-     '{"text":"Win a battle","check":"battle_won"}],"plan":["Explore.","Fight."]}',
+     plan_json("Use the names the game has shown.",
+               [{"text": "Reach the named town", "check": "reach_map",
+                 "arg": "Pallet Town"},
+                {"text": "Hold a potion", "check": "have_item", "arg": "POTION"},
+                {"text": "Earn a badge", "check": "badge_count", "arg": 1},
+                {"text": "Talk to the guide", "check": "talked_to",
+                 "arg": "OLD MAN"},
+                {"text": "Win a battle", "check": "battle_won"}],
+               ["Explore.", "Fight."]),
      {"Pallet Town", "Viridian City"}),
+    ("specific post-parcel", SPECIFIC_PLAN,
+     {"Pallet Town", "Viridian City"}),
+    ("advisory", ADVISORY_PLAN, {"Pallet Town"}),
+    ("ten steps", TEN_STEP_PLAN, {"Pallet Town"}),
 ]
 
 
 def sample_plan(state: dict) -> Plan:
-    plan = Plan(goal=GOAL, subgoals=[
-        Subgoal("Reach a place you have not visited", "reach_new_map"),
-        Subgoal("Earn a badge", "badge_count", 1),
-        Subgoal("Have all party HP full", "party_hp_full"),
-    ], steps=["Walk to the nearest unseen exit.", "Heal before the next battle."])
+    plan = Plan(
+        goal=GOAL,
+        strategy=("Explore safely and keep the party healthy. Take the nearest "
+                  "unseen exit and heal before a risky battle."),
+        subgoals=[
+            Subgoal("Reach a place you have not visited", "reach_new_map"),
+            Subgoal("Earn a badge", "badge_count", 1),
+            Subgoal("Have all party HP full", "party_hp_full"),
+        ],
+        steps=["Walk to the nearest unseen exit.", "Heal before the next battle."])
     plan.maps_at_plan = {state["map_name"]}
     return plan
 
@@ -214,6 +287,7 @@ def render_samples(emu: Emu) -> tuple[bool, list[str], list[str]]:
         schema_ok = all(sig in rendered.text for sig in wanted)
         good = (rendered.total_tokens <= TOTAL_CAP and not over
                 and schema_ok and rendered.prompt_version == PROMPT_VERSION
+                and "== STRATEGY (advisory) ==" in rendered.text
                 and "== SUBGOALS ==" in rendered.text
                 and "== PLAN (advisory) ==" in rendered.text)
         ok = ok and good
@@ -228,7 +302,9 @@ def render_samples(emu: Emu) -> tuple[bool, list[str], list[str]]:
                 if tokens > CAPS[block]}
         good = (planner.total_tokens <= TOTAL_CAP and not over
                 and "Trigger: start" in planner.text
-                and "reach_new_map()" in planner.text)
+                and "reach_new_map()" in planner.text
+                and "The strategy is advice too." in planner.text
+                and "advisory" in planner.text)
         ok = ok and good
         chunks.append(
             f"### {name} ({kind}, planner, trigger start)\n"
@@ -311,25 +387,126 @@ def check_plans() -> bool:
     for label, text, named in VALID_PLANS:
         plan, error = validate_planner_output(text, named=named)
         good = error is None and plan is not None
+        if good:
+            if label == "specific post-parcel":
+                good = (plan.strategy.startswith("Deliver OAK'S PARCEL")
+                        and any(subgoal.check == "have_item"
+                                and subgoal.arg == "OAK'S PARCEL"
+                                for subgoal in plan.subgoals)
+                        and any(subgoal.check == "talked_to"
+                                and subgoal.arg == "PROF. OAK"
+                                for subgoal in plan.subgoals))
+            elif label == "advisory":
+                good = any(subgoal.check == ADVISORY
+                           for subgoal in plan.subgoals)
+            elif label == "ten steps":
+                good = len(plan.steps) == MAX_PLAN_STEPS
         ok = ok and good
-        print(f"  {label:12} subgoals={len(plan.subgoals) if plan else 0} "
-              f"steps={len(plan.steps) if plan else 0} error={error!r} ok={good}")
+        shown = (f"strategy={len(plan.strategy)}ch subgoals={len(plan.subgoals)} "
+                 f"advisory={sum(1 for sg in plan.subgoals if sg.advisory)} "
+                 f"steps={len(plan.steps)}" if plan else "no plan")
+        print(f"  {label:22} {shown} error={error!r} ok={good}")
     print("\nmalformed planner replies (exact error strings):")
-    print(f"  {'case':22} {'error':<110} ok")
+    print(f"  {'case':22} {'error':<120} ok")
     for label, text, named, expected in MALFORMED_PLANS:
         plan, error = validate_planner_output(text, named=named)
         good = plan is None and error == expected
         ok = ok and good
-        print(f"  {label:22} {error!r:110} {good}")
+        print(f"  {label:22} {error!r:120} {good}")
         if not good:
             print(f"  {'':22} expected {expected!r}")
     return ok
 
 
+def check_plan_shape(emu: Emu) -> tuple[bool, list[str]]:
+    print("\nplan shape on real states:")
+    ok = True
+    chunks: list[str] = []
+
+    emu.load_state("lab_parcel_received")
+    emu.step(30)
+    state = read_state(emu)
+    world = WorldMemory().update(state)
+    journal = Journal()
+    journal.add(state, 0)
+    plan, error = validate_planner_output(
+        SPECIFIC_PLAN, named={"Pallet Town", "Viridian City"})
+    plan.maps_at_plan = {state["map_name"]}
+    plan.refresh(CheckContext(state, world, maps_at_plan=plan.maps_at_plan))
+    obs = Observation.from_state(state, world, journal, 0, plan_obj=plan)
+    rendered = obs.render()
+    text = rendered.text
+    parcel_done = "[done] Get OAK'S PARCEL" in text
+    delivery = "[open] Deliver it to PROF. OAK" in text
+    specific_ok = (error is None and "Deliver OAK'S PARCEL" in text
+                   and parcel_done and delivery)
+    ok = ok and specific_ok
+    chunks.append(
+        f"### lab_parcel_received (specific post-parcel plan)\n"
+        f"tokens {rendered.block_tokens} total {rendered.total_tokens}\n\n"
+        f"{rendered.text}\n")
+    print(f"  specific post-parcel     strategy={len(plan.strategy)}ch "
+          f"parcel done={parcel_done} delivery subgoal={delivery} "
+          f"ok={specific_ok}")
+
+    emu.load_state("debug_brock_done")
+    emu.step(30)
+    state = read_state(emu)
+    world = WorldMemory().update(state)
+    plan = Plan(goal=GOAL, strategy="Catch a Pidgey if one appears.",
+                subgoals=[Subgoal("Catch a Pidgey", ADVISORY),
+                          Subgoal("Earn a badge", "badge_count", 1)],
+                steps=["Walk into the grass.", "Throw a ball."])
+    ctx = CheckContext(state, world, maps_at_plan={state["map_name"]})
+    newly = plan.refresh(ctx)
+    advisory = plan.subgoals[0]
+    hard = plan.subgoals[1]
+    second = plan.refresh(ctx)
+    obs = Observation.from_state(state, world, Journal(), 0, plan_obj=plan)
+    rendered = obs.render()
+    text = rendered.text
+    advisory_ok = (
+        not advisory.done
+        and advisory.render() == "[advisory] Catch a Pidgey"
+        and hard.done and newly == [hard] and second == []
+        and "[advisory] Catch a Pidgey" in text
+        and "[done] Earn a badge" in text
+        and check_subgoal(advisory, ctx) is False)
+    ok = ok and advisory_ok
+    chunks.append(
+        f"### debug_brock_done (advisory and hard subgoals)\n"
+        f"tokens {rendered.block_tokens} total {rendered.total_tokens}\n\n"
+        f"{rendered.text}\n")
+    print(f"  advisory subgoal          never done={not advisory.done} "
+          f"newly hard only={newly == [hard]} second refresh empty={not second} "
+          f"ok={advisory_ok}")
+
+    emu.load_state("route_00_bedroom")
+    emu.step(4)
+    state = read_state(emu)
+    world = WorldMemory().update(state)
+    plan10, error10 = validate_planner_output(TEN_STEP_PLAN, named={"Pallet Town"})
+    plan10.maps_at_plan = {state["map_name"]}
+    obs = Observation.from_state(state, world, Journal(), 0, plan_obj=plan10)
+    text = obs.render().text
+    all_rendered = all(f" {index}. {step}" in text
+                       for index, step in enumerate(plan10.steps, 1))
+    ten_ok = (error10 is None and len(plan10.steps) == MAX_PLAN_STEPS
+              and all_rendered)
+    ok = ok and ten_ok
+    print(f"  ten steps                 steps={len(plan10.steps) if plan10 else 0} "
+          f"all rendered={all_rendered} ok={ten_ok}")
+
+    _, error11 = validate_planner_output(ELEVEN_STEP_PLAN, named={"Pallet Town"})
+    eleven_ok = error11 == "error: plan must have 1 to 10 entries, got 11"
+    ok = ok and eleven_ok
+    print(f"  eleven steps              rejected={eleven_ok} error={error11!r}")
+    return ok, chunks
+
+
 def check_subgoals(emu: Emu) -> bool:
     print("\nsubgoal checks on real states:")
     ok = True
-    cases = []
 
     emu.load_state("route_00_bedroom")
     emu.step(4)
@@ -367,6 +544,8 @@ def check_subgoals(emu: Emu) -> bool:
     won = CheckContext(bedroom, bedroom_world, battles_won=1,
                        maps_at_plan=bedroom_plan.maps_at_plan)
     run("one battle won", bedroom, bedroom_world, "battle_won", None, won, True)
+    run("advisory never done", bedroom, bedroom_world, ADVISORY, None,
+        bedroom_ctx, False)
 
     emu.load_state("pallet_town")
     emu.step(4)
@@ -447,11 +626,14 @@ def main() -> None:
         schema_ok = check_schema()
         calls_ok = check_calls(emu)
         plans_ok = check_plans()
+        shape_ok, shape_chunks = check_plan_shape(emu)
         subgoals_ok = check_subgoals(emu)
-        ok = prompts_ok and schema_ok and calls_ok and plans_ok and subgoals_ok
+        ok = (prompts_ok and schema_ok and calls_ok and plans_ok
+              and shape_ok and subgoals_ok)
         print(f"\nH4 prompts: {'PASS' if ok else 'FAIL'}")
     text = (f"prompt_version {PROMPT_VERSION}\ntotal cap {TOTAL_CAP}\n\n"
-            + buffer.getvalue() + "\n\n" + "\n".join(chunks))
+            + buffer.getvalue() + "\n\n"
+            + "\n".join(chunks + shape_chunks))
     OUT.write_text(text)
     print(f"wrote {OUT} ({len(text)} chars)")
     if not ok:

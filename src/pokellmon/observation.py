@@ -16,8 +16,9 @@ from dataclasses import dataclass, field
 from .journal import Journal
 from .maps import MAPS
 from .plan import Plan
-from .prompts import (GOAL, PLANNER_TRIGGERS, PROMPT_VERSION, TOOL_SETS,
-                      executor_system, planner_system, signature)
+from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS, PLANNER_TRIGGERS,
+                      PROMPT_VERSION, TOOL_SETS, executor_system,
+                      planner_system, signature)
 from .world import WorldMemory
 
 CAPS = {
@@ -32,8 +33,6 @@ CAPS = {
 TOTAL_CAP = sum(CAPS.values())
 
 TOOLS = TOOL_SETS
-
-MAX_LINES = 5
 
 
 def estimate_tokens(text: str) -> int:
@@ -86,6 +85,7 @@ class Observation:
     failures: list[str]
     journal: list[str]
     recent: list[str]
+    strategy: str = ""
     enemy: str = ""
     prompt_version: str = PROMPT_VERSION
     caps: dict[str, int] = field(default_factory=lambda: dict(CAPS))
@@ -148,6 +148,7 @@ class Observation:
             failures=tried,
             journal=text_read,
             recent=(recent or [])[-6:],
+            strategy=(plan_obj.strategy if plan_obj is not None else ""),
             enemy=enemy,
             caps=dict(CAPS),
             plan_obj=plan_obj,
@@ -155,6 +156,9 @@ class Observation:
 
     def _goal_lines(self) -> list[str]:
         lines = ["== GOAL ==", self.goal]
+        lines.append("== STRATEGY (advisory) ==")
+        strategy = self.strategy.strip()
+        lines += strategy.splitlines() if strategy else ["- none yet"]
         subgoals: list[str] = []
         if self.plan_obj is not None:
             subgoals = [subgoal.render() for subgoal in self.plan_obj.subgoals]
@@ -162,10 +166,11 @@ class Observation:
             subgoals = ["- " + item for item in self.subgoals]
         steps = (self.plan_obj.steps if self.plan_obj is not None else self.plan)
         lines.append("== SUBGOALS ==")
-        lines += subgoals[:MAX_LINES] or ["- none yet"]
+        lines += subgoals[:MAX_SUBGOALS] or ["- none yet"]
         lines.append("== PLAN (advisory) ==")
         lines += [f" {index}. {step}"
-                  for index, step in enumerate(steps[:MAX_LINES], 1)] or ["- none yet"]
+                  for index, step in enumerate(steps[:MAX_PLAN_STEPS], 1)
+                  ] or ["- none yet"]
         return lines
 
     def _situation_lines(self, trigger: str | None = None,

@@ -1,8 +1,10 @@
 """H4 plan structures and the fixed subgoal-check menu.
 
-A plan is advisory text plus subgoals the harness verifies on the game state.
-Checks come from a fixed menu, so the model cannot invent a success condition.
-There is no free-form ``note()``: a plan carries only subgoals and steps.
+A plan is a strategy paragraph, advisory steps and subgoals. Hard checks come
+from a fixed menu, so the model cannot invent a scoreboard. An ``advisory``
+subgoal is an intention the harness cannot verify: it is never marked done.
+There is no free-form ``note()``; the strategy is planner-owned prose, not a
+tool.
 """
 
 from __future__ import annotations
@@ -14,7 +16,10 @@ from .maps import MAPS
 from .prompts import GOAL
 from .world import WorldMemory
 
-# Fixed menu. ``arg`` is None for checks that take no argument.
+ADVISORY = "advisory"
+
+# Fixed hard-check menu and the scoreboard. ``arg`` is None for checks that
+# take no argument. Advisory is an allowed check value but not a hard check.
 CHECK_MENU = {
     "reach_map": {"arg": "place name", "help": "the current map is the named place"},
     "reach_new_map": {"arg": None, "help": "a map not visited when the plan was made"},
@@ -24,6 +29,7 @@ CHECK_MENU = {
     "party_hp_full": {"arg": None, "help": "every party member is at full HP"},
     "battle_won": {"arg": None, "help": "at least one battle has been won"},
 }
+ALL_CHECKS = (*CHECK_MENU, ADVISORY)
 
 
 @dataclass
@@ -33,7 +39,13 @@ class Subgoal:
     arg: str | int | None = None
     done: bool = False
 
+    @property
+    def advisory(self) -> bool:
+        return self.check == ADVISORY
+
     def render(self) -> str:
+        if self.advisory:
+            return f"[advisory] {self.text}"
         return f"[{'done' if self.done else 'open'}] {self.text}"
 
     def to_dict(self) -> dict:
@@ -46,19 +58,33 @@ class Subgoal:
 @dataclass
 class Plan:
     goal: str = GOAL
+    strategy: str = ""
     subgoals: list[Subgoal] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
     # Map names visited when the plan was made; reach_new_map compares to this.
     maps_at_plan: set[str] = field(default_factory=set)
 
-    def refresh(self, ctx: "CheckContext") -> None:
-        """Recompute every subgoal status from the game state."""
+    def refresh(self, ctx: "CheckContext") -> list[Subgoal]:
+        """Recompute hard statuses and return hard subgoals newly done.
+
+        Advisory subgoals are never marked done and never appear in the result,
+        so they cannot trigger a ``subgoal done`` replan.
+        """
+        newly_done: list[Subgoal] = []
         for subgoal in self.subgoals:
+            if subgoal.advisory:
+                subgoal.done = False
+                continue
+            was_done = subgoal.done
             subgoal.done = check_subgoal(
                 subgoal, ctx, maps_at_plan=self.maps_at_plan or ctx.maps_at_plan)
+            if subgoal.done and not was_done:
+                newly_done.append(subgoal)
+        return newly_done
 
     def to_dict(self) -> dict:
-        return {"subgoals": [subgoal.to_dict() for subgoal in self.subgoals],
+        return {"strategy": self.strategy,
+                "subgoals": [subgoal.to_dict() for subgoal in self.subgoals],
                 "plan": list(self.steps)}
 
 
@@ -92,6 +118,8 @@ def check_subgoal(subgoal: Subgoal, ctx: CheckContext,
     state = ctx.state
     check = subgoal.check
     arg = subgoal.arg
+    if check == ADVISORY:
+        return False
     if check == "reach_map":
         return isinstance(arg, str) and _same(state["map_name"], arg)
     if check == "reach_new_map":
