@@ -28,6 +28,84 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-16: Step 2b, plan schema v2 with strategy and advisory subgoals
+
+**Status:** done
+
+**What I did:** Added a planner-owned `strategy` paragraph capped at 400 characters, raised plan steps to 1 to 10 while keeping subgoals at 1 to 5, and allowed `check: "advisory"` for intentions the harness cannot verify. Advisory subgoals render as `[advisory]`, are forced to not-done on every refresh and never appear in the newly-done list, so they cannot trigger a `subgoal done` replan. The seven hard checks remain the scoreboard; no route, starter, team or move checks were added. Rewrote the planner system text with the specificity rule (prefer names from KNOWN, TEXT READ, the current location, party or bag; never invent a name; generic action plus `reach_new_map()` otherwise). Bumped `prompt_version` to `0.3-provisional`. Updated `spike/prompt_check.py` with a specific post-parcel plan, an advisory plan, a 10-step accepted case, an 11-step rejected case and the new token and malformed-output tables. D3 stays parked.
+
+**What I verified:**
+- `spike/prompt_check.py` prints `H4 prompts: PASS` and writes `spike/prompt_samples.txt` (67,251 chars) with the token table, the check tables and 22 prompts (10 executor, 10 planner, the specific post-parcel plan and the advisory plan).
+- Executor token counts per block (characters/4), plan arm, all under the existing caps (`system` 400, `goal` 250, `situation` 300, `local_map` 500, `known` 150, `journal` 300, `recent` 250, total 2,150):
+
+  | State | system | goal | situation | map | known | journal | recent | total |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | `route_00_bedroom` | 252 | 91 | 24 | 158 | 16 | 3 | 37 | 588 |
+  | `route_06_viridian` | 252 | 91 | 36 | 158 | 19 | 3 | 37 | 602 |
+  | `debug_grind5` | 252 | 91 | 46 | 155 | 16 | 3 | 37 | 605 |
+  | `debug_after_brock` | 252 | 91 | 49 | 151 | 14 | 3 | 37 | 604 |
+  | `wild_menu` | 236 | 91 | 46 | 156 | 14 | 3 | 37 | 588 |
+  | `battle_moves` | 196 | 91 | 47 | 172 | 14 | 3 | 37 | 566 |
+  | `battle_text` | 195 | 91 | 45 | 172 | 14 | 12 | 37 | 572 |
+  | `sign_open` | 195 | 91 | 24 | 174 | 15 | 17 | 37 | 559 |
+  | `dialogue_yesno` | 197 | 91 | 35 | 152 | 14 | 19 | 37 | 550 |
+  | `menu_start` | 187 | 91 | 165 | 156 | 18 | 3 | 37 | 662 |
+
+  The planner system block is 361 tokens; planner totals are 558 to 683. The goal block is 91 tokens with the sample strategy (32 tokens of it).
+- Specific post-parcel plan: `have_item("OAK'S PARCEL")` and the delivery check `talked_to("PROF. OAK")` with a 64-character strategy and four steps. On `lab_parcel_received` the rendered prompt shows `[done] Get OAK'S PARCEL`, `[open] Deliver it to PROF. OAK` and the strategy paragraph; the goal block is 84 tokens, total 563. The plan is accepted by the validator with `Pallet Town` and `Viridian City` as named places.
+- Advisory plan: on `debug_brock_done` the rendered prompt shows `[advisory] Catch a Pidgey` and `[done] Earn a badge`. `Plan.refresh` returns only the hard badge subgoal as newly done, the advisory subgoal stays not-done, a second refresh returns nothing, and `check_subgoal` returns false for the advisory check.
+- Step limits: a 10-step plan is accepted and all ten numbered steps appear in the rendered prompt; an 11-step plan returns `error: plan must have 1 to 10 entries, got 11`.
+- Malformed executor replies: 19 cases, unchanged from Step 2 and still matching every expected `error: ...` string.
+- Malformed planner replies: 20 cases, each matching its expected string:
+  - not JSON: `error: planner reply is not valid JSON (expected an object with strategy, subgoals and plan)`
+  - not an object: `error: planner reply must be a JSON object with strategy, subgoals and plan`
+  - unknown top key: `error: planner reply has unknown key 'note'; allowed keys are strategy, subgoals, plan`
+  - missing strategy: `error: planner reply is missing 'strategy'`
+  - strategy not text: `error: planner reply strategy must be a non-empty string`
+  - strategy too long: `error: planner reply strategy must be at most 400 characters, got 500`
+  - missing subgoals: `error: planner reply is missing 'subgoals'`
+  - missing plan: `error: planner reply is missing 'plan'`
+  - empty subgoals: `error: subgoals must have 1 to 5 entries, got 0`
+  - too many subgoals: `error: subgoals must have 1 to 5 entries, got 6`
+  - unknown check: `error: subgoal 1 check 'note' is not one of the allowed checks: reach_map, reach_new_map, have_item, badge_count, talked_to, party_hp_full, battle_won, advisory`
+  - note key in subgoal: `error: subgoal 1 has unknown key 'note'; allowed keys are text, check, arg`
+  - missing arg: `error: subgoal 1 check have_item needs arg (item name)`
+  - bad arg type: `error: subgoal 1 check badge_count arg must be an integer, got 'two'`
+  - extra arg: `error: subgoal 1 check party_hp_full takes no arg, got 'now'`
+  - advisory with arg: `error: subgoal 1 check advisory takes no arg, got 'now'`
+  - unnamed `reach_map`: `error: subgoal 1 check reach_map names 'Viridian City', but no in-game source has named it; use reach_new_map`
+  - empty plan: `error: plan must have 1 to 10 entries, got 0`
+  - eleven steps: `error: plan must have 1 to 10 entries, got 11`
+  - bad plan step: `error: plan step 1 must be a non-empty string`
+- Subgoal predicates on real states: named start map true, start map not new false, empty party not full, no badge false, no potion false, met and unmet `talked_to`, one battle won, advisory never done, a new map reached from the `maps_at_plan` baseline, `badge_count(1)` true on `debug_brock_done`, held item `TEACHY TV` true there, `party_hp_full` true on `debug_after_brock` and false on the battle-worn `debug_brock_done` party (35/40).
+- `spike/observation_check.py` prints `H3 observation: PASS` at `0.3-provisional`; `spike/observation_samples.txt` totals are 492 to 604 and every block is under its cap. Its samples pass an empty plan, so the strategy block says `- none yet`.
+- `spike/check_all.py --full` on 2026-11-16 at 02:06: `commit: 6b90ea5`, `tree: 98578317aa094f9e4875c7f4ce7ee856b0465f55`, `code_clean: True`, every check PASS including `prompt_check: PASS  H4 prompts: PASS` and `route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}`, `summary: PASS`.
+- Git checks before the commit: `git ls-files | grep -E '\.(gba|sav|state)$|^(rom|states|scratch)/'` printed nothing; `git diff --check` printed nothing. Commit `6b90ea5` contains only code, checks, `spike/FINDINGS.md` and the two generated sample files.
+
+**What I guessed or did not verify:**
+- The strategy is not verified by the harness and the specificity rule is a prompt rule, not a validator. A planner can still name something the game has not surfaced without an error; only `reach_map` names are checked against `named_places()`.
+- `talked_to` and `battle_won` still have no producer until Step 3. `reach_map`/`reach_new_map` stickiness and persisting plan statuses are still runner work.
+- No model has seen the new planner text. The 361-token system block is close to the 400 cap; the check asserts the final sentence is present, so a future addition that overflows will fail the check rather than silently truncating.
+- A strategy near 400 characters plus ten long steps can reach the 250-token goal-block cap and drop trailing lines. The 10-step test uses short steps and all ten render.
+- The specific post-parcel plan is tested on `lab_parcel_received`, a local gitignored state created in Step 1. `check_all` depends on that state being present.
+- The no-plan arm stays parked, so there is still only one prompt arm.
+- Token counts are characters/4 and exclude chat-template and tokenizer overhead.
+
+**Surprises:**
+- `lab_parcel_received` is in Oak's lab, not the Mart. The first version of the specific plan had a `reach_map("Pallet Town")` subgoal that was already open while standing in the lab; it was removed, leaving the parcel and delivery checks as the coherent pair.
+- The planner system block grew from 240 to 361 tokens after adding the strategy shape, the specificity rule and the advisory rule. It fits, but with little headroom.
+- `Plan.refresh` now returns newly-done hard subgoals. That is the interface Step 4 needs for `subgoal done`, and the advisory test proves an advisory subgoal cannot appear in it.
+
+**Decisions I need from the user:** none. D14 and D15 were applied as written in the roadmap; no route, starter, team or move checks were added.
+
+**Files changed:**
+- Code: `src/pokellmon/plan.py`, `src/pokellmon/prompts.py`, `src/pokellmon/output.py`, `src/pokellmon/observation.py`.
+- Checks/evidence: `spike/prompt_check.py`, `spike/prompt_samples.txt`, `spike/observation_check.py`, `spike/observation_samples.txt`, `spike/check_results.txt`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- `STATUS.md`, `CLAUDE.md`, `docs/milestones.md`, `docs/situation-spec.md`, `docs/handoff-roadmap.md`, `docs/harness-spec.md`, `docs/step2-memory-and-prompt-plan.md` and the other untracked handoffs were not edited.
+
+**Next, if told to continue:** Step 3, H5 runner, memory save and load, replay and budget counters.
+
 ## 2026-11-16: Step 2, H4 plans, prompts and output parsing
 
 **Status:** done
