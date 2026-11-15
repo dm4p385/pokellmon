@@ -28,6 +28,40 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Observation Part 1, visible text, live NPCs and route breakdown
+
+**Status:** done
+
+**What I did:** Added visible-page extraction from the message printer (`sTextPrinters[0]`, `0x02020034`; pret `src/text_printer.c`), so `read_state()` now returns `text_page` and only the page on screen. Added active object events from `gObjectEvents` to `read_state()` and made `WorldMemory.update()` rebuild dynamic NPC positions every update. Added `spike/route_breakdown.py` and the breakdown table in `spike/FINDINGS.md`.
+
+**What I verified:**
+- 1a: `spike/text_check.py` passes and prints `oldman page=1 ... 'I absolutely forbid you from\ngoing through here!'`, `oldman2 page=2 ... 'This is private property!'`, and `parcel page=1 ... 'You know PROF. OAK, right?'` (no `His order came in`). Screenshots: `states/text_oldman.png`, `text_oldman2.png`, `text_parcel.png`.
+- 1b: `spike/world_check.py` passes and prints `npc oldman True dynamic=[(20, 12), (21, 11)]`, `npc signlady True dynamic=[(12, 2)]`, `npc gymnpcs True dynamic=[(5, 8), (6, 5), (7, 12)]`. Screenshots: `states/world_oldman.png`, `world_signlady.png`, `world_gymnpcs.png`. The old man is at `(21,11)` while `maps.py` only has the static `(21,6)`, so the position comes from `gObjectEvents`.
+- 1c: `spike/route_breakdown.py` on the 1,394-row log: dialogue text 673 (48.3%), free movement 418 (30.0%), battle text 211 (15.1%), battle menu 90 (6.5%), choice 2 (0.1%); model decisions 192 (13.8%), auto/raw text and waits 1,166 (83.6%), executor `face` 13 (0.9%), metadata 23 (1.6%). Model decisions by tool: `fight` 88, `walk_to_map` 65, `walk_to` 24, `interact` 13, `choose` 2. Raw waits/holds: `wait` 290 + `hold_step` 278 = 568 (40.7%). Grind+heal 1,089: navigation to grass 621 (57.0%), fights 270 (24.8%), heal trips 198 (18.2%), runs 0.
+- Strict checks: T3 gate PASS, `tool_check.py` PASS, `eval_battle.py` 5/5 legal and 3/5 agreement, `text_check` PASS, `world_check` PASS, determinism hashes unchanged (frames 29909 and 12717).
+
+**What I guessed or did not verify:**
+- `sTextPrinters[0]` at `0x02020034` is a static symbol; the address was located by scanning EWRAM for a printer whose `currentChar` points into the text buffers. The temp printer is immediately before it at `0x02020034 - 0x24`. It is pret-backed but not a BPRE.ld symbol.
+- Page selection uses the printer state: when state is 2 and the current page is empty at a page break, the previous page is returned. This is verified on the old man and parcel states; `\l` scroll pages are not separately cropped.
+- Dynamic NPCs are rebuilt from `gObjectEvents` every `update`; the three states prove current RAM positions, but no NPC was observed changing position across a step in these samples (the sign lady only turns; the old man was static in the captured state).
+- The model-decision classification is my mapping: `face` is treated as executor and `choose` as a model decision. The spec could classify `face` as a model tool; the raw/auto share would then move by 13 calls.
+- The route breakdown's "situation when issued" uses the previous row's situation; metadata calls are counted in the situation totals but separately in the class split.
+
+**Surprises:**
+- 83.6% of the continuous route calls are auto text/waits, and 40.7% are raw `wait`/`hold_step`; only 192 calls are model decisions.
+- The message printer advances past a page break before the screen clears; state 2 was needed to keep page 1 visible in the decoder.
+- The old man's live position `(21,11)` is absent from the static map table; reading object events fixed the render and confirmed why the static-only render missed him.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/text.py`, `src/pokellmon/state.py`, `src/pokellmon/world.py`.
+- Scripts: `spike/text_check.py`, `spike/world_check.py`, `spike/route_breakdown.py`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- Screenshots under `states/` (gitignored); `docs/milestones.md` and `docs/situation-spec.md` remain user-modified and uncommitted; `STATUS.md` was not edited.
+
+**Next, if told to continue:** Part 2, H2 journal and retrieval.
+
 ## 2026-11-15: Part 3, H1 world memory
 
 **Status:** done

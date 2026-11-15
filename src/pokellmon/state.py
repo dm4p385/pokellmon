@@ -43,6 +43,8 @@ BATTLE_MON_STATUS = 0x4C
 
 # The live party lives outside the save block. SaveBlock1.playerParty stayed
 # empty after the starter was received; read the live array during play.
+OBJECT_EVENTS = 0x02036E38
+OBJECT_SIZE = 0x24
 PLAYER_PARTY = 0x02024284
 
 # Offsets inside struct Pokemon (include/pokemon.h).
@@ -253,6 +255,30 @@ def read_battle(emu: Emu) -> dict | None:
     }
 
 
+def read_object_events(emu: Emu) -> list[dict]:
+    """Active object events, with map coordinates (RAM virtual coords - 7)."""
+    objects = []
+    for index in range(16):
+        data = emu.read_bytes(OBJECT_EVENTS + index * OBJECT_SIZE, OBJECT_SIZE)
+        if not (data[0] & 0x01):  # active
+            continue
+        objects.append({
+            "index": index,
+            "x": int.from_bytes(data[0x10:0x12], "little", signed=True) - 7,
+            "y": int.from_bytes(data[0x12:0x14], "little", signed=True) - 7,
+            "graphics": data[0x05],
+            "local_id": data[0x08],
+            "map_num": data[0x09],
+            "map_group": data[0x0A],
+            "elevation": data[0x0B] & 0x0F,
+            "facing": data[0x18] & 0x0F,
+            "is_player": bool(data[0x02] & 0x01),
+            "invisible": bool(data[0x01] & 0x20),
+            "off_screen": bool(data[0x01] & 0x40),
+        })
+    return objects
+
+
 def read_live_party(emu: Emu) -> list[dict]:
     party = []
     for index in range(PARTY_SIZE):
@@ -354,7 +380,7 @@ def read_state(emu: Emu) -> dict:
     number = u8(save1, SB1_LOCATION + 1)
     text_state = emu.read_u8(TEXT_STATE)
     in_battle = bool(emu.read_u8(IN_BATTLE) & 0x02)
-    text, text_source = read_current_text(emu, in_battle, text_state)
+    text, text_source, text_page = read_current_text(emu, in_battle, text_state)
     return {
         "map_group": group,
         "map_num": number,
@@ -370,6 +396,7 @@ def read_state(emu: Emu) -> dict:
         "party": read_live_party(emu),
         "battle": read_battle(emu),
         "bag": read_bag(save1, save2),
+        "object_events": read_object_events(emu),
         "in_battle": in_battle,
         "situation": classify(save1, emu),
         "battle_main_func": emu.read_u32(BATTLE_MAIN_FUNC),
@@ -381,6 +408,7 @@ def read_state(emu: Emu) -> dict:
         "text_active": text_state != 0,
         "text": text,
         "text_source": text_source,
+        "text_page": text_page,
         "flags": {
             "starter": read_flag(save1, FLAG_SYS_POKEMON_GET),
             "pokedex": read_flag(save1, FLAG_SYS_POKEDEX_GET),

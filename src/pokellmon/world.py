@@ -24,6 +24,7 @@ class WorldMemory:
     def __init__(self) -> None:
         self.seen: dict[tuple[int, int], set[tuple[int, int]]] = {}
         self.objects: dict[tuple[int, int], dict[tuple[int, int], str]] = {}
+        self.dynamic: dict[tuple[int, int], dict[tuple[int, int], str]] = {}
         self.visited: set[tuple[int, int]] = set()
         self.last: dict | None = None
 
@@ -57,12 +58,23 @@ class WorldMemory:
         seen = self.seen.setdefault(key, set())
         objects = self.objects.setdefault(key, {})
         visible = self.visible_tiles(state)
+        visible_set = set(visible)
         seen.update(visible)
         for tile in visible:
             if tile in mapdata["objects"]:
                 objects[tile] = "npc"
             if tile in mapdata["signs"]:
                 objects[tile] = "sign"
+        dynamic = {}
+        for obj in state.get("object_events", []):
+            if obj["is_player"] or obj["invisible"]:
+                continue
+            if (obj["map_group"], obj["map_num"]) != key:
+                continue
+            tile = (obj["x"], obj["y"])
+            if tile in visible_set:
+                dynamic[tile] = "npc"
+        self.dynamic[key] = dynamic
         self.last = state
         return self
 
@@ -159,6 +171,7 @@ class WorldMemory:
             return f"{state['map_name']}: no map data"
         seen = self.seen.get(key, set())
         objects = self.objects.get(key, {})
+        dynamic = self.dynamic.get(key, {})
         x0, y0 = state["x"] - WINDOW_LEFT, state["y"] - WINDOW_UP
         xs = list(range(x0, x0 + WINDOW_WIDTH))
         lines = [
@@ -175,6 +188,8 @@ class WorldMemory:
                     char = "?"
                 elif (x, y) not in seen:
                     char = "?"
+                elif (x, y) in dynamic:
+                    char = "N"
                 elif (x, y) in objects:
                     char = "N" if objects[(x, y)] == "npc" else "S"
                 else:

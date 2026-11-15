@@ -56,6 +56,32 @@ def main() -> None:
         print(render)
         emu.screenshot(f"world_{name}")
 
+    # Moving NPCs from RAM: old man, sign lady, gym NPCs.
+    def npc_check(label: str, state_name: str, expect: list[tuple[int, int]],
+                  setup=None) -> None:
+        nonlocal ok
+        if setup is None:
+            emu.load_state(state_name)
+        else:
+            setup()
+        emu.step(4)
+        data = read_state(emu)
+        world = WorldMemory().update(data)
+        dynamic = world.dynamic.get(world.key(data), {})
+        found = all(tile in dynamic for tile in expect)
+        ok = ok and found
+        print(f"npc {label:10} {found}  dynamic={sorted(dynamic)}")
+        emu.screenshot(f"world_{label}")
+        emu.save_state(f"world_{label}")
+
+    npc_check("oldman", "route_06b_oldman_block", [(21, 11)])
+    npc_check("signlady", "route_05_rival", [(12, 2)],
+              setup=lambda: (emu.load_state("route_05_rival"),
+                             Navigator(emu).walk_to_map("Pallet Town"),
+                             Navigator(emu).walk_to(12, 3),
+                             emu.step(30)))
+    npc_check("gymnpcs", "debug_after_brock", [(6, 5), (7, 12)])
+
     # Seen set grows over a short walk.
     emu.load_state("route_06_viridian")
     emu.step(4)

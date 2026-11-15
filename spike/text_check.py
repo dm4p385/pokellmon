@@ -38,7 +38,7 @@ def main() -> None:
         if source is not None:
             good = good and data["text_source"] == source
         ok = ok and good
-        print(f"{label:12} {good}  source={data['text_source']!r} text={text!r}")
+        print(f"{label:12} {good}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
         emu.screenshot(f"text_{label}")
         return data
 
@@ -58,18 +58,25 @@ def main() -> None:
     emu.step(90)
     data = read_state(emu)
     text = data["text"] or ""
-    roadblock = "private property" in text.lower()
+    roadblock = (
+        "forbid" in text.lower()
+        and "private property" not in text.lower()
+        and data["text_page"] == 1
+    )
     ok = ok and roadblock
-    print(f"{'oldman':12} {roadblock}  source={data['text_source']!r} text={text!r}")
+    print(f"{'oldman':12} {roadblock}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
     emu.save_state("text_oldman")
     emu.screenshot("text_oldman")
     emu.press("a")
     emu.step(180)
     second = read_state(emu)
     second_text = second["text"] or ""
-    oldman_second = "private property" in second_text.lower()
+    oldman_second = (
+        "private property" in second_text.lower()
+        and second["text_page"] == 2
+    )
     ok = ok and oldman_second
-    print(f"{'oldman2':12} {oldman_second}  source={second['text_source']!r} text={second_text!r}")
+    print(f"{'oldman2':12} {oldman_second}  page={second['text_page']} source={second['text_source']!r} text={second_text!r}")
     emu.save_state("text_oldman2")
     emu.screenshot("text_oldman2")
 
@@ -81,7 +88,7 @@ def main() -> None:
     text = data["text"] or ""
     clerk = any(word in text.lower() for word in ("parcel", "prof. oak", "pallet"))
     ok = ok and clerk
-    print(f"{'mart':12} {clerk}  source={data['text_source']!r} text={text!r}")
+    print(f"{'mart':12} {clerk}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
     emu.save_state("text_mart")
     emu.screenshot("text_mart")
 
@@ -94,8 +101,11 @@ def main() -> None:
             emu.step(180)
             data = read_state(emu)
             text = data["text"] or ""
-            parcel_ok = True
-            print(f"{'parcel':12} {parcel_ok}  source={data['text_source']!r} text={text!r}")
+            parcel_ok = (
+                data["text_page"] == 1
+                and "order came in" not in text.lower()
+            )
+            print(f"{'parcel':12} {parcel_ok}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
             emu.save_state("text_parcel")
             emu.screenshot("text_parcel")
             break

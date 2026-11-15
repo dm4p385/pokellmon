@@ -1,10 +1,13 @@
 """Decode the current on-screen text from pret-backed buffers.
 
 Addresses from pret `BPRE.ld`:
-  gStringVar4          0x02021D18  field message buffer
-  gDisplayedStringBattle 0x0202298C battle message buffer
+  gStringVar4            0x02021D18  field message buffer
+  gDisplayedStringBattle 0x0202298C  battle message buffer
 
-The tables come from pret `charmap.txt` via `spike/gen_text.py`.
+The message printer is `sTextPrinters[0]` in pret `src/text_printer.c`
+(`sTempTextPrinter` sits immediately before it). The array is static, so its
+runtime address was located by scanning EWRAM for a printer whose
+``currentChar`` points into the text buffers.
 """
 
 from __future__ import annotations
@@ -14,8 +17,11 @@ from .text_data import TEXT_CHARS
 
 FIELD_TEXT = 0x02021D18
 BATTLE_TEXT = 0x0202298C
-FIELD_SIZE = 0x200
+FIELD_SIZE = 0x400
 BATTLE_SIZE = 0x400
+TEXT_PRINTERS = 0x02020034  # sTextPrinters[0]
+PRINTER_CURRENT_CHAR = 0x00
+PRINTER_STATE = 0x1C
 MAX_KEY = max(len(key) for key in TEXT_CHARS)
 
 # The font renders these fullwidth punctuation marks; normalise for text.
@@ -43,17 +49,38 @@ def decode_message(data: bytes) -> str:
     return "".join(out).translate(PUNCTUATION).strip()
 
 
-def read_current_text(emu: Emu, in_battle: bool, text_state: int) -> tuple[str | None, str | None]:
-    """Return the current box text and its source, or (None, None)."""
+def _visible_page(emu: Emu, buffer: int, size: int) -> tuple[str, int]:
+    raw = emu.read_bytes(buffer, size)
+    current = emu.read_u32(TEXT_PRINTERS + PRINTER_CURRENT_CHAR)
+    state = emu.read_u8(TEXT_PRINTERS + PRINTER_STATE)
+    offset = current - buffer
+    if not 0 <= offset <= len(raw):
+        return decode_message(raw), 1
+
+    page = raw[:offset].count(b"\xfb") + 1
+    start = raw.rfind(b"\xfb", 0, offset) + 1
+    end = offset
+    if state == 2 and page > 1:
+        # The printer is waiting at a page break; the screen still shows the
+        # previous page until the player advances.
+        page -= 1
+        end = raw.rfind(b"\xfb", 0, start)
+        start = raw.rfind(b"\xfb", 0, end) + 1
+    return decode_message(raw[start:end]), page
+
+
+def read_current_text(emu: Emu, in_battle: bool,
+                      text_state: int) -> tuple[str | None, str | None, int | None]:
+    """Return the visible page text, source and 1-based page."""
     if not text_state:
-        return None, None
+        return None, None, None
     if in_battle:
-        text = decode_message(emu.read_bytes(BATTLE_TEXT, BATTLE_SIZE))
+        text, page = _visible_page(emu, BATTLE_TEXT, BATTLE_SIZE)
         source = "battle"
     else:
-        text = decode_message(emu.read_bytes(FIELD_TEXT, FIELD_SIZE))
+        text, page = _visible_page(emu, FIELD_TEXT, FIELD_SIZE)
         source = "field"
-    return (text or None), source
+    return (text or None), source, page
 
 
 class TextTracker:

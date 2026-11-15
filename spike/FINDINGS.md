@@ -423,6 +423,38 @@ committed driver. The earlier 16,899-call log is not a budget.
 The Brock checkpoint used level 13-14 after Liam and the forest trainer. All
 route runs used `Emu(strict=True)`; no memory writes or snapshots.
 
+### Route call breakdown
+
+`spike/route_breakdown.py` reads the 1,394-row route log. "Situation when
+issued" is the previous row's situation (the state before the call). Model
+decisions are `walk_to`, `walk_to_map`, `interact`, `fight`, `switch`,
+`use_item`, `run` and `choose`; `face` is executor; `advance`, `press_a`,
+`wait` and `hold_step` are auto/raw; `load_state`, `checkpoint` and `route_end`
+are metadata.
+
+| Split | Count | Share |
+|---|---:|---:|
+| Free movement | 418 | 30.0% |
+| Dialogue text | 673 | 48.3% |
+| Battle text | 211 | 15.1% |
+| Battle menu | 90 | 6.5% |
+| Choice prompt | 2 | 0.1% |
+| Model decisions | 192 | 13.8% |
+| Auto/raw text and waits | 1,166 | 83.6% |
+| Executor `face` | 13 | 0.9% |
+| Metadata | 23 | 1.6% |
+
+Model decisions by tool: `fight` 88, `walk_to_map` 65, `walk_to` 24,
+`interact` 13, `choose` 2. Raw waits and holds: `wait` 290 plus `hold_step`
+278 = 568 (40.7% of all calls); the rest of the auto class is `advance` 517
+and `press_a` 81.
+
+The grind and heal stage (1,089 calls): navigation to grass 621 (57.0%),
+fights 270 (24.8%), heal trips 198 (18.2%), runs 0. The route fought all 31
+battles rather than running; the cost model is dominated by auto text/waits,
+and a model exploring under fog of war will make more decisions than the 192
+here.
+
 ## Text decoding (T5)
 
 `src/pokellmon/text.py` reads the current message from pret-backed buffers:
@@ -437,9 +469,14 @@ punctuation. Sound, music, font and palette macros are filtered because their
 byte sequences overlap letter glyphs; single-byte Latin entries win over
 duplicate kana entries (`é` at `0x1B`).
 
-`read_state()` returns `text` (the current box text, or `None` when no text is
-active) and `text_source` (`field` or `battle`). `TextTracker.update(state)`
-returns the text once, then only when it changes or the box reopens.
+`read_state()` returns `text` (the visible page, or `None` when no text is
+active), `text_source` (`field` or `battle`) and `text_page`. The message printer
+is `sTextPrinters[0]` at `0x02020034` (pret `src/text_printer.c`; the static
+array address was located by scanning EWRAM). Its `currentChar` selects the
+text printed on the current page; when the printer is waiting at a page break
+(state 2), the previous page is still on screen and is returned.
+`TextTracker.update(state)` returns the text once, then only when it changes or
+the box reopens.
 
 Evidence from `spike/text_check.py` (PASS; screenshots `states/text_*`):
 
@@ -450,17 +487,18 @@ Evidence from `spike/text_check.py` (PASS; screenshots `states/text_*`):
 | Old man page 1 | `I absolutely forbid you from\ngoing through here!` |
 | Old man page 2 | `This is private property!` |
 | Mart clerk | `Hey!\nYou came from PALLET TOWN?` |
-| Parcel request | `You know PROF. OAK, right?\n\nHis order came in...` |
+| Parcel request | `You know PROF. OAK, right?` (page 1) |
 | Battle | `AAAAAAAAAA used\nTACKLE!` |
 | Wild intro | `Wild PIDGEY appeared!` |
 
 The same state decoded twice gives the same text; the tracker returns the box
-once, then the next box. Caveats: the full message buffer is returned, not the
-text printer's current page, so multi-page messages include later pages while a
-screenshot shows one page. Battle menus with active text return the move
-description; the journal should filter by situation. Japanese kana and emoji
-glyphs are not decoded. `gStringVar4` can hold stale text when `text_state` is
-0; `read_state` returns `None` then.
+once, then the next box. Page checks: old man page 1 returns only the first
+page and page 2 returns `This is private property!`; the parcel request page 1
+returns `You know PROF. OAK, right?` and not the later order text. Caveats: a
+`\l` scroll page is not separately cropped; battle menus with active text
+return the move description and the journal should filter by situation;
+Japanese kana and emoji glyphs are not decoded; `gStringVar4` can hold stale
+text when `text_state` is 0 and `read_state` returns `None` then.
 
 ## World memory (H1)
 
@@ -468,9 +506,10 @@ glyphs are not decoded. `gStringVar4` can hold stale text when `text_state` is
 visited maps. `update(state)` marks the 15x10 player-centred window (7 tiles
 left/right, 4 up and 5 down) as seen, but only in-bounds map tiles. Terrain
 comes from `maps.py`, generated from pret metatile behaviours: `.` walkable,
-`#` blocked, `G` tall grass, `W` water, `I` ice, `D` door/warp. Static NPCs
-and signs render as `N`/`S`, the player as `P`, unseen or out-of-map tiles as
-`?`.
+`#` blocked, `G` tall grass, `W` water, `I` ice, `D` door/warp. Static map
+objects and signs render as `N`/`S`; active object events from `gObjectEvents`
+render as `N` at their current positions and refresh every update, so moving
+NPCs update. The player is `P`; unseen or out-of-map tiles are `?`.
 
 `render(state)` prints the local window, percent of the map seen, exits seen
 (warps/connections whose tile is seen; destination names only for visited maps)
@@ -487,6 +526,9 @@ Evidence from `spike/world_check.py` (PASS; screenshots `states/world_*`):
 | `route_06_viridian` | bottom-edge `?` rows beyond the map |
 | `debug_grind5` | Viridian Forest terrain and player |
 | `debug_after_brock` | Pewter Gym terrain, NPCs and signs |
+| `world_oldman` | old man at `(21, 11)` and woman at `(20, 12)` as `N` |
+| `world_signlady` | sign lady at `(12, 2)` as `N` |
+| `world_gymnpcs` | Brock `(6, 5)`, Liam `(5, 8)`, Gym Guy `(7, 12)` as `N` |
 
 - Seen grew from 75 to 135 tiles over four `up` steps in Viridian City.
 - Seen target `(25, 35)` returns `ok`; unseen target `(19, 0)` returns
@@ -495,12 +537,13 @@ Evidence from `spike/world_check.py` (PASS; screenshots `states/world_*`):
   4 steps.
 
 Caveats: the window is player-centred; `gCamera` is not read, so out-of-map
-border tiles render as `?` rather than the decorative border. Dynamic NPCs
-(the old man, the sign lady) are not in `maps.py`; only static objects and signs
-are shown. `walk_to` has the seen check; `walk_to_map` targets are exits and are
-not seen-checked. Percent seen uses all map tiles, not only reachable tiles.
-Some route checkpoints were captured mid-fade (black), so the five samples use
-settled states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
+border tiles render as `?` rather than the decorative border. Active object
+events show current NPC positions; a moving NPC that leaves the window is not
+retained (static map objects and signs are retained once seen). `walk_to` has
+the seen check; `walk_to_map` targets are exits and are not seen-checked.
+Percent seen uses all map tiles, not only reachable tiles. Some route
+checkpoints were captured mid-fade (black), so the five samples use settled
+states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
 
 ## Milestone signals
 
