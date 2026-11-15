@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from .data import ITEMS, MOVES, SPECIES
 from .emu import Emu
+from .text import read_current_text
 
 # IWRAM globals, fixed for US v1.0.
 SAVE_BLOCK1_PTR = 0x03005008
@@ -352,6 +353,8 @@ def read_state(emu: Emu) -> dict:
     group = u8(save1, SB1_LOCATION)
     number = u8(save1, SB1_LOCATION + 1)
     text_state = emu.read_u8(TEXT_STATE)
+    in_battle = bool(emu.read_u8(IN_BATTLE) & 0x02)
+    text, text_source = read_current_text(emu, in_battle, text_state)
     return {
         "map_group": group,
         "map_num": number,
@@ -367,7 +370,7 @@ def read_state(emu: Emu) -> dict:
         "party": read_live_party(emu),
         "battle": read_battle(emu),
         "bag": read_bag(save1, save2),
-        "in_battle": bool(emu.read_u8(IN_BATTLE) & 0x02),
+        "in_battle": in_battle,
         "situation": classify(save1, emu),
         "battle_main_func": emu.read_u32(BATTLE_MAIN_FUNC),
         "battle_communication": emu.read_u8(BATTLE_COMMUNICATION),
@@ -376,6 +379,8 @@ def read_state(emu: Emu) -> dict:
         "callback2": emu.read_u32(GMAIN_CALLBACK2),
         "text_state": text_state,
         "text_active": text_state != 0,
+        "text": text,
+        "text_source": text_source,
         "flags": {
             "starter": read_flag(save1, FLAG_SYS_POKEMON_GET),
             "pokedex": read_flag(save1, FLAG_SYS_POKEDEX_GET),

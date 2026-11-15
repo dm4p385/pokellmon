@@ -28,6 +28,42 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Part 2, T5 on-screen text decoding
+
+**Status:** done
+
+**What I did:** Added `src/pokellmon/text.py` and generated `src/pokellmon/text_data.py` from pret `charmap.txt` with `spike/gen_text.py`. Field text comes from `gStringVar4` (`0x02021D18`) and battle text from `gDisplayedStringBattle` (`0x0202298C`), both from pret `BPRE.ld`. Added `text` and `text_source` to `read_state()`, a `TextTracker` for new-text-once behavior, and `spike/text_check.py`.
+
+**What I verified:**
+- `spike/text_check.py` prints `T5 text: PASS` on a sign, the nickname NPC choice, the old man block (both pages), the Mart clerk, the parcel request, a battle message and a wild intro.
+- The decoded strings match the visible screenshots: `states/text_sign.png`, `text_npc.png`, `text_oldman.png`, `text_oldman2.png`, `text_mart.png`, `text_parcel.png`, `text_battle.png`, `text_wild.png`.
+- Reading the same state twice returns the same text. `TextTracker` returns the box once, then `None`, then the next box.
+- The character table has 254 entries; field/battle buffers are selected by `in_battle` and `text_state`.
+- Existing checks still pass in strict mode: T3 gate PASS, `tool_check.py` all pass, `eval_battle.py` legal 5/5 and agreement 3/5, determinism hashes unchanged (frames 29909 and 12717).
+
+**What I guessed or did not verify:**
+- The full message buffer is returned, not the text printer's current page. Multi-page messages include later pages while the screenshot shows one page; the static `sTextPrinters` array was not read.
+- Battle menus with active text return the move description; the journal should filter by situation.
+- Japanese kana and emoji glyphs are not decoded (Latin entries win; emoji macros are skipped).
+- `gStringVar4` can hold stale text when `text_state` is 0; `read_state` returns `None` then.
+- The Mart/old man states were recreated from `route_06_viridian` with buttons; they are evidence states, not part of the continuous run.
+
+**Surprises:**
+- The charmap's sound/music macros share byte prefixes with letters; filtering them was required to decode "PALLET" correctly.
+- `é` and the kana `ひ` both map to `0x1B`; first-wins gives the English `é`.
+- Field and battle text use separate buffers; the field buffer holds stale text during battle.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/text.py`, `src/pokellmon/text_data.py`, `src/pokellmon/state.py`.
+- Scripts: `spike/gen_text.py`, `spike/text_check.py`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- Evidence states/screenshots under `states/` (gitignored).
+- `docs/milestones.md` and `docs/situation-spec.md` remain user-modified and uncommitted; `STATUS.md` was not edited.
+
+**Next, if told to continue:** Part 3, H1 world memory.
+
 ## 2026-11-15: Part 1, continuous route to the Brock flag
 
 **Status:** done

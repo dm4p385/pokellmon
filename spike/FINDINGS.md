@@ -423,6 +423,45 @@ committed driver. The earlier 16,899-call log is not a budget.
 The Brock checkpoint used level 13-14 after Liam and the forest trainer. All
 route runs used `Emu(strict=True)`; no memory writes or snapshots.
 
+## Text decoding (T5)
+
+`src/pokellmon/text.py` reads the current message from pret-backed buffers:
+
+- `gStringVar4` `0x02021D18` for field dialogue, signs and choices.
+- `gDisplayedStringBattle` `0x0202298C` for battle text.
+
+Both addresses are in pret `BPRE.ld`. The Gen 3 character table is generated
+from `charmap.txt` by `spike/gen_text.py` into `text_data.py` (254 entries). It
+handles `\n`, `\l`, `\p`, `PK`/`PKMN`/`LV`, accents and normalises fullwidth
+punctuation. Sound, music, font and palette macros are filtered because their
+byte sequences overlap letter glyphs; single-byte Latin entries win over
+duplicate kana entries (`é` at `0x1B`).
+
+`read_state()` returns `text` (the current box text, or `None` when no text is
+active) and `text_source` (`field` or `battle`). `TextTracker.update(state)`
+returns the text once, then only when it changes or the box reopens.
+
+Evidence from `spike/text_check.py` (PASS; screenshots `states/text_*`):
+
+| State | Decoded |
+|---|---|
+| Sign | `PALLET TOWN\nShades of your journey await!` |
+| NPC choice | `Do you want to give a nickname to\nthis BULBASAUR?` |
+| Old man page 1 | `I absolutely forbid you from\ngoing through here!` |
+| Old man page 2 | `This is private property!` |
+| Mart clerk | `Hey!\nYou came from PALLET TOWN?` |
+| Parcel request | `You know PROF. OAK, right?\n\nHis order came in...` |
+| Battle | `AAAAAAAAAA used\nTACKLE!` |
+| Wild intro | `Wild PIDGEY appeared!` |
+
+The same state decoded twice gives the same text; the tracker returns the box
+once, then the next box. Caveats: the full message buffer is returned, not the
+text printer's current page, so multi-page messages include later pages while a
+screenshot shows one page. Battle menus with active text return the move
+description; the journal should filter by situation. Japanese kana and emoji
+glyphs are not decoded. `gStringVar4` can hold stale text when `text_state` is
+0; `read_state` returns `None` then.
+
 ## Milestone signals
 
 | Milestone | Predicate | Evidence |
