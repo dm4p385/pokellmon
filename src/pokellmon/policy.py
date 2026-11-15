@@ -55,6 +55,7 @@ class ScriptedPolicy(Policy):
         self.calls = list(calls)
         self.cursor = 0
         self.plan_obj = plan_obj or Plan()
+        self.next_idle_frames = 0
 
     def peek(self) -> str | None:
         if self.cursor >= len(self.calls):
@@ -66,6 +67,7 @@ class ScriptedPolicy(Policy):
             raise StopIteration("scripted calls exhausted")
         call = parse_tool_call(self.calls[self.cursor])
         self.cursor += 1
+        self.next_idle_frames = 0
         return call
 
     def plan(self, obs) -> Plan:
@@ -84,8 +86,15 @@ class ReplayPolicy(ScriptedPolicy):
     is_model = False
 
     def __init__(self, rows: list[dict], plan_obj: Plan | None = None) -> None:
-        calls = [row["call"] for row in rows if row.get("call")]
-        super().__init__(calls, plan_obj)
+        rows = [row for row in rows if row.get("call")]
+        self.idle = [int(row.get("idle_frames", 0) or 0) for row in rows]
+        super().__init__([row["call"] for row in rows], plan_obj)
+
+    def act(self, obs) -> ToolCall:
+        call = super().act(obs)
+        index = self.cursor - 1
+        self.next_idle_frames = self.idle[index] if index < len(self.idle) else 0
+        return call
 
 
 class ExplodingPolicy(Policy):

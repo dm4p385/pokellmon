@@ -11,10 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .checkpoints import observe_checkpoints
 from .journal import Journal
 from .maps import MAPS
 from .navigation import Navigator
@@ -65,6 +67,11 @@ class RunConfig:
     policy_name: str = "scripted"
     sampling: dict = field(default_factory=lambda: {
         "temperature": 0.0, "top_p": 1.0, "max_new_tokens": 256})
+    real_time: bool = False
+    fps: int = 60
+    game_clock: str = "run"
+    price_in_per_million: float = 0.0
+    price_out_per_million: float = 0.0
 
 
 @dataclass
@@ -77,6 +84,26 @@ class RunCounters:
     auto_steps: int = 0
     errors: int = 0
     battles_won: int = 0
+    latency_ms: float = 0.0
+
+
+class Pacer:
+    """Wall-clock pacing that never changes how many frames are stepped."""
+
+    def __init__(self, fps: int = 60) -> None:
+        self.fps = fps
+        self.start = time.perf_counter()
+        self.frames = 0
+        self.late = 0
+
+    def wait(self) -> None:
+        self.frames += 1
+        target = self.start + self.frames / self.fps
+        now = time.perf_counter()
+        if target > now:
+            time.sleep(target - now)
+        else:
+            self.late += 1
 
 
 class Runner:
@@ -84,7 +111,8 @@ class Runner:
                  log_path: str | Path | None = None,
                  manifest_path: str | Path | None = None,
                  events_path: str | Path | None = None,
-                 initial_plan: Plan | None = None) -> None:
+                 initial_plan: Plan | None = None,
+                 live=None, frame_hook=None) -> None:
         self.emu = emu
         self.policy = policy
         self.config = config or RunConfig(policy_name=policy.name)
@@ -117,6 +145,13 @@ class Runner:
         self.pending_planner: dict | None = None
         self._log_file = None
         self._events_file = None
+        self.live = live
+        self.extra_frame_hook = frame_hook
+        self.pacer = Pacer(self.config.fps)
+        self.checkpoint_hit: set[str] = set()
+        self.recent_calls: list[dict] = []
+        self.triggers: list[str] = []
+        self.last_planner_trigger = ""
 
     # -- setup ------------------------------------------------------------
 
@@ -158,6 +193,10 @@ class Runner:
         self.history = list(data.get("recent", []))
         self.counters = RunCounters(**data.get("counters", {}))
         self.step = int(data.get("step", 0))
+        self.checkpoint_hit = set(data.get("checkpoints", []))
+        self.recent_calls = list(data.get("recent_calls", []))
+        self.triggers = list(data.get("triggers", []))
+        self.last_planner_trigger = data.get("last_planner_trigger", "")
         cursor = data.get("policy_cursor")
         if cursor is not None and hasattr(self.policy, "cursor"):
             self.policy.cursor = int(cursor)
@@ -186,6 +225,10 @@ class Runner:
             "world": self.world.to_dict(),
             "journal": self.journal.to_dict(),
             "plan": self.plan.to_dict() if self.plan is not None else None,
+            "checkpoints": sorted(self.checkpoint_hit),
+            "recent_calls": list(self.recent_calls),
+            "triggers": list(self.triggers),
+            "last_planner_trigger": self.last_planner_trigger,
         }
         memory_path = stem.with_suffix(".json")
         memory_path.write_text(json.dumps(data, indent=2, sort_keys=True))
@@ -204,12 +247,34 @@ class Runner:
         self.rows = []
         self.pending_planner = None
         self.plan = self.initial_plan
+        self.checkpoint_hit = set()
+        self.recent_calls = []
+        self.triggers = []
+        self.last_planner_trigger = ""
 
     # -- loop -------------------------------------------------------------
 
     def run(self) -> dict:
         if not self.ready:
             raise RuntimeError("load_start or load_memory before run")
+        if self.live is not None:
+            self.config.real_time = True
+            self.emu.enable_audio(48000)
+            self.emu.frame_hook = self._live_frame
+            self.pacer = Pacer(self.config.fps)
+            self.live.set_meta({
+                "model": self.config.model,
+                "policy": self.config.policy_name,
+                "adapter_hash": self.config.adapter_hash,
+                "seed": self.config.seed,
+                "prompt_version": PROMPT_VERSION,
+                "game_clock": self.config.game_clock,
+                "fps": self.config.fps,
+            })
+            self.live.set_status(state="running")
+        else:
+            self.emu.frame_hook = self.extra_frame_hook
+        self.run_started = time.time()
         self._open_outputs()
         self._write_manifest()
         try:
@@ -221,8 +286,12 @@ class Runner:
             self.stop_reason = f"runner error: {exc}"
             raise
         finally:
+            self.emu.frame_hook = None
             self._write_manifest(final=True)
             self._close_outputs()
+            if self.live is not None:
+                self.live.set_status(state="finished",
+                                     summary=self.summary())
         return self.summary()
 
     def _should_stop(self) -> bool:
@@ -245,6 +314,61 @@ class Runner:
             self.stop_reason = "budget: tokens"
             return False
         return True
+
+    # -- live view and model clock ---------------------------------------
+
+    def _live_frame(self, frame: int) -> None:
+        """Read-only per-frame hook: encode the screen and drain audio."""
+        if self.live is None:
+            return
+        try:
+            self.live.push_frame(frame, self.emu.png_bytes())
+            pcm = self.emu.read_audio()
+            if pcm:
+                self.live.push_audio(frame, pcm, self.emu.audio_rate)
+        except Exception:
+            self.live.stats["frame_errors"] = \
+                self.live.stats.get("frame_errors", 0) + 1
+        if self.config.real_time:
+            self.pacer.wait()
+            self.live.stats["late_frames"] = self.pacer.late
+
+    def _policy_call(self, fn, obs):
+        """Call a policy; with the run clock, step frames while it thinks."""
+        if not self.policy.is_model:
+            return fn(obs), 0
+        if self.config.game_clock == "pause":
+            if self.live is not None:
+                self.live.set_thinking(True)
+            try:
+                return fn(obs), 0
+            finally:
+                if self.live is not None:
+                    self.live.set_thinking(False)
+        if self.live is not None:
+            self.live.set_thinking(True)
+        result = {"value": None, "error": None}
+
+        def worker():
+            try:
+                result["value"] = fn(obs)
+            except BaseException as exc:  # propagate on the runner thread
+                result["error"] = exc
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        clock = Pacer(self.config.fps)
+        frames = 0
+        while thread.is_alive():
+            self.emu.step(1)
+            clock.wait()
+            frames += 1
+        thread.join()
+        if self.live is not None:
+            self.live.set_thinking(False)
+        if result["error"] is not None:
+            raise result["error"]
+        return result["value"], frames
 
     def _step_once(self) -> None:
         step = self.step
@@ -272,12 +396,14 @@ class Runner:
             progress += self._refresh_plan(after)
             self.counters.auto_steps += 1
             self._record(step, frame, situation, True, rendered_call, result,
-                         latency, 0, False, None, None, progress,
-                         planner_called=False)
+                         latency, 0, None, None, progress,
+                         planner_called=False, idle_frames=0,
+                         planner_idle_frames=0)
             self.step += 1
             return
 
         planner_called = False
+        planner_idle = 0
         obs = self._observation(before)
         rendered = obs.render()
         if self.plan is None:
@@ -286,8 +412,10 @@ class Runner:
             planner_obs = self._observation(before)
             planner_rendered = planner_obs.render_planner("start")
             started = time.perf_counter()
-            self.plan = self.policy.plan(planner_obs)
+            self.plan, planner_idle = self._policy_call(self.policy.plan,
+                                                        planner_obs)
             planner_latency = time.perf_counter() - started
+            self.counters.latency_ms += planner_latency * 1000
             planner_tokens_out = int(
                 getattr(self.policy, "last_tokens_out", 0) or 0)
             if self.policy.is_model:
@@ -309,16 +437,24 @@ class Runner:
                     MAPS[key]["name"] for key in self.world.visited if key in MAPS}
             self.initial_plan = Plan.from_dict(self.plan.to_dict())
             planner_called = True
+            self.last_planner_trigger = "start"
+            self.triggers.append("start")
+            self.triggers = self.triggers[-20:]
             self._write_manifest()
 
         if not self._budget_left():
             raise StopIteration
         started = time.perf_counter()
-        call = self.policy.act(obs)
+        call, idle_frames = self._policy_call(self.policy.act, obs)
         latency = time.perf_counter() - started
+        self.counters.latency_ms += latency * 1000
         if call is None:
             self.stop_reason = "policy returned no call"
             raise StopIteration
+        replay_idle = int(getattr(self.policy, "next_idle_frames", 0) or 0)
+        if not self.policy.is_model and replay_idle:
+            self.emu.step(replay_idle)
+            idle_frames = replay_idle
         tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
         if self.policy.is_model:
             self.counters.model_calls += 1
@@ -346,8 +482,9 @@ class Runner:
                 self.counters.battles_won += 1
         raw = getattr(self.policy, "last_raw", "") or call.render()
         self._record(step, frame, situation, False, call.render(), result,
-                     latency, tokens_out, call, rendered, raw, progress,
-                     planner_called=planner_called)
+                     latency, tokens_out, rendered, raw, progress,
+                     planner_called=planner_called, idle_frames=idle_frames,
+                     planner_idle_frames=planner_idle)
         self.step += 1
 
     def _refresh_plan(self, state: dict) -> list[dict]:
@@ -402,10 +539,12 @@ class Runner:
 
     def _record(self, step: int, frame: int, situation: str, auto: bool,
                 call: str, result: str, latency: float, tokens_out: int,
-                call_obj, rendered, raw, progress: list[dict],
-                planner_called: bool) -> None:
+                rendered, raw, progress: list[dict], planner_called: bool,
+                idle_frames: int = 0, planner_idle_frames: int = 0) -> None:
         plan_hash = self._plan_hash()
         prompt = rendered.text if rendered is not None else ""
+        state = read_state(self.emu)
+        checkpoints = observe_checkpoints(state, self.checkpoint_hit)
         row = {
             "step": step,
             "frame": frame,
@@ -421,6 +560,10 @@ class Runner:
             "tokens_out": tokens_out,
             "planner_called": planner_called,
             "plan_hash": plan_hash,
+            "map": state["map_name"],
+            "position": [state["x"], state["y"]],
+            "idle_frames": idle_frames,
+            "checkpoints": checkpoints,
             "progress": progress,
         }
         if self.config.store_prompts and prompt:
@@ -432,6 +575,11 @@ class Runner:
             row["planner_tokens"] = self.pending_planner["tokens"]
             row["planner_latency_ms"] = self.pending_planner["latency_ms"]
             row["planner_raw"] = self.pending_planner["raw"]
+            row["planner_idle_frames"] = planner_idle_frames
+            row["planner_trigger"] = self.last_planner_trigger
+        self.recent_calls.append({"step": step, "call": call,
+                                  "result": result, "auto": auto})
+        self.recent_calls = self.recent_calls[-10:]
         self.rows.append(row)
         if self._log_file is not None:
             self._log_file.write(json.dumps(row) + "\n")
@@ -440,6 +588,19 @@ class Runner:
             self._events_file.write(json.dumps(
                 self._event(row, rendered, raw)) + "\n")
             self._events_file.flush()
+        if self.live is not None:
+            self.live.push_event(self._event(row, rendered, raw))
+
+    def _meta(self) -> dict:
+        return {
+            "model": self.config.model,
+            "policy": self.config.policy_name,
+            "adapter_hash": self.config.adapter_hash,
+            "seed": self.config.seed,
+            "prompt_version": PROMPT_VERSION,
+            "game_clock": self.config.game_clock,
+            "fps": self.config.fps,
+        }
 
     def _event(self, row: dict, rendered, raw) -> dict:
         state = read_state(self.emu)
@@ -452,9 +613,47 @@ class Runner:
                  "advisory": subgoal.advisory}
                 for subgoal in self.plan.subgoals
             ]
+        party = []
+        for mon in state.get("party", []):
+            party.append({
+                "name": mon.get("name"),
+                "nickname": mon.get("nickname"),
+                "level": mon["level"],
+                "hp": mon["hp"],
+                "max_hp": mon["max_hp"],
+                "status": mon.get("status"),
+                "moves": [{"name": move["name"], "pp": move["pp"],
+                           "max_pp": move["max_pp"]}
+                          for move in mon.get("moves", [])],
+            })
+        battle = state.get("battle") or {}
+        enemy = battle.get("enemy")
+        latest = self.journal.entries[-1] if self.journal.entries else None
+        counters = asdict(self.counters)
+        counters["cost"] = (
+            self.counters.tokens_in / 1_000_000
+            * self.config.price_in_per_million
+            + self.counters.tokens_out / 1_000_000
+            * self.config.price_out_per_million)
+        counters["avg_think_ms"] = (
+            self.counters.latency_ms / self.counters.model_calls
+            if self.counters.model_calls else 0)
+        debug = {
+            "map_group": state["map_group"],
+            "map_num": state["map_num"],
+            "frame": state["frame"] if "frame" in state else self.emu.frame_counter,
+            "exact_party": [{"name": mon["name"], "hp": mon["hp"],
+                             "max_hp": mon["max_hp"], "level": mon["level"]}
+                            for mon in state.get("party", [])],
+            "enemy": enemy,
+            "flags": state.get("flags", {}),
+            "badges": state.get("badges", []),
+        }
         return {
             "step": row["step"], "frame": row["frame"],
             "situation": row["situation"], "auto": row["auto"],
+            "map": row.get("map", state["map_name"]),
+            "position": row.get("position", [state["x"], state["y"]]),
             "goal": self.plan.goal if self.plan else "",
             "strategy": self.plan.strategy if self.plan else "",
             "plan": list(self.plan.steps) if self.plan else [],
@@ -464,11 +663,26 @@ class Runner:
             "prompt": row.get("prompt", ""),
             "raw": raw or "",
             "journal": list(obs.journal),
+            "latest_text": ({"map": latest.map, "text": latest.text,
+                             "source": latest.source, "step": latest.step}
+                            if latest is not None else None),
             "world_grid": obs.local_map,
+            "seen_percent": round(self.world.percent(state), 1),
+            "party": party,
             "progress": row["progress"],
-            "counters": asdict(self.counters),
+            "counters": counters,
+            "checkpoints": row.get("checkpoints")
+                          or observe_checkpoints(state, self.checkpoint_hit),
+            "recent": list(self.recent_calls[-10:]),
+            "triggers": list(self.triggers[-6:]),
             "planner_called": row["planner_called"],
+            "planner_trigger": row.get("planner_trigger", ""),
+            "idle_frames": row.get("idle_frames", 0),
+            "debug": debug,
+            "meta": self._meta(),
             "prompt_version": row["prompt_version"],
+            "run_seconds": round(time.time() - getattr(self, "run_started",
+                                                       time.time()), 1),
         }
 
     def _manifest(self, final: bool = False) -> dict:
@@ -491,6 +705,12 @@ class Runner:
             "resumed_from": self.resumed_from,
             "memory_sha256": self.memory_sha,
             "auto": self.config.auto,
+            "live": self.live is not None,
+            "game_clock": self.config.game_clock,
+            "fps": self.config.fps,
+            "real_time": self.config.real_time,
+            "price_in_per_million": self.config.price_in_per_million,
+            "price_out_per_million": self.config.price_out_per_million,
         }
         if final:
             data["summary"] = self.summary()
@@ -533,6 +753,18 @@ class Runner:
             "auto_steps": self.counters.auto_steps,
             "errors": self.counters.errors,
             "battles_won": self.counters.battles_won,
+            "latency_ms": round(self.counters.latency_ms, 3),
+            "avg_think_ms": round(
+                self.counters.latency_ms / self.counters.model_calls, 3)
+                if self.counters.model_calls else 0,
+            "cost": round(
+                self.counters.tokens_in / 1_000_000
+                * self.config.price_in_per_million
+                + self.counters.tokens_out / 1_000_000
+                * self.config.price_out_per_million, 6),
+            "checkpoints": observe_checkpoints(state, self.checkpoint_hit),
+            "run_seconds": round(time.time() - getattr(self, "run_started",
+                                                       time.time()), 1),
             "stop_reason": self.stop_reason,
             "final_ram_hash": self.emu.ram_hash(),
             "final_map": state["map_name"],

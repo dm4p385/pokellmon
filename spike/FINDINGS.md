@@ -872,6 +872,82 @@ a model exploring under fog of war will need more. Run logs, states and events
 live under `states/runner_check/` and are never committed. The frame hook adds
 one Python call per frame; its wall-clock cost was not measured.
 
+## Live view (Step 3b)
+
+`src/pokellmon/liveview.py` is a standard-library HTTP server and a plain HTML
+page rebuilt from the approved mockup in `docs/design/`. It is 1920x1080 with
+the 1200x800 game feed in a 1224x824 bezel at top left, a 624 px right column
+(NOW, GOAL & PLAN, PARTY, TEXT READ, LAST CALLS), the JOURNEY ladder and MAP
+MEMORY strip below, and the top bar counters. Fonts are linked from Google
+Fonts (Pixelify Sans, Silkscreen, JetBrains Mono); no font files or game
+artwork, logos or sprites are in the page. The NOW icon is an abstract 8x8
+pixel block generated from the call and result, not a sprite.
+
+The page consumes `GET /frames` (base64 PNG frames, 240x160, about 5 KB each),
+`GET /events` (one JSON event per step), `GET /audio` (base64 s16le stereo
+chunks, 48 kHz) and `GET /status`; it posts displayed FPS, drops and audio
+latency to `/telemetry`. Panels show goal, strategy, plan steps, hard and
+advisory subgoals, situation and tools, the current call and result, the last
+10 calls with error/ok/interrupted/auto chips, the exact prompt and raw output
+in an overlay, retrieved journal text, the fog-of-war grid with seen percent,
+the C0-C14/H1-H5 ladder, counters and a separate "debug, not shown to the
+model" panel with exact HP and flags. The thinking overlay appears while a
+model call runs; per D16 the game keeps running by default (`game_clock="run"`)
+and `game_clock="pause"` holds the frame and shows the elapsed seconds. The
+running-tool overlay shows the current call and its idle frame count.
+
+Emulator hooks are read-only: `Emu.frame_hook` runs after every frame and only
+encodes the screen and drains audio; `Emu.enable_audio` and `read_audio` read
+the core's `StereoBuffer`. A `Pacer` sleeps to 60 fps when the view is attached,
+so speed changes wall-clock time only. No frame, snapshot, memory write or
+restore is added during a run. Replay is `spike/live_replay.py`: it loads the
+run's start state and manifest plan, replays recorded calls to a requested
+step, regenerates frames and audio, and returns the log's prompt and raw
+output. Play runs the same 1x hook. Seeking resets to the start and replays;
+on the 1,394-call route a late seek would be slow.
+
+Evidence:
+- Browser run: the continuous route played live at 1x. At step 73 the page
+  counters had `server_frames=20,183`, `displayed=17,389`, `received=17,404`,
+  `dropped=30` (0.17%), `audio_chunks=17,728`, `underruns=0`; the sampled
+  telemetry read 60 FPS, 350 displayed over 359 received and 6 drops. The
+  route session reached step 73 (Oak's lab battle menu). Screenshot:
+  `states/live/live_route_shot.png` (step 38, Oak's lab battle); recording:
+  `states/live/live_route.webm` (30.0 s, 901 frames, 0 dropped frames,
+  34.8 encoded fps, source 50.4 fps).
+- Audio: 48,216 measured stereo samples per 60 frames gives 48,216 Hz
+  (requested 48,000); nonzero samples; WAV
+  `states/live/audio_probe.wav` (192,908 bytes). Browser AudioContext reported
+  `baseLatency` 5.8 ms and `outputLatency` 16 ms, with 0 underruns over 17,728
+  chunks; the page schedules 80 ms ahead and delays video by 80 ms.
+- View on/off: the 18-step scenario at 1x took 216.0 s live and ended at
+  `7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b`,
+  identical to the headless run. A shorter 1-step pair in `live_check` also
+  matches (`3bb6a55a194f0d00...`).
+- Thinking clock: a fake model policy sleeping 200 ms produced 13 idle frames
+  and 13 live frames/audio chunks in `run` mode, and 0 frames and 0 idle frames
+  in `pause` mode; one model call each, thinking cleared afterwards.
+- Replay: `live_check` seeks a recorded step, reads a non-empty prompt and raw
+  output, and reaches the original final hash. The browser replay at step 16
+  shows the prompt, raw `walk_to(13, 35)`, parcel journal entries and 27% map
+  memory; screenshot `states/live/live_replay_shot.png`.
+- `spike/live_check.py` prints `H5 live: PASS` and writes
+  `spike/live_check.txt`; it covers the server endpoints, audio probe,
+  one-step view pair, thinking clock and replay seek.
+
+Caveats: the browser zoom on this origin is 0.75, so full-page screenshots
+show the 1920x1080 page at the top left of a larger image; the page itself is
+fixed at 1920x1080 for OBS. The route's cumulative counters cover about 336 s,
+and a 5 s sample read 60 FPS; the planned 10 s sample series was interrupted
+by the user, so the 2-minute figure is the cumulative segment, not a single
+clean series. The WebM is a CDP screencast without audio; the WAV and browser
+telemetry are the audio evidence. The live route was stopped at step 73, so
+its final hash is not the route end; the scenario pair covers a full-run hash.
+The replay journal is rebuilt from replayed states, not from the original
+journal object. Replay seeking an arbitrary late step of the continuous route
+requires replaying from the start. `talked_to` is still empty. No new
+dependencies were added.
+
 ## World memory (H1)
 
 `src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and

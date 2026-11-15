@@ -84,14 +84,9 @@ def run_scenario(emu: Emu, name: str, max_steps: int | None = None,
                     log_path=RUN_DIR / f"{name}.jsonl",
                     manifest_path=RUN_DIR / f"{name}_manifest.json",
                     events_path=RUN_DIR / f"{name}_events.jsonl",
-                    initial_plan=plan)
+                    initial_plan=plan, frame_hook=hook)
     runner.load_start("route_06_viridian")
-    if hook is not None:
-        emu.frame_hook = hook
-    try:
-        summary = runner.run()
-    finally:
-        emu.frame_hook = None
+    summary = runner.run()
     return runner, summary
 
 

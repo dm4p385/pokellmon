@@ -57,6 +57,9 @@ class Emu:
         # Read-only per-frame hook for the Step 3b live view. It must not
         # step frames, take snapshots or write memory.
         self.frame_hook = None
+        # Audio is drained by the live view; the buffers are output only.
+        self.audio_channels = None
+        self.audio_rate = 0
 
         # The game's .sav sits beside the ROM. autoload_save() reads and later
         # writes that file, so only ever point this at a scratch copy.
@@ -190,15 +193,47 @@ class Emu:
         # The bundled mgba.image.save_png() targets a newer libmgba than the
         # one built here, so use the 0.10.x C signatures directly.
         with path.open("wb") as fileobj:
-            vfile = vfs_open(fileobj)
-            png = lib.PNGWriteOpen(vfile.handle)
-            info = lib.PNGWriteHeader(png, self.screen.width, self.screen.height)
-            ok = lib.PNGWritePixels(png, self.screen.width, self.screen.height,
-                                    self.screen.stride, self.screen.buffer)
-            lib.PNGWriteClose(png, info)
-        if not ok:
-            raise RuntimeError(f"could not write {path}")
+            if not self._png_to(vfs_open(fileobj)):
+                raise RuntimeError(f"could not write {path}")
         return path
+
+    def _png_to(self, vfile) -> bool:
+        png = lib.PNGWriteOpen(vfile.handle)
+        info = lib.PNGWriteHeader(png, self.screen.width, self.screen.height)
+        ok = lib.PNGWritePixels(png, self.screen.width, self.screen.height,
+                                self.screen.stride, self.screen.buffer)
+        lib.PNGWriteClose(png, info)
+        return ok
+
+    def png_bytes(self) -> bytes:
+        """Encode the current video frame as PNG without touching a file."""
+        import io
+
+        buffer = io.BytesIO()
+        vfile = vfs_open(buffer)
+        if not self._png_to(vfile):
+            raise RuntimeError("could not encode the current frame")
+        return buffer.getvalue()
+
+    # -- audio ------------------------------------------------------------
+
+    def enable_audio(self, rate: int = 48000):
+        """Attach to the core's audio output and resample it to `rate`."""
+        self.audio_channels = self.core.get_audio_channels()
+        self.audio_channels.set_rate(rate)
+        self.audio_channels.clear()
+        self.audio_rate = rate
+        return self.audio_channels
+
+    def read_audio(self) -> bytes:
+        """Drain available interleaved s16le samples. Read-only."""
+        if self.audio_channels is None:
+            return b""
+        samples = self.audio_channels.available
+        if samples <= 0:
+            return b""
+        data = self.audio_channels.read(samples)
+        return bytes(ffi.buffer(data))
 
     def screenshot(self, name: str) -> Path:
         return self._write_png(self.states_dir / f"{name}.png")
