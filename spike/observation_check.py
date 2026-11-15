@@ -10,7 +10,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.journal import Journal  # noqa: E402
-from pokellmon.observation import CAPS, TOTAL_CAP, Observation  # noqa: E402
+from pokellmon.observation import (CAPS, TOTAL_CAP, Observation,  # noqa: E402
+                                   PROMPT_VERSION)
 from pokellmon.state import CHARS, parse_mon, pp_with_bonus, read_state  # noqa: E402
 from pokellmon.world import WorldMemory  # noqa: E402
 
@@ -59,7 +60,7 @@ def main() -> None:
                 if tokens > CAPS[block]}
         good = (rendered.total_tokens <= TOTAL_CAP and not over
                 and obs.goal == "Earn your first gym badge."
-                and obs.prompt_version == "0.1-provisional")
+                and obs.prompt_version == "0.2-provisional")
         if state["in_battle"] and obs.enemy:
             good = good and "%" in obs.enemy and "TACKLE" not in obs.enemy
         ok = ok and good
@@ -70,7 +71,7 @@ def main() -> None:
                       f"{rendered.text}\n")
 
     text = "\n".join(chunks)
-    OUT.write_text(f"prompt_version 0.1-provisional\ntotal cap {TOTAL_CAP}\n\n{text}")
+    OUT.write_text(f"prompt_version {PROMPT_VERSION}\ntotal cap {TOTAL_CAP}\n\n{text}")
     print(f"wrote {OUT} ({len(text)} chars)")
 
     # Nickname rendering: the battle screenshot shows AAAAAAAAAA for the

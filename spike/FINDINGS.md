@@ -568,14 +568,17 @@ situation, tools, location, position, party, bag, badges, local_map, known,
 failures, journal, recent, enemy, prompt_version, caps)`. `from_state()` builds
 it from `read_state()`, `WorldMemory` and `Journal`; `render()` reads only the
 dataclass fields and makes no model calls. `prompt_version` is
-`0.1-provisional`.
+`0.2-provisional`. H4 filled the system block with the executor text and the
+tool schema for the tools offered in the current situation; the earlier
+version line was the whole block.
 
-The renderer emits blocks: system/version, goal and placeholders, situation and
-party/bag/badges/tools, local map with frontier and exits, known visited maps
-and failures, journal text, and recent steps. Caps follow harness-spec section
-4: system 400, goal 250, situation 300, local map 500, known 150, journal 300,
-recent 250, total 2,150. Token counts are `len(text)//4`; an overflowing block
-drops its trailing lines; recent steps keep the newest.
+The renderer emits blocks: system text with the version and the tool schema
+for the tools offered now, goal with subgoals and the advisory plan, situation
+and party/bag/badges/enemy, local map with frontier and exits, known visited
+maps and failures, journal text, and recent steps. Caps follow harness-spec
+section 4: system 400, goal 250, situation 300, local map 500, known 150,
+journal 300, recent 250, total 2,150. Token counts are `len(text)//4`; an
+overflowing block drops its trailing lines; recent steps keep the newest.
 
 Information rule: enemy HP is an integer percentage; enemy moves and PP are not
 in the observation; party moves/PP are the player's own; location is the
@@ -589,24 +592,24 @@ the growth substruct holds two bits per move slot, and
 (`base + base*20*bonus/100`).
 
 Evidence from `spike/observation_check.py` (PASS) and
-`spike/observation_samples.txt` (10 prompts, 14,102 chars):
+`spike/observation_samples.txt` (10 prompts, 21,961 chars):
 
 | State | Kind | Total tokens |
 |---|---|---:|
-| `route_00_bedroom` | free | 288 |
-| `route_06_viridian` | navigation | 302 |
-| `debug_grind5` | forest | 306 |
-| `debug_after_brock` | gym | 304 |
-| `wild_menu` | battle menu | 305 |
-| `battle_moves` | move list | 311 |
-| `battle_text` | battle text | 318 |
-| `sign_open` | dialogue | 305 |
-| `dialogue_yesno` | choice | 295 |
-| `menu_start` | menu | 412 |
+| `route_00_bedroom` | free | 544 |
+| `route_06_viridian` | navigation | 558 |
+| `debug_grind5` | forest | 561 |
+| `debug_after_brock` | gym | 560 |
+| `wild_menu` | battle menu | 544 |
+| `battle_moves` | move list | 522 |
+| `battle_text` | battle text | 528 |
+| `sign_open` | dialogue | 515 |
+| `dialogue_yesno` | choice | 506 |
+| `menu_start` | menu | 618 |
 
-Block token ranges: system 7, goal 21, situation 28-165, local map 151-174,
-known 14-19, journal 3-19, recent 37. Every block is under its cap and every
-total is under 2,150. `wild_menu` prints `Enemy: PIDGEY Lv3 HP 100%` and no
+Block token ranges: system 176-241, goal 59, situation 24-165, local map
+151-174, known 14-19, journal 3-19, recent 37. Every block is under its cap
+and every total is under 2,150. `wild_menu` prints `Enemy: PIDGEY Lv3 HP 100%` and no
 enemy move; `sign_open` prints only the visible sign page; `route_00_bedroom`
 shows `unvisited exit` for the stair warp. `wild_menu` renders
 `AAAAAAAAAA (BULBASAUR) Lv6 ...`; the screenshot `states/wild_menu_step1.png`
@@ -615,13 +618,113 @@ TACKLE 3 PP Ups and GROWL 1 PP Up parses as `TACKLE 3/56` and `GROWL 1/48`;
 the route starter with no PP Ups keeps `TACKLE 0/35`, `GROWL 0/40`,
 `LEECH SEED 0/10`, `VINE WHIP 0/10`.
 
-Caveats: subgoals and plan are placeholders until H4; recent steps and failures
-are caller-supplied, not yet wired into the runner; the system/tool-schema
-block is only the version line (the full system text and tool schema belong to
-the runner/H4); the local map is the H1 15x10 render; token counts are
-characters/4; map names for exits are from visited maps, while names learned
-only from on-screen text are not yet merged; the `menu_start` sample is from the
-fixture save.
+Caveats: the `observation_check.py` samples still pass an empty plan; the H4
+evidence in `prompt_check.py` renders a Plan object with check statuses. Recent
+steps and failures are caller-supplied, not yet wired into the runner. The
+local map is the H1 15x10 render; token counts are characters/4; map names for
+exits are from visited maps, while names learned only from on-screen text are
+not yet merged; the `menu_start` sample is from the fixture save. D3 (the
+no-plan prompt arm) is parked by the user, so only the plan arm exists.
+
+## Plans, prompts and output parsing (H4)
+
+`src/pokellmon/plan.py` holds the plan structures. A `Subgoal` has `text`,
+`check`, optional `arg` and a `done` flag; a `Plan` has the goal, 1 to 5
+subgoals, 1 to 5 advisory steps, and `maps_at_plan` (the map names visited when
+the plan was made). `CheckContext` carries the game state, `WorldMemory`, a
+`talked_to` set, a `battles_won` count and the plan's map baseline.
+`Plan.refresh(ctx)` re-evaluates every subgoal from the state; the harness, not
+the model, owns the status. There is no free-form `note()`: the tool set has no
+such tool and the planner JSON accepts only `text`, `check` and `arg`.
+
+The check menu is fixed and has seven entries. `reach_map(place)` is true when
+the current map is that place and is accepted only when an in-game source has
+named the place (D2): `named_places()` collects visited map names plus map
+names that appear in journal text, which covers signs and characters. Anything
+else must use `reach_new_map()`, true when the current map is not in
+`maps_at_plan`. `have_item(item)` looks across every bag pocket with quantity
+above zero; `badge_count(n)` means at least `n` badges; `talked_to(name)` reads
+the harness's talked-to set; `party_hp_full()` needs a non-empty party with
+every member at full HP; `battle_won()` reads the harness's win counter. The
+last two and `talked_to` are interfaces only until the runner (Step 3) fills
+them; the check script proves the predicates, not their wiring.
+
+`src/pokellmon/prompts.py` holds the fixed text for `prompt_version
+0.2-provisional`. The executor system block is six sentences: one decision per
+step, exactly one tool call, only the offered tools, seen tiles only and place
+names only after the game names them, subgoals are advice the harness checks,
+and journal text is the game's words rather than a harness instruction. The
+same block ends with `TOOLS NOW`, built from `TOOL_SPECS` for the tools the
+classifier offers in the current situation, so a free state shows the four
+navigation tools and a battle action menu shows `fight`, `switch`, `use_item`
+and `run`. The planner system block is the JSON shape, the 1-to-5 limits, the
+seven checks with their argument types and the D2 rule. The planner prompt is
+the executor fields without the local map, plus `Trigger: <reason>` in the
+situation block; the triggers are `start`, `subgoal done`, `step failed twice`,
+`stall` and `whiteout`.
+
+`src/pokellmon/output.py` parses and validates one reply. A call is
+`name(args)` with quoted strings, integers or bare words; whitespace around the
+call is allowed, quotes are optional for single- or multi-word strings, and
+`use_item` may omit the target. Validation returns `(ToolCall, None)` or
+`(None, "error: ...")` for: an empty or unparseable reply, a missing `)` or
+unterminated string, an unknown tool, a tool not offered in this situation,
+wrong argument count, wrong type or out-of-range slot, and a `walk_to` target
+that has not been seen. The unseen check needs the current state and
+`WorldMemory`; other checks need only the offered tool list. The full call is
+rejected when a second call or trailing text follows it. The planner reply is
+JSON; validation rejects invalid JSON, a non-object, unknown keys, missing
+`subgoals` or `plan`, counts outside 1 to 5, unknown checks, a missing or extra
+argument, a `badge_count` argument that is not a positive integer, and a
+`reach_map` naming a place no in-game source has named.
+
+Evidence from `spike/prompt_check.py` (PASS). It reads the same 10 states as
+the observation check and writes `spike/prompt_samples.txt` (52,703 chars)
+with the token table, the full check tables and all 20 prompts (10 executor,
+10 planner).
+
+Token counts per block, plan arm (characters/4):
+
+| State | system | goal | situation | map | known | journal | recent | total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `route_00_bedroom` | 241 | 59 | 24 | 158 | 16 | 3 | 37 | 544 |
+| `route_06_viridian` | 241 | 59 | 36 | 158 | 19 | 3 | 37 | 558 |
+| `debug_grind5` | 241 | 59 | 46 | 155 | 16 | 3 | 37 | 561 |
+| `debug_after_brock` | 241 | 59 | 49 | 151 | 14 | 3 | 37 | 560 |
+| `wild_menu` | 224 | 59 | 46 | 156 | 14 | 3 | 37 | 544 |
+| `battle_moves` | 185 | 59 | 47 | 172 | 14 | 3 | 37 | 522 |
+| `battle_text` | 184 | 59 | 45 | 172 | 14 | 12 | 37 | 528 |
+| `sign_open` | 184 | 59 | 24 | 174 | 15 | 17 | 37 | 515 |
+| `dialogue_yesno` | 185 | 59 | 35 | 152 | 14 | 19 | 37 | 506 |
+| `menu_start` | 176 | 59 | 165 | 156 | 18 | 3 | 37 | 618 |
+
+Every block is under its cap and every total is under 2,150; the planner totals
+are 404 to 529. The tool schema is checked against the callables: every tool in
+`TOOL_SPECS` resolves to `Navigator` or `Tools`, the parameter and required
+counts match, every offered tool has a spec, and neither class has a `note`
+method. The malformed table has 19 executor cases and 14 planner cases, each
+with its exact `error:` string; examples: unknown tool `note("hello")` returns
+`error: unknown tool 'note'; offered now: walk_to, walk_to_map, interact, face`;
+a tool from the wrong situation returns `error: run is not offered in situation
+'free'; ...`; `walk_to(19, 0)` on the bedroom world returns `error: walk_to
+target (19, 0) has not been seen`; two calls return `error: more than one tool
+call; reply with exactly one`; `{"subgoals":[{"text":"x","check":"note"}],
+"plan":["a"]}` returns `error: subgoal 1 check 'note' is not in the menu: ...`.
+
+The subgoal predicates were exercised on real states: named start map true,
+start map not new false, empty party not full, no badge false, no potion false,
+met and unmet `talked_to`, one battle won, a new map reached from the
+`maps_at_plan` baseline, `badge_count(1)` true on `debug_brock_done`, held item
+`TEACHY TV` true there, and `party_hp_full` true on `debug_after_brock` and
+false on the battle-worn `debug_brock_done` party (35/40).
+
+Caveats: D3 (no-plan ablation) is parked by the user, so no no-plan prompt or
+token row exists. `named_places()` only sees visited maps and journal text; it
+does not know about a name the game printed on a place label that was never
+journalled. `talked_to` and `battle_won` have no producer until Step 3, and
+`reach_map`/`reach_new_map` statuses are sticky only once the runner records
+them, which Step 2 does not do. Parser errors are cumulative-position free: a
+reply with several faults reports the first in reading order.
 
 ## World memory (H1)
 
@@ -671,10 +774,10 @@ states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
 ## Unified checks
 
 `spike/check_all.py` runs the nav, tool, eval, determinism, text, world,
-journal, observation and route-breakdown checks; `--full` also replays the
-continuous route. It refuses to start when `src/` or `spike/` is dirty (except
-the generated `check_results.txt` and `observation_samples.txt`), and records
-the tested commit and tree. The full run on 2026-11-15 at 23:35 (commit
+journal, observation, prompt and route-breakdown checks; `--full` also replays
+the continuous route. It refuses to start when `src/` or `spike/` is dirty
+(except the generated `check_results.txt`, `observation_samples.txt` and
+`prompt_samples.txt`), and records the tested commit and tree. The full run on 2026-11-15 at 23:35 (commit
 `f6e1420`, tree `ac1449c5fbc949caa803add372c5f56428e85894`,
 `code_clean: True`) wrote `spike/check_results.txt` with every check PASS,
 including `route_replay: checks: {'map': True, 'position': True, 'flags':

@@ -1,0 +1,303 @@
+"""H4 output parsing and validation: one tool call per step.
+
+A reply is a single call such as ``walk_to(12, 27)``. Every rejection returns
+an ``error: ...`` string that the model sees as the next step's result. The
+planner reply is JSON and is validated against the fixed check menu.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from .plan import CHECK_MENU, Plan, Subgoal
+from .prompts import GOAL, TOOL_SPECS
+
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+INTEGER = re.compile(r"-?[0-9]+\Z")
+BARE = re.compile(r"[A-Za-z_][A-Za-z0-9_'.\- ]*\Z")
+ANY_CALL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\s*\(")
+MAX_SUBGOALS = 5
+MAX_STEPS = 5
+
+
+class OutputError(ValueError):
+    """A malformed reply. The message is returned with an ``error:`` prefix."""
+
+
+@dataclass
+class ToolCall:
+    name: str
+    args: list = field(default_factory=list)
+
+    def render(self) -> str:
+        parts = []
+        for arg in self.args:
+            if isinstance(arg, str):
+                parts.append('"' + arg.replace('"', '\\"') + '"')
+            else:
+                parts.append(str(arg))
+        return f"{self.name}({', '.join(parts)})"
+
+
+def _short(text: str, limit: int = 40) -> str:
+    text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[:limit] + "..."
+    return repr(text)
+
+
+def _split_args(inner: str) -> list[str]:
+    tokens: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    for char in inner:
+        if quote is not None:
+            current.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            current.append(char)
+            continue
+        if char == ",":
+            tokens.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    if quote is not None:
+        raise OutputError("unterminated string in the tool call")
+    tokens.append("".join(current))
+    if len(tokens) == 1 and not tokens[0].strip():
+        return []
+    return tokens
+
+
+def _arg(token: str, position: int):
+    token = token.strip()
+    if not token:
+        raise OutputError(f"empty argument {position} in the tool call")
+    if token[0] in "\"'":
+        if len(token) < 2 or token[-1] != token[0]:
+            raise OutputError("unterminated string in the tool call")
+        return token[1:-1]
+    if INTEGER.match(token):
+        return int(token)
+    if BARE.match(token):
+        return token
+    raise OutputError(f"argument {position} must be a quoted string, an integer "
+                      f"or a bare word, got {token!r}")
+
+
+def _closing_paren(text: str, open_index: int) -> int | None:
+    quote: str | None = None
+    for index in range(open_index + 1, len(text)):
+        char = text[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            continue
+        if char == ")":
+            return index
+    if quote is not None:
+        raise OutputError("unterminated string in the tool call")
+    return None
+
+
+def parse_tool_call(text: str) -> ToolCall:
+    """Parse exactly one call. Raises OutputError with a model-facing message."""
+    stripped = text.strip()
+    if not stripped:
+        raise OutputError("empty reply; expected one tool call, for example "
+                          "walk_to(12, 27)")
+    match = NAME.match(stripped)
+    if match is None:
+        raise OutputError(f"expected one tool call like walk_to(12, 27), got "
+                          f"{_short(stripped)}")
+    name = match.group(0)
+    index = match.end()
+    while index < len(stripped) and stripped[index] in " \t":
+        index += 1
+    if index >= len(stripped) or stripped[index] != "(":
+        if "(" not in stripped:
+            raise OutputError("expected one tool call like walk_to(12, 27), "
+                              f"got {_short(stripped)}")
+        raise OutputError(f"expected '(' after the tool name {name!r}")
+    close = _closing_paren(stripped, index)
+    if close is None:
+        raise OutputError("missing ')' in the tool call")
+    inner = stripped[index + 1:close]
+    args = [_arg(token, position)
+            for position, token in enumerate(_split_args(inner), 1)]
+    rest = stripped[close + 1:].strip()
+    if rest:
+        if ANY_CALL.search(rest):
+            raise OutputError("more than one tool call; reply with exactly one")
+        raise OutputError(f"unexpected text after the tool call: {_short(rest)}")
+    return ToolCall(name, args)
+
+
+def _describe(spec: dict) -> str:
+    return ", ".join(param["name"] for param in spec["params"])
+
+
+def _check_arg(tool: str, position: int, arg, param: dict) -> str | None:
+    label = f"{tool} argument {position} ({param['name']})"
+    kind = param["type"]
+    if kind == "int":
+        if not isinstance(arg, int) or isinstance(arg, bool):
+            return f"{label} must be an integer, got {arg!r}"
+        low, high = param.get("min"), param.get("max")
+        if low is not None and high is not None:
+            if not low <= arg <= high:
+                return f"{label} must be between {low} and {high}, got {arg}"
+        elif low is not None and arg < low:
+            return f"{label} must be at least {low}, got {arg}"
+    elif kind == "str":
+        if not isinstance(arg, str):
+            return f"{label} must be a quoted string, got {arg!r}"
+    elif kind == "choice":
+        choices = param["choices"]
+        if not isinstance(arg, str) or arg.lower() not in choices:
+            return f"{label} must be one of {', '.join(choices)}, got {arg!r}"
+    elif kind == "target":
+        if isinstance(arg, str) and arg.lower() in ("active", "enemy"):
+            return None
+        if isinstance(arg, int) and 1 <= arg <= 6:
+            return None
+        return f"{label} must be active, enemy or 1 to 6, got {arg!r}"
+    else:
+        return f"{label} has an unknown parameter type {kind!r}"
+    return None
+
+
+def validate_tool_call(text: str, *, situation: str, offered: list[str],
+                       state: dict | None = None, world=None):
+    """Return ``(ToolCall, None)`` or ``(None, 'error: ...')``."""
+    try:
+        call = parse_tool_call(text)
+    except OutputError as exc:
+        return None, f"error: {exc}"
+    spec = TOOL_SPECS.get(call.name)
+    if spec is None:
+        if offered:
+            return None, (f"error: unknown tool {call.name!r}; offered now: "
+                          f"{', '.join(offered)}")
+        return None, (f"error: unknown tool {call.name!r}; no tools are offered now")
+    if call.name not in offered:
+        if offered:
+            return None, (f"error: {call.name} is not offered in situation "
+                          f"{situation!r}; offered now: {', '.join(offered)}")
+        return None, (f"error: {call.name} is not offered in situation "
+                      f"{situation!r}; no tools are offered now")
+    params = spec["params"]
+    required = [param for param in params if not param.get("optional")]
+    got = len(call.args)
+    if not len(required) <= got <= len(params):
+        expected = (str(len(required)) if len(required) == len(params)
+                    else f"{len(required)} or {len(params)}")
+        return None, (f"error: {call.name} expects {expected} arguments "
+                      f"({_describe(spec)}), got {got}")
+    for position, (arg, param) in enumerate(zip(call.args, params), 1):
+        problem = _check_arg(call.name, position, arg, param)
+        if problem:
+            return None, f"error: {problem}"
+    if call.name == "walk_to" and state is not None and world is not None:
+        x, y = call.args
+        if not world.is_seen(state, x, y):
+            return None, f"error: walk_to target ({x}, {y}) has not been seen"
+    return call, None
+
+
+def _validate_subgoal(index: int, item, named: set[str] | None):
+    label = f"subgoal {index}"
+    if not isinstance(item, dict):
+        return None, (f"error: {label} must be an object with text, check and "
+                      "optional arg")
+    unknown = sorted(set(item) - {"text", "check", "arg"})
+    if unknown:
+        return None, (f"error: {label} has unknown key {unknown[0]!r}; allowed "
+                      "keys are text, check, arg")
+    text = item.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None, f"error: {label} text must be a non-empty string"
+    check = item.get("check")
+    if not isinstance(check, str) or check not in CHECK_MENU:
+        menu = ", ".join(CHECK_MENU)
+        return None, (f"error: {label} check {check!r} is not in the menu: "
+                      f"{menu}")
+    spec = CHECK_MENU[check]
+    arg = item.get("arg")
+    if spec["arg"] is None:
+        if arg is not None:
+            return None, (f"error: {label} check {check} takes no arg, got "
+                          f"{arg!r}")
+        return Subgoal(text.strip(), check), None
+    if arg is None:
+        return None, f"error: {label} check {check} needs arg ({spec['arg']})"
+    if check == "badge_count":
+        if not isinstance(arg, int) or isinstance(arg, bool):
+            return None, (f"error: {label} check badge_count arg must be an "
+                          f"integer, got {arg!r}")
+        if arg < 1:
+            return None, (f"error: {label} check badge_count arg must be at "
+                          f"least 1, got {arg}")
+    else:
+        if not isinstance(arg, str) or not arg.strip():
+            return None, (f"error: {label} check {check} arg must be a "
+                          f"non-empty string, got {arg!r}")
+        arg = arg.strip()
+    if check == "reach_map" and named is not None:
+        if not any(arg.upper() == name.upper() for name in named):
+            return None, (f"error: {label} check reach_map names {arg!r}, but "
+                          "no in-game source has named it; use reach_new_map")
+    return Subgoal(text.strip(), check, arg), None
+
+
+def validate_planner_output(text: str, *, named: set[str] | None = None,
+                            goal: str = GOAL):
+    """Return ``(Plan, None)`` or ``(None, 'error: ...')``."""
+    try:
+        data = json.loads(text.strip())
+    except (ValueError, TypeError):
+        return None, ("error: planner reply is not valid JSON (expected an "
+                      "object with subgoals and plan)")
+    if not isinstance(data, dict):
+        return None, ("error: planner reply must be a JSON object with "
+                      "subgoals and plan")
+    unknown = sorted(set(data) - {"subgoals", "plan"})
+    if unknown:
+        return None, (f"error: planner reply has unknown key {unknown[0]!r}; "
+                      "allowed keys are subgoals, plan")
+    if "subgoals" not in data:
+        return None, "error: planner reply is missing 'subgoals'"
+    if "plan" not in data:
+        return None, "error: planner reply is missing 'plan'"
+    subgoals = data["subgoals"]
+    if not isinstance(subgoals, list):
+        return None, "error: subgoals must be a list"
+    if not 1 <= len(subgoals) <= MAX_SUBGOALS:
+        return None, (f"error: subgoals must have 1 to {MAX_SUBGOALS} entries, "
+                      f"got {len(subgoals)}")
+    parsed = []
+    for index, item in enumerate(subgoals, 1):
+        subgoal, error = _validate_subgoal(index, item, named)
+        if error:
+            return None, error
+        parsed.append(subgoal)
+    steps = data["plan"]
+    if not isinstance(steps, list):
+        return None, f"error: plan must be a list of 1 to {MAX_STEPS} strings"
+    if not 1 <= len(steps) <= MAX_STEPS:
+        return None, (f"error: plan must have 1 to {MAX_STEPS} entries, got "
+                      f"{len(steps)}")
+    for index, step in enumerate(steps, 1):
+        if not isinstance(step, str) or not step.strip():
+            return None, f"error: plan step {index} must be a non-empty string"
+    return Plan(goal=goal, subgoals=parsed,
+                steps=[step.strip() for step in steps]), None

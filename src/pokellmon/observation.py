@@ -1,7 +1,12 @@
-"""H3 Observation object and text renderer.
+"""H3/H4 Observation object and text renderer.
 
 The renderer reads only the dataclass fields; no emulator or raw state access.
 Enemy HP is shown as a percentage; enemy moves and PP are never included.
+
+Two executor templates share the observation: the executor prompt shows the
+goal, subgoals and the advisory plan; the planner prompt is the same fields
+without the local map, plus the trigger reason. D3 (the no-plan ablation arm)
+is parked, so only the plan arm is built.
 """
 
 from __future__ import annotations
@@ -10,10 +15,11 @@ from dataclasses import dataclass, field
 
 from .journal import Journal
 from .maps import MAPS
+from .plan import Plan
+from .prompts import (GOAL, PLANNER_TRIGGERS, PROMPT_VERSION, TOOL_SETS,
+                      executor_system, planner_system, signature)
 from .world import WorldMemory
 
-PROMPT_VERSION = "0.1-provisional"
-GOAL = "Earn your first gym badge."
 CAPS = {
     "system": 400,
     "goal": 250,
@@ -25,17 +31,9 @@ CAPS = {
 }
 TOTAL_CAP = sum(CAPS.values())
 
-TOOLS = {
-    "free": ["walk_to(x,y)", "walk_to_map(name)", "interact()", "face(dir)"],
-    "battle_menu": ["fight(slot)", "switch(slot)", "use_item(item,target)", "run()"],
-    "battle_moves": ["fight(slot)"],
-    "battle": ["advance()"],
-    "dialogue": ["advance()"],
-    "choice": ["choose(yes|no)"],
-    "menu": [],
-    "party_menu": [],
-    "bag_menu": [],
-}
+TOOLS = TOOL_SETS
+
+MAX_LINES = 5
 
 
 def estimate_tokens(text: str) -> int:
@@ -91,6 +89,7 @@ class Observation:
     enemy: str = ""
     prompt_version: str = PROMPT_VERSION
     caps: dict[str, int] = field(default_factory=lambda: dict(CAPS))
+    plan_obj: Plan | None = None
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -98,7 +97,8 @@ class Observation:
                    recent: list[str] | None = None,
                    failures: dict[str, list[str]] | None = None,
                    subgoals: list[str] | None = None,
-                   plan: list[str] | None = None) -> "Observation":
+                   plan: list[str] | None = None,
+                   plan_obj: Plan | None = None) -> "Observation":
         situation = state["situation"]
         party = []
         for mon in state["party"]:
@@ -128,6 +128,9 @@ class Observation:
             for _score, entry in journal.retrieve(
                     state, step, field_only=not state["in_battle"]):
                 text_read.append(f"[{entry.map}] {entry.text}")
+        if plan_obj is not None:
+            subgoals = [subgoal.text for subgoal in plan_obj.subgoals]
+            plan = list(plan_obj.steps)
         return cls(
             goal=GOAL,
             subgoals=subgoals or [],
@@ -147,35 +150,52 @@ class Observation:
             recent=(recent or [])[-6:],
             enemy=enemy,
             caps=dict(CAPS),
+            plan_obj=plan_obj,
         )
 
-    def render(self) -> "Rendered":
-        blocks = [
-            ("system", [f"prompt_version {self.prompt_version}"]),
-            ("goal", ["== GOAL ==", self.goal, "== SUBGOALS ==",
-                      *(["- " + item for item in self.subgoals] or ["- none yet"]),
-                      "== PLAN ==",
-                      *([" - " + item for item in self.plan] or ["- none yet"])]),
-            ("situation", [
-                "== SITUATION ==",
-                f"Situation: {self.situation}",
-                f"Location: {self.location} ({self.position[0]}, {self.position[1]})",
-                "Party: " + ("; ".join(self.party) if self.party else "none"),
-                "Bag: " + (", ".join(self.bag) if self.bag else "empty"),
-                f"Badges: {self.badges}",
-                "Tools: " + (", ".join(self.tools) if self.tools else "none"),
-                *([self.enemy] if self.enemy else []),
-            ]),
-            ("local_map", self.local_map.splitlines()),
-            ("known", ["== KNOWN ==", *self.known]),
-            ("journal", ["== TEXT READ ==", *self.journal]),
-            ("recent", ["== RECENT ==", *self.recent]),
+    def _goal_lines(self) -> list[str]:
+        lines = ["== GOAL ==", self.goal]
+        subgoals: list[str] = []
+        if self.plan_obj is not None:
+            subgoals = [subgoal.render() for subgoal in self.plan_obj.subgoals]
+        if not subgoals:
+            subgoals = ["- " + item for item in self.subgoals]
+        steps = (self.plan_obj.steps if self.plan_obj is not None else self.plan)
+        lines.append("== SUBGOALS ==")
+        lines += subgoals[:MAX_LINES] or ["- none yet"]
+        lines.append("== PLAN (advisory) ==")
+        lines += [f" {index}. {step}"
+                  for index, step in enumerate(steps[:MAX_LINES], 1)] or ["- none yet"]
+        return lines
+
+    def _situation_lines(self, trigger: str | None = None,
+                         include_tools: bool = False) -> list[str]:
+        lines = ["== SITUATION =="]
+        if trigger is not None:
+            lines.append(f"Trigger: {trigger}")
+        lines += [
+            f"Situation: {self.situation}",
+            f"Location: {self.location} ({self.position[0]}, {self.position[1]})",
+            "Party: " + ("; ".join(self.party) if self.party else "none"),
+            "Bag: " + (", ".join(self.bag) if self.bag else "empty"),
+            f"Badges: {self.badges}",
         ]
+        if include_tools:
+            lines.append("Tools: " + (
+                ", ".join(signature(name) for name in self.tools)
+                if self.tools else "none"))
+        if self.enemy:
+            lines.append(self.enemy)
+        return lines
+
+    def _render(self, blocks: list[tuple[str, list[str]]]) -> "Rendered":
         rendered = []
         block_tokens = {}
         for name, lines in blocks:
-            text = _fit_tail(lines, self.caps.get(name, 10000)) if name == "recent" \
-                else _fit(lines, self.caps.get(name, 10000))
+            if name == "recent":
+                text = _fit_tail(lines, self.caps.get(name, 10000))
+            else:
+                text = _fit(lines, self.caps.get(name, 10000))
             block_tokens[name] = estimate_tokens(text) if text else 0
             rendered.append(text)
         text = "\n\n".join(rendered)
@@ -186,6 +206,30 @@ class Observation:
         return Rendered(text=text, block_tokens=block_tokens,
                         total_tokens=estimate_tokens(text),
                         prompt_version=self.prompt_version)
+
+    def render(self) -> "Rendered":
+        return self._render([
+            ("system", executor_system(self.tools)),
+            ("goal", self._goal_lines()),
+            ("situation", self._situation_lines()),
+            ("local_map", self.local_map.splitlines()),
+            ("known", ["== KNOWN ==", *self.known]),
+            ("journal", ["== TEXT READ ==", *self.journal]),
+            ("recent", ["== RECENT ==", *self.recent]),
+        ])
+
+    def render_planner(self, trigger: str = "start") -> "Rendered":
+        if trigger not in PLANNER_TRIGGERS:
+            raise ValueError(f"unknown planner trigger {trigger!r}")
+        return self._render([
+            ("system", planner_system()),
+            ("goal", self._goal_lines()),
+            ("situation", self._situation_lines(trigger=trigger,
+                                               include_tools=True)),
+            ("known", ["== KNOWN ==", *self.known]),
+            ("journal", ["== TEXT READ ==", *self.journal]),
+            ("recent", ["== RECENT ==", *self.recent]),
+        ])
 
 
 @dataclass
