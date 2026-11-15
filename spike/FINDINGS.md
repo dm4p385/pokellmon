@@ -764,6 +764,108 @@ do. A long strategy plus ten long steps can reach the 250-token goal-block cap,
 which drops trailing lines; the 10-step test uses short steps and all ten
 render. Parser errors report the first fault in reading order.
 
+## Runner (H5)
+
+`src/pokellmon/policy.py` defines the `Policy` interface: `act(obs) ->
+ToolCall`, `plan(obs) -> Plan` and `peek()` for scripted policies. `AutoPolicy`
+presses A on text; the runner handles AUTO itself, so an auto step is never a
+model call. `ScriptedPolicy` replays a call list, `ReplayPolicy` replays a
+recorded runner log (auto rows included) and `ExplodingPolicy` fails if an
+AUTO-only check asks for a decision. Scripted policies declare `is_model =
+False`; a real policy counts `act`/`plan` against the budget.
+
+`src/pokellmon/runner.py` follows harness-spec section 1: read state, update
+fog-of-war memory, add new journal text, classify; take AUTO for `dialogue` and
+`battle` text (press A, log `auto: true`, no model call); plan at start only
+(Step 4 owns the other triggers) and set `maps_at_plan` to the maps visited at
+adoption; render the Observation, ask the policy for one call, execute it with
+tools or navigation, append history, refresh hard subgoals and record progress.
+Budget counters for model calls and tokens are in `RunConfig` and checked
+before each policy call. Scripted decisions are not model calls; the summary
+reports both `model_calls` (made) and `model_calls_needed` (the high-level calls
+a model policy would have supplied).
+
+The step log is JSON lines with the section 8 fields: `step, frame, situation,
+auto, policy, prompt_version, prompt_tokens, obs_hash, call, result,
+latency_ms, tokens_out, planner_called, plan_hash`, plus `tokens_in`, `raw`,
+`progress` and the full `prompt` when `store_prompts` is on. A planner call
+adds `planner_prompt`, `planner_tokens`, `planner_latency_ms` and
+`planner_raw`. `obs_hash` is SHA-256 of the rendered prompt and `plan_hash` of
+the plan dictionary. The manifest records the policy, start state path and
+SHA-256, start RAM hash, harness commit, prompt version, model, adapter hash,
+seed (idle-frame offset), sampling parameters, budget caps, the plan as adopted
+(not its final statuses), resume provenance and memory SHA-256, plus the final
+summary.
+
+Progress events are logged per step and never used for a decision in Step 3:
+`new_map`, `map_change`, `new_item`, `new_badge`, `new_journal`, `battle_result`
+(`won`/`lost` from observable HP and map change; a wipe or a move to a Pokémon
+Center is a loss), `hp_change`, `level_change` and `subgoal_done`.
+
+Memory serialisation: `Runner.save_memory(stem)` writes `<stem>.state` and
+`<stem>.json`. The JSON holds world map memory (seen tiles, objects, dynamic
+NPCs, visited maps), journal entries and seen text, the plan (strategy, steps,
+hard and advisory subgoals with statuses, `maps_at_plan`), failed targets,
+talked-to set, recent steps, counters, step number, policy cursor and prompt
+version. `load_memory` restores them; advisory subgoals are forced to
+not-done on load. It is setup-only: the loop never saves, loads, snapshots or
+restores. `Emu.save_state_to` and `load_state_from` are the explicit setup
+paths.
+
+Replay: `ReplayPolicy` supplies every recorded call, including the auto rows.
+The runner's AUTO branch consumes the auto rows, so a replay makes no model
+call. The plan comes from the manifest, not from a fresh planner call.
+
+Live-view hooks for Step 3b: `Emu.frame_hook` is called after every frame inside
+`step()` and may only read. The runner can write one event per step to
+`events.jsonl`, carrying the goal, strategy, plan, subgoal statuses, tools,
+call and result, prompt and raw output, retrieved journal, fog-of-war grid,
+counters and progress. Step 3 does not build the page.
+
+Evidence from `spike/runner_check.py` (PASS, `spike/runner_check.txt`):
+
+- AUTO: one `sign_open` step, `auto=1`, `model_calls=0`, row
+  `dialogue/advance()` returned `ok: advanced dialogue -> free`.
+- Scripted run from `route_06_viridian`: 18 rows, 13 auto, 5 model calls
+  needed, 0 model calls made, 3,091 prompt tokens, final Viridian City
+  `(25, 39)`, RAM `7eba6ee75c1bafc3...`. Progress covered `new_map`,
+  `map_change`, `new_item` (`OAK'S PARCEL`), `new_journal` and `subgoal_done`.
+  The manifest has the prompt version, a real commit, seed 0, start RAM hash,
+  a 64-character start state hash, the three budget keys and the plan as
+  adopted with no done statuses; 18 events carry the grid, journal and
+  subgoals.
+- Replay from the manifest plan: 18 rows, zero mismatches on the compared
+  fields (policy and latency excluded), same final RAM hash.
+- Memory: saved at step 6, loaded with a fresh policy cursor, 12 continuation
+  rows, zero mismatches against the uninterrupted rows 6 to 17, same final
+  hash. The loaded plan kept its strategy and 3 steps, the hard `have_item`
+  subgoal was done after the full run, and an advisory subgoal saved with
+  `done: true` loaded as `[advisory]` with `done: false`.
+- Progress unit cases: `new_map`, `new_badge`, `new_item`, `new_journal`,
+  `battle_result` won and lost, `hp_change`, `level_change`, all as expected.
+- Frame hook: 12,962 calls, one per frame and consecutive, same final RAM hash
+  as the run without the hook.
+
+Evidence from `spike/route_feed.py` (PASS, `spike/route_feed.txt`): the
+1,394-call route has 23 metadata rows (one start load, 21 checkpoints, one end
+marker), leaving 1,371 calls fed through the runner. The runner logged 1,371
+rows with 594 auto text steps (517 `advance` and 77 `press_a`), 649 wait/hold/A
+calls of which 4 `press_a` ran outside AUTO, 13 executor `face` calls, **192
+model calls needed and 0 made**, and 533,787 estimated prompt tokens across
+the 192 decisions. The final state is Pewter Gym `(6, 6)`, level 14, HP 38,
+RAM `8b6b57c1d727bc10...`, identical to the recorded route's end hash.
+
+Caveats: `talked_to` is saved and loaded but still has no producer, so it stays
+empty. The battle win/loss label is a heuristic from HP and a Centre map change,
+not a battle-result flag. Memory continuation is demonstrated with a scripted
+policy cursor; a real model's sampling state is not serialised and belongs to
+Step 6. `Navigator` still has no seen-tile check; model `walk_to` targets will
+be checked by the H4 validator before execution. The route feed's model-call
+count is a floor from a walkthrough route whose text advances AUTO can replace;
+a model exploring under fog of war will need more. Run logs, states and events
+live under `states/runner_check/` and are never committed. The frame hook adds
+one Python call per frame; its wall-clock cost was not measured.
+
 ## World memory (H1)
 
 `src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and

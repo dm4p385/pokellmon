@@ -81,6 +81,56 @@ class WorldMemory:
     def is_seen(self, state: dict, x: int, y: int) -> bool:
         return (x, y) in self.seen.get(self.key(state), set())
 
+    # -- serialisation (setup only) --------------------------------------
+
+    @staticmethod
+    def _key_text(key: tuple[int, int]) -> str:
+        return f"{key[0]},{key[1]}"
+
+    @staticmethod
+    def _key_tuple(text: str) -> tuple[int, int]:
+        group, number = text.split(",", 1)
+        return int(group), int(number)
+
+    @staticmethod
+    def _tile_text(tile: tuple[int, int]) -> str:
+        return f"{tile[0]},{tile[1]}"
+
+    @staticmethod
+    def _tile_tuple(text: str) -> tuple[int, int]:
+        x, y = text.split(",", 1)
+        return int(x), int(y)
+
+    def to_dict(self) -> dict:
+        return {
+            "seen": {self._key_text(key): sorted(self._tile_text(tile) for tile in tiles)
+                     for key, tiles in self.seen.items()},
+            "objects": {self._key_text(key): {self._tile_text(tile): kind
+                                              for tile, kind in values.items()}
+                        for key, values in self.objects.items()},
+            "dynamic": {self._key_text(key): {self._tile_text(tile): kind
+                                              for tile, kind in values.items()}
+                        for key, values in self.dynamic.items()},
+            "visited": [list(key) for key in sorted(self.visited)],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "WorldMemory":
+        world = cls()
+        world.seen = {
+            cls._key_tuple(key): {cls._tile_tuple(tile) for tile in tiles}
+            for key, tiles in data.get("seen", {}).items()}
+        world.objects = {
+            cls._key_tuple(key): {cls._tile_tuple(tile): kind
+                                  for tile, kind in values.items()}
+            for key, values in data.get("objects", {}).items()}
+        world.dynamic = {
+            cls._key_tuple(key): {cls._tile_tuple(tile): kind
+                                  for tile, kind in values.items()}
+            for key, values in data.get("dynamic", {}).items()}
+        world.visited = {tuple(key) for key in data.get("visited", [])}
+        return world
+
     def percent(self, state: dict) -> float:
         mapdata = self.mapdata(state)
         if mapdata is None:

@@ -74,6 +74,26 @@ class Journal:
     def _instruction(text: str) -> bool:
         return bool(INSTRUCTION.search(text))
 
+    # -- serialisation (setup only) --------------------------------------
+
+    def to_dict(self) -> dict:
+        return {
+            "entries": [
+                {"step": entry.step, "map": entry.map, "x": entry.x,
+                 "y": entry.y, "source": entry.source, "page": entry.page,
+                 "text": entry.text}
+                for entry in self.entries
+            ],
+            "seen": sorted(self.seen),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Journal":
+        journal = cls()
+        journal.entries = [JournalEntry(**entry) for entry in data.get("entries", [])]
+        journal.seen = set(data.get("seen", []))
+        return journal
+
     def instruction_indices(self, limit: int = PINNED_INSTRUCTIONS,
                             max_step: int | None = None,
                             field_only: bool = False) -> list[int]:

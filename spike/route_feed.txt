@@ -1,0 +1,20 @@
+H5 route feed: PASS
+route_rows: 1394
+skipped: {'checkpoint': 21, 'load_state': 1, 'route_end': 1}
+fed_calls: 1371
+runner_steps: 1371
+auto_text: 594
+raw_waits_holds_a: 649
+executor_face: 13
+model_calls_needed: 192
+model_calls_made: 0
+prompt_tokens: 533787
+final_map: Pewter Gym
+final_position: [6, 6]
+final_level: 14
+final_hp: 38
+original_ram: 8b6b57c1d727bc107e0212ce70c5e4e71574877a45706e77972d26ee322fff2a
+runner_ram: 8b6b57c1d727bc107e0212ce70c5e4e71574877a45706e77972d26ee322fff2a
+checks: {'rows': True, 'fed': True, 'hash': True, 'model_calls': True}
+run_log: <repo>/states/runner_check/route_steps.jsonl
+manifest: <repo>/states/runner_check/route_manifest.json

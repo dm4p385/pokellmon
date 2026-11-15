@@ -54,6 +54,9 @@ class Emu:
         if core is None:
             raise RuntimeError(f"mGBA could not load {self.rom}")
         self.core = core
+        # Read-only per-frame hook for the Step 3b live view. It must not
+        # step frames, take snapshots or write memory.
+        self.frame_hook = None
 
         # The game's .sav sits beside the ROM. autoload_save() reads and later
         # writes that file, so only ever point this at a scratch copy.
@@ -72,6 +75,8 @@ class Emu:
     def step(self, frames: int = 1) -> None:
         for _ in range(frames):
             self.core.run_frame()
+            if self.frame_hook is not None:
+                self.frame_hook(self.core.frame_counter)
 
     run = step
 
@@ -151,7 +156,12 @@ class Emu:
     def save_state(self, name: str) -> Path:
         # Python VFile state loading deadlocks in this build, so use the raw
         # core state format for both directions.
-        path = self.states_dir / f"{name}.state"
+        return self.save_state_to(self.states_dir / f"{name}.state")
+
+    def save_state_to(self, path: str | Path) -> Path:
+        """Write a raw state file to an explicit path (setup/evidence only)."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         state = self.core.save_raw_state()
         path.write_bytes(bytes(ffi.buffer(state)))
         return path
@@ -168,7 +178,10 @@ class Emu:
             raise RuntimeError("could not restore snapshot")
 
     def load_state(self, name: str) -> None:
-        path = self.states_dir / f"{name}.state"
+        self.load_state_from(self.states_dir / f"{name}.state")
+
+    def load_state_from(self, path: str | Path) -> None:
+        path = Path(path)
         state = ffi.new("unsigned char[]", path.read_bytes())
         if not self.core.load_raw_state(state):
             raise RuntimeError(f"mGBA could not load {path}")

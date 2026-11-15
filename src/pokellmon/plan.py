@@ -52,7 +52,16 @@ class Subgoal:
         out = {"text": self.text, "check": self.check}
         if self.arg is not None:
             out["arg"] = self.arg
+        if self.advisory:
+            out["done"] = False
+        else:
+            out["done"] = self.done
         return out
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Subgoal":
+        return cls(text=data["text"], check=data["check"],
+                   arg=data.get("arg"), done=bool(data.get("done", False)))
 
 
 @dataclass
@@ -83,9 +92,25 @@ class Plan:
         return newly_done
 
     def to_dict(self) -> dict:
-        return {"strategy": self.strategy,
+        return {"goal": self.goal,
+                "strategy": self.strategy,
                 "subgoals": [subgoal.to_dict() for subgoal in self.subgoals],
-                "plan": list(self.steps)}
+                "plan": list(self.steps),
+                "maps_at_plan": sorted(self.maps_at_plan)}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Plan":
+        plan = cls(goal=data.get("goal", GOAL),
+                   strategy=data.get("strategy", ""),
+                   steps=list(data.get("plan", [])),
+                   maps_at_plan=set(data.get("maps_at_plan", [])))
+        for item in data.get("subgoals", []):
+            subgoal = Subgoal.from_dict(item)
+            if subgoal.advisory:
+                # Advisory subgoals stay advisory on load.
+                subgoal.done = False
+            plan.subgoals.append(subgoal)
+        return plan
 
 
 @dataclass
