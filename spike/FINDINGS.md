@@ -671,11 +671,14 @@ states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
 
 `spike/check_all.py` runs the nav, tool, eval, determinism, text, world,
 journal, observation and route-breakdown checks; `--full` also replays the
-continuous route. The full run on 2026-11-15 (commit `8bb2177`) wrote
-`spike/check_results.txt` with every check PASS, including
-`route_replay: checks: {'map': True, 'position': True, 'flags': True,
-'level': True, 'hp': True, 'ram': True}`. The route replay is skipped by
-default; the checked code uses `Emu(strict=True)` in all emulator checks.
+continuous route. It refuses to start when `src/` or `spike/` is dirty (except
+the generated `check_results.txt` and `observation_samples.txt`), and records
+the tested commit and tree. The full run on 2026-11-15 at 23:29 (commit
+`7fc84c7`, tree `3f8529c9eb36e19d5c47abed512abb8b5bb11011`,
+`code_clean: True`) wrote `spike/check_results.txt` with every check PASS,
+including `route_replay: checks: {'map': True, 'position': True, 'flags':
+True, 'level': True, 'hp': True, 'ram': True}`. The route replay is skipped
+by default; the checked code uses `Emu(strict=True)` in all emulator checks.
 If the memory-written tool fixtures are missing, `check_all` runs
 `spike/make_fixtures.py` first as a non-strict setup step.
 

@@ -28,6 +28,46 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Observation Step 1, journal, text validity, nickname and PP Ups
+
+**Status:** done
+
+**What I did:** Removed the journal's “resolved” detection and pinned the two most recent frozen instruction entries from any map into the top five. `Journal.add()` now accepts only valid message-box pages (`dialogue`, `choice`, `battle`); menu pages and pages with undecodable characters are rejected. `read_state()` now exposes `text_valid`, and `text.py` has `decode_page()` for it. Party lines render `NICK (SPECIES)` when the nickname differs from the species. `parse_mon()` reads the growth substruct's `ppBonuses` byte and `pp_with_bonus()` applies pret's PP Up formula; battle max PP uses the matching party mon's bonuses. The instruction regex is frozen with a no-event-specific-words comment. `check_all.py` now refuses to run with dirty `src/`/`spike/` and records the tested commit and tree.
+
+**What I verified:**
+- `spike/journal_check.py` prints `H2 journal: PASS`. It adds entries 0-10 for the sign, old man pages 1/2, Mart clerk, parcel pages 1/2, item pickup, Oak's “must be talented” page, delivery offer, delivery thanks and battle text. `reject menu: True situation=menu`; `reject undecodable: True valid=False text='TYPE/...NORMAL'`.
+- At step 6 the parcel instruction is position 1 of 5 in Route 1 (`tokens=44`), Pallet Town (`tokens=48`) and Oak's lab after parcel received (`tokens=44`). At the delivery offer (`tokens=50`) and delivery thanks (`tokens=51`), `must be talented` is position 1 and the parcel instruction position 2. Both are in the top five through the delivery text.
+- `spike/text_check.py` prints `T5 text: PASS` with `valid=True` for sign, old man pages, Mart, parcel pages and battle text. The move-list page prints `menu True situation=battle_moves valid=False text='TYPE/\nÉÀ\nÈÈ\nÇÒÓÔNORMAL'`.
+- `spike/observation_check.py` prints `H3 observation: PASS` and `nickname label: True  AAAAAAAAAA (BULBASAUR) Lv6 HP 23/23 | TACKLE 35/35 | GROWL 40/40`. Screenshot `states/nickname_wild_menu.png` shows `AAAAAAAAAA` in the battle HUD; the route starter's nickname equals `BULBASAUR`, so it renders as `BULBASAUR`.
+- PP Ups: `pp ups: True  [('TACKLE', 3, 56), ('GROWL', 1, 48)]  formula=56`; baseline `pp ups baseline: True  [('TACKLE', 0, 35), ('GROWL', 0, 40), ('LEECH SEED', 0, 10), ('VINE WHIP', 0, 10)]`.
+- `spike/observation_check.py` still keeps all 10 prompts under the caps: totals 288-412 tokens, every block under its cap; `spike/observation_samples.txt` is 14,102 chars.
+- `spike/check_all.py --full` prints `commit: 7fc84c7`, `tree: 3f8529c9eb36e19d5c47abed512abb8b5bb11011`, `code_clean: True`, every check PASS, `route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}` and `summary: PASS`; `spike/check_results.txt` records that run.
+- Screenshots: `states/route_1_parcel.png`, `states/pallet_parcel.png`, `states/lab_parcel_received_120.png`, `states/lab_must_talented.png`, `states/lab_delivery_offer.png`, `states/lab_delivery_thanks.png`, `states/text_parcel_item.png`.
+
+**What I guessed or did not verify:**
+- PP Ups are verified with a synthetic box (TACKLE 3 PP Ups, GROWL 1 PP Up), not a real save with PP Ups. The formula is pret `CalculatePPWithBonus`; a recorded PP-Up save is still missing.
+- “Message box” means the situations `dialogue`, `choice` and `battle`. Battle messages are still stored, but field retrieval excludes them. If the intended rule is field message boxes only, `battle` should be removed from `MESSAGE_BOX_SITUATIONS`.
+- The new journal test states (`route_1_parcel`, `pallet_parcel`, `lab_parcel_received`, `lab_must_talented`, `lab_delivery_offer`, `lab_delivery_thanks`, `text_parcel_item`) are local, gitignored states captured with buttons from `route_07_mart_parcel`; `check_all` depends on them being present.
+- Pinned instructions can appear above a higher-scoring current-map entry; the result is not a pure score order.
+- A `\l` scroll page is not separately cropped; `decode_page()` treats `0xFC` as a newline and marks only unknown glyph/control bytes invalid.
+- The instruction vocabulary is frozen as `need|must|have to|deliver|take this|take it|bring|can't`; `take it` was already in the list from the earlier decision and was not added for this event.
+
+**Surprises:**
+- The move-list menu is both a menu page and undecodable (`TYPE/...NORMAL`), so either filter would drop it; the battle menu text is also invalid.
+- Oak's delivery text never says “parcel”: he says “What's that? You have something for me?” and “I had it on order. Thank you!” The parcel instruction remains pinned through both.
+- The first `check_all` dirty check misread the porcelain path because `git()` strips the leading space; fixed in `7fc84c7`.
+- The full check run cited `7fc84c7` (the check_all parser fix) rather than `339e7d3` (the Step 1 code); both are in history and the results record the exact tested tree.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/journal.py`, `src/pokellmon/observation.py`, `src/pokellmon/state.py`, `src/pokellmon/text.py`.
+- Checks: `spike/journal_check.py`, `spike/observation_check.py`, `spike/text_check.py`, `spike/check_all.py`.
+- Evidence/docs: `spike/check_results.txt`, `spike/observation_samples.txt`, `spike/FINDINGS.md`, `docs/agent-log.md`.
+- States/screenshots are under gitignored `states/`.
+
+**Next, if told to continue:** do not start H4, H5 or T4 without a new handoff.
+
 ## 2026-11-15: Observation Part 4, check_all
 
 **Status:** done
