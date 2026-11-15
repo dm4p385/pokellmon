@@ -28,6 +28,50 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-16: Step 3, H5 runner, replay and memory serialisation
+
+**Status:** done
+
+**What I did:** Added `src/pokellmon/policy.py` (`Policy` with `act`, `plan` and `peek`; AUTO, scripted, replay and exploding policies), `src/pokellmon/runner.py` (the spec-section-1 loop, step log, manifest, budget counters, memory save/load, progress events and live-view hooks), `src/pokellmon/progress.py`, and setup-only state/audio hooks in `Emu`. Extended `WorldMemory`, `Journal` and `Plan` with JSON round trips. Added `spike/runner_check.py` (AUTO, scripted run, replay, memory split/resume, progress units, frame hook), `spike/route_feed.py` (the 1,394-call route through the runner) and wired both into `spike/check_all.py`. A review caught that budget `tokens_in` counted rendered prompts for scripted policies; the counters now count only `policy.is_model` calls and tokens, and a separate `rendered_prompts`/`rendered_prompt_tokens` diagnostic carries the prompt total.
+
+**What I verified:**
+- `spike/runner_check.py` prints `H5 runner: PASS` and writes `spike/runner_check.txt`.
+- AUTO: one `sign_open` step with `ExplodingPolicy`, `auto=1`, `model_calls=0`, row `dialogue/advance()` returning `ok: advanced dialogue -> free`.
+- Scripted run from `route_06_viridian`: 18 rows, 13 auto, 5 model calls needed, 0 model calls made, 0 budget model tokens, 3,091 rendered prompt tokens across 5 rendered prompts, final Viridian City `(25, 39)`, RAM `7eba6ee75c1bafc3...`. Progress covered `new_map`, `map_change`, `new_item` (`OAK'S PARCEL`), `new_journal` and `subgoal_done`; the manifest has the prompt version, commit, seed, start hashes, budget keys and the plan as adopted with no done statuses; 18 events carry the grid, journal and subgoals.
+- Replay from the manifest plan: 18 rows, zero mismatches on the compared fields (policy and latency excluded), same final RAM hash.
+- Memory: saved at step 6, loaded with a fresh policy cursor, 12 continuation rows, zero mismatches against uninterrupted rows 6 to 17, same final hash. The loaded plan kept its strategy and 3 steps, the hard `have_item` subgoal was done after the full run, and an advisory subgoal saved with `done: true` loaded as `[advisory]` with `done: false`.
+- Progress unit cases: `new_map`, `new_badge`, `new_item`, `new_journal`, `battle_result` won and lost, `hp_change`, `level_change`.
+- Frame hook: 12,962 calls, one per frame and consecutive, same final RAM hash as the run without the hook.
+- `spike/route_feed.py` prints `H5 route: PASS` and writes `spike/route_feed.txt`: 1,394 route rows, 23 metadata rows skipped (one start load, 21 checkpoints, one end marker), 1,371 calls fed, 1,371 runner rows, 594 auto text steps, 649 wait/hold/A calls of which 4 `press_a` ran outside AUTO, 13 executor `face` calls, **192 model calls needed, 0 made, 0 model tokens in and 0 out**, 533,787 rendered prompt tokens across 777 rendered prompts, final Pewter Gym `(6, 6)` level 14 HP 38, RAM `8b6b57c1d727bc10...` identical to the recorded route's end hash.
+- `spike/check_all.py --full` on 2026-11-16 at 02:45: `commit: 3e22a2e`, `tree: 4d9642bee0a8ebf53710697616bcf62a9dca8a64`, `code_clean: True`, every check PASS including `runner_check: PASS H5 runner: PASS`, `route_feed: PASS model calls needed 192 model calls made 0 model tokens in/out 0 0` and `route_replay` with map, position, flags, level, HP and RAM all True, `summary: PASS`.
+- Git checks before each commit: `git ls-files | grep -E '\.(gba|sav|state)$|^(rom|states|scratch)/'` printed nothing; `git diff --check` printed nothing.
+
+**What I guessed or did not verify:**
+- `talked_to` is saved and loaded but still has no producer, so it stays empty.
+- The battle win/loss label is a heuristic from party HP and a move to a Pokémon Center map, not a battle-result flag.
+- Memory continuation uses a scripted policy cursor. A real model's sampling state is not serialised; Step 6 owns that.
+- `Navigator` still has no seen-tile check; model `walk_to` targets will be checked by the H4 validator before execution.
+- The route's 192 model calls are a floor from a walkthrough route; a model under fog of war will need more. Budget caps are placeholders until the Step 6 pilot.
+- Run logs, manifests, events and memory files live under `states/runner_check/` (gitignored) and are not committed.
+- The frame hook adds one Python call per frame; its wall-clock cost was not measured.
+- The step log stores the rendered prompt only when `store_prompts` is on; the route feed turns it off.
+
+**Surprises:**
+- The review caught the token-accounting error: scripted prompt sizes were being added to the budget. The corrected summary separates 0 model tokens from 533,787 rendered prompt tokens across 777 rendered prompts (192 of them model decisions).
+- The route feed reproduced the recorded end RAM hash exactly while AUTO replaced 594 text advances.
+- The memory continuation matched on every compared field, including `progress` and `obs_hash`. That required snapshotting the plan at adoption, because the manifest had been recording final subgoal statuses.
+- The route's 4 `press_a` calls in free movement are raw executor calls, not AUTO; AUTO covers 517 advances and 77 presses.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/policy.py`, `src/pokellmon/runner.py`, `src/pokellmon/progress.py`, `src/pokellmon/emu.py`, `src/pokellmon/world.py`, `src/pokellmon/journal.py`, `src/pokellmon/plan.py`.
+- Checks/evidence: `spike/runner_check.py`, `spike/runner_check.txt`, `spike/route_feed.py`, `spike/route_feed.txt`, `spike/check_all.py`, `spike/check_results.txt`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- `STATUS.md`, `CLAUDE.md`, `docs/milestones.md`, `docs/situation-spec.md`, `docs/handoff-roadmap.md`, `docs/harness-spec.md`, `docs/step2-memory-and-prompt-plan.md` and the other untracked handoffs were not edited.
+
+**Next, if told to continue:** Step 3b, live view with audio, panels, replay mode and 1x pacing.
+
 ## 2026-11-16: Step 2b, plan schema v2 with strategy and advisory subgoals
 
 **Status:** done

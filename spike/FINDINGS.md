@@ -920,18 +920,22 @@ states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
 ## Unified checks
 
 `spike/check_all.py` runs the nav, tool, eval, determinism, text, world,
-journal, observation, prompt and route-breakdown checks; `--full` also replays
-the continuous route. It refuses to start when `src/` or `spike/` is dirty
-(except the generated `check_results.txt`, `observation_samples.txt` and
-`prompt_samples.txt`), and records the tested commit and tree. The full run on
-2026-11-16 at 02:06 (commit `6b90ea5`, tree
-`98578317aa094f9e4875c7f4ce7ee856b0465f55`, `code_clean: True`) wrote
-`spike/check_results.txt` with every check PASS, including `prompt_check: PASS
-H4 prompts: PASS` and `route_replay: checks: {'map': True, 'position': True,
-'flags': True, 'level': True, 'hp': True, 'ram': True}`. The route replay is
-skipped by default; the checked code uses `Emu(strict=True)` in all emulator
-checks. If the memory-written tool fixtures are missing, `check_all` runs
-`spike/make_fixtures.py` first as a non-strict setup step.
+journal, observation, prompt, runner and route-breakdown checks; `--full` also
+feeds the recorded route through the runner and replays the continuous route.
+It refuses to start when `src/` or `spike/` is dirty (except the generated
+`check_results.txt`, `observation_samples.txt`, `prompt_samples.txt`,
+`runner_check.txt` and `route_feed.txt`), and records the tested commit and
+tree. The full run on
+2026-11-16 at 02:45 (commit `3e22a2e`, tree
+`4d9642bee0a8ebf53710697616bcf62a9dca8a64`, `code_clean: True`) wrote
+`spike/check_results.txt` with every check PASS, including `runner_check: PASS
+H5 runner: PASS`, `route_feed: PASS  model calls needed 192 model calls made 0
+model tokens in/out 0 0` and `route_replay: checks: {'map': True, 'position':
+True, 'flags': True, 'level': True, 'hp': True, 'ram': True}`. `runner_check`,
+`route_feed` and the route replay are skipped without `--full`; the checked
+code uses `Emu(strict=True)` in all emulator checks. If the memory-written tool
+fixtures are missing, `check_all` runs `spike/make_fixtures.py` first as a
+non-strict setup step.
 
 ## Milestone signals
 
