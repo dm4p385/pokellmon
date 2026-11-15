@@ -32,16 +32,17 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 **Status:** done
 
-**What I did:** Removed the journal's “resolved” detection and pinned the two most recent frozen instruction entries from any map into the top five. `Journal.add()` now accepts only valid message-box pages (`dialogue`, `choice`, `battle`); menu pages and pages with undecodable characters are rejected. `read_state()` now exposes `text_valid`, and `text.py` has `decode_page()` for it. Party lines render `NICK (SPECIES)` when the nickname differs from the species. `parse_mon()` reads the growth substruct's `ppBonuses` byte and `pp_with_bonus()` applies pret's PP Up formula; battle max PP uses the matching party mon's bonuses. The instruction regex is frozen with a no-event-specific-words comment. `check_all.py` now refuses to run with dirty `src/`/`spike/` and records the tested commit and tree.
+**What I did:** Removed the journal's “resolved” detection and pinned the two most recent frozen instruction entries from any map into the top five. `Journal.add()` now accepts only valid message-box pages (`dialogue`, `choice`, `battle`); menu pages and pages with undecodable characters are rejected. `read_state()` now exposes `text_valid`, and `text.py` has `decode_page()` for it. Party lines render `NICK (SPECIES)` when the nickname differs from the species. `parse_mon()` reads the growth substruct's `ppBonuses` byte and `pp_with_bonus()` applies pret's PP Up formula; battle max PP uses the matching party mon's bonuses. The instruction regex is frozen with a no-event-specific-words comment. `check_all.py` now refuses to run with dirty `src/`/`spike/` and records the tested commit and tree. Field-retrieval pins use the same field/battle filter as the result.
 
 **What I verified:**
 - `spike/journal_check.py` prints `H2 journal: PASS`. It adds entries 0-10 for the sign, old man pages 1/2, Mart clerk, parcel pages 1/2, item pickup, Oak's “must be talented” page, delivery offer, delivery thanks and battle text. `reject menu: True situation=menu`; `reject undecodable: True valid=False text='TYPE/...NORMAL'`.
 - At step 6 the parcel instruction is position 1 of 5 in Route 1 (`tokens=44`), Pallet Town (`tokens=48`) and Oak's lab after parcel received (`tokens=44`). At the delivery offer (`tokens=50`) and delivery thanks (`tokens=51`), `must be talented` is position 1 and the parcel instruction position 2. Both are in the top five through the delivery text.
+- `battle pin filter: True  indices=[0]`: a newer battle instruction is excluded from field pins, so it cannot consume one of the two field instruction slots.
 - `spike/text_check.py` prints `T5 text: PASS` with `valid=True` for sign, old man pages, Mart, parcel pages and battle text. The move-list page prints `menu True situation=battle_moves valid=False text='TYPE/\nÉÀ\nÈÈ\nÇÒÓÔNORMAL'`.
 - `spike/observation_check.py` prints `H3 observation: PASS` and `nickname label: True  AAAAAAAAAA (BULBASAUR) Lv6 HP 23/23 | TACKLE 35/35 | GROWL 40/40`. Screenshot `states/nickname_wild_menu.png` shows `AAAAAAAAAA` in the battle HUD; the route starter's nickname equals `BULBASAUR`, so it renders as `BULBASAUR`.
 - PP Ups: `pp ups: True  [('TACKLE', 3, 56), ('GROWL', 1, 48)]  formula=56`; baseline `pp ups baseline: True  [('TACKLE', 0, 35), ('GROWL', 0, 40), ('LEECH SEED', 0, 10), ('VINE WHIP', 0, 10)]`.
 - `spike/observation_check.py` still keeps all 10 prompts under the caps: totals 288-412 tokens, every block under its cap; `spike/observation_samples.txt` is 14,102 chars.
-- `spike/check_all.py --full` prints `commit: 7fc84c7`, `tree: 3f8529c9eb36e19d5c47abed512abb8b5bb11011`, `code_clean: True`, every check PASS, `route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}` and `summary: PASS`; `spike/check_results.txt` records that run.
+- `spike/check_all.py --full` prints `commit: f6e1420`, `tree: ac1449c5fbc949caa803add372c5f56428e85894`, `code_clean: True`, every check PASS, `route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}` and `summary: PASS`; `spike/check_results.txt` records that run.
 - Screenshots: `states/route_1_parcel.png`, `states/pallet_parcel.png`, `states/lab_parcel_received_120.png`, `states/lab_must_talented.png`, `states/lab_delivery_offer.png`, `states/lab_delivery_thanks.png`, `states/text_parcel_item.png`.
 
 **What I guessed or did not verify:**
@@ -56,7 +57,7 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 - The move-list menu is both a menu page and undecodable (`TYPE/...NORMAL`), so either filter would drop it; the battle menu text is also invalid.
 - Oak's delivery text never says “parcel”: he says “What's that? You have something for me?” and “I had it on order. Thank you!” The parcel instruction remains pinned through both.
 - The first `check_all` dirty check misread the porcelain path because `git()` strips the leading space; fixed in `7fc84c7`.
-- The full check run cited `7fc84c7` (the check_all parser fix) rather than `339e7d3` (the Step 1 code); both are in history and the results record the exact tested tree.
+- The full check run cited `f6e1420` (the field-only pin fix); `339e7d3` (Step 1 fixes), `7fc84c7` (check_all parser fix) and `c243a58` (first evidence record) are ancestors, and the results record the exact tested tree.
 
 **Decisions I need from the user:** none.
 
