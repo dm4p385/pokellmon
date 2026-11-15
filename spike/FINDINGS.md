@@ -398,21 +398,30 @@ the coord event is the real gate. A collision-grid-only bypass looked possible;
 the runtime check proved it is not. `walk_to_map("Route 2")` fails before the
 parcel and succeeds after delivery.
 
-The continuous route run failed after Route 2. `heal_center` called the Pokémon
-Center directly from Route 2, but `walk_to_map` is one hop per call, so it never
-entered Viridian or the Center; the grind loop repeated heal attempts (about
-16,500 calls) without restoring HP. It then reached Pewter at level 8, lost to
-Camper Liam, and whited out. The whiteout put the player at the Pewter Pokémon
-Center `(6, 5)` at `(7, 4)`, classifier `free`, party healed to full; the badge
-and defeated flags stayed false. The debug checkpoint at level 13-14 beat Liam
-and Brock. The failed 16,899-call log is not an oracle budget; the valid
-pre-loop stages were 87 calls to the rival, 91 to Viridian, 203 through the
-parcel, and 208 to Route 2. A corrected route should be about 400-500 calls.
+### Continuous run
 
-Grinding: 20 wild battles in about 30 seconds took Bulbasaur from level 8 to 11
-(Vine Whip at 10), with two Viridian Center heals. The Brock checkpoint used
-level 13-14 after Liam and the forest trainer. All route runs used
-`Emu(strict=True)`; no memory writes or snapshots.
+The corrected run started from `states/bedroom.state`, used `Emu(strict=True)`
+and only buttons/tools, and reached the Brock flag in one go. Result: 1,394
+calls, 31 battles, 243.7 s; final Pewter Gym `(6, 6)`, flags
+`starter/pokedex/rival_completed/defeated_brock/brock_beaten` all true,
+Bulbasaur level 14 with 38 HP; final RAM
+`8b6b57c1d727bc107e0212ce70c5e4e71574877a45706e77972d26ee322fff2a`.
+The log is `spike/routes/route_to_brock.jsonl` (1,394 rows). Replay: exact
+match on map, position, flags, party level/HP and RAM hash (`8b6b57c1...2fff2a`).
+
+Stage calls: intro to rival 88; rival to Viridian 4; parcel 112; Route 2 5;
+grind and heals 1,089; forest to Pewter 19; Pewter heal 23; gym and Brock 52.
+Total 1,394. The grind was 30 wild battles with seven Viridian Center heals;
+the forest trainer and Liam took Bulbasaur to level 14 for Brock.
+
+Earlier attempts failed for driver reasons, not buttons-only/game reasons: the
+first tried Route 2 → Center in one hop and looped; the second compared
+`MAP_NAMES` strings and skipped the nurse. One of them whited out at the
+player's house 1F `(8, 5)` with the party healed. Both are fixed in the
+committed driver. The earlier 16,899-call log is not a budget.
+
+The Brock checkpoint used level 13-14 after Liam and the forest trainer. All
+route runs used `Emu(strict=True)`; no memory writes or snapshots.
 
 ## Milestone signals
 

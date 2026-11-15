@@ -28,6 +28,41 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Part 1, continuous route to the Brock flag
+
+**Status:** done
+
+**What I did:** Fixed the heal helper to go through the city first and to compare map IDs instead of `MAP_NAMES` strings, added a safe HP threshold and whiteout recovery, and logged every raw wait/hold so the call log is replayable. Ran the full route from `states/bedroom.state` with `Emu(strict=True)`, added `spike/route_stats.py` and `spike/replay_route.py`, and replayed the log from the start.
+
+**What I verified:**
+- The run reached Pewter Gym `(6, 6)` with `starter`, `pokedex`, `rival_completed`, `defeated_brock` and `brock_beaten` true; Bulbasaur level 14, HP 38; final RAM `8b6b57c1d727bc107e0212ce70c5e4e71574877a45706e77972d26ee322fff2a`.
+- 1,394 calls, 31 battles, 243.7 s. Stage calls: intro to rival 88; rival to Viridian 4; parcel 112; Route 2 5; grind and heals 1,089; forest to Pewter 19; Pewter heal 23; gym and Brock 52.
+- Replay: map, position, flags, level, HP and RAM all match. Both runs end with the same hash.
+- The log is `spike/routes/route_to_brock.jsonl` (1,394 rows).
+- The parcel is required: `walk_to_map("Route 2")` fails before delivery and succeeds after; the old man gate is the coord event at `(22,11)`.
+- All route actions used `Emu(strict=True)`; no memory writes or snapshots.
+
+**What I guessed or did not verify:**
+- 1,394 calls is a floor. A model exploring under fog of war and without coordinates will need more; this run uses walkthrough knowledge the prompt will not show, so it is not oracle training data.
+- The replay is a high-level call replay. It re-executes the same calls and reaches the same state/hash; it does not compare every intermediate result.
+- The grind used 30 wild battles and seven Viridian Center heals; the route reached level 11 before the forest and 14 after Liam. The extra levels came from the forest trainer and Liam.
+
+**Surprises:**
+- The first two attempts failed on driver bugs, not on the game: one tried Route 2 → Center in one hop; one compared `MAP_NAMES` strings and skipped the nurse. The corrected run is clean.
+- The grind is 78% of the calls (1,089/1,394). Any model budget must be dominated by battle/grind calls, not navigation.
+- A whiteout in an earlier attempt landed at the player's house 1F `(8, 5)`, not a Center, because no Center had been visited; the party was healed.
+
+**Shortcut directive:** The Task B entry referred to a user instruction given in this session after the checkpoint report: "if it doesn't need to be runtime verified, its fine to skip it. The idea is to find shortcuts wherever possible, not to have one live playthough of the game." The user gave it; this handoff nevertheless asked for a continuous run, so Part 1 does it. The shortcut principle still applies to future verification choices.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Scripts: `spike/route_to_brock.py`, `spike/replay_route.py`, `spike/route_stats.py`, `spike/routes/route_to_brock.jsonl`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- `docs/milestones.md` has the checkpoint evidence updates but is left uncommitted because it contains pre-existing user edits; `STATUS.md` was not edited.
+
+**Next, if told to continue:** Part 2, T5 on-screen text decoding.
+
 ## 2026-11-15: Task B, route evidence via checkpoints
 
 **Status:** done for the milestone evidence; the continuous route run is not retried (shortcut directive)

@@ -40,13 +40,13 @@ OLD_MAN_VAR = 0x4051
 
 
 class Route:
-    def __init__(self, log_name: str) -> None:
+    def __init__(self, log_name: str, record: bool = True) -> None:
         self.emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
         self.nav = Navigator(self.emu)
         self.tools = Tools(self.emu)
         ROUTES.mkdir(parents=True, exist_ok=True)
         self.log_path = ROUTES / log_name
-        self.log = self.log_path.open("w")
+        self.log = self.log_path.open("w") if record else None
         self.calls = 0
         self.battles = 0
         self.start = time.time()
@@ -77,8 +77,9 @@ class Route:
             "max_hp": mon["max_hp"] if mon else None,
             "flags": state["flags"],
         }
-        self.log.write(json.dumps(entry) + "\n")
-        self.log.flush()
+        if self.log is not None:
+            self.log.write(json.dumps(entry) + "\n")
+            self.log.flush()
         self.calls += 1
 
     def call(self, name: str, fn, *args, **kwargs):
@@ -92,6 +93,16 @@ class Route:
         self.emu.press("a")
         self.emu.step(wait)
         self.row("press_a()", "ok")
+
+    def wait(self, frames: int) -> None:
+        self.emu.step(frames)
+        self.row(f"wait({frames})", "ok")
+
+    def hold_step(self, direction: str, frames: int) -> None:
+        self.emu.hold(direction)
+        self.emu.step(frames)
+        self.emu.release(direction)
+        self.row(f"hold_step({direction!r}, {frames})", "ok")
 
     def checkpoint(self, name: str) -> None:
         self.emu.save_state(name)
@@ -135,7 +146,7 @@ class Route:
                 slot = oracle_slot(battle["player"], battle["enemy"])
                 result = self.call("fight", self.tools.fight, slot)
                 if "could not open" in result:
-                    self.emu.step(30)
+                    self.wait(30)
             elif state["situation"] in ("battle", "dialogue"):
                 self.advance()
             elif state["situation"] == "choice":
@@ -158,7 +169,7 @@ class Route:
                 self.choose("no")
                 continue
             if "blocked" in result or "no path" in result:
-                self.emu.step(40)
+                self.wait(40)
                 continue
             return result
         return result
@@ -178,7 +189,7 @@ class Route:
                 self.choose("no")
                 continue
             if "blocked" in result or "no path" in result or "no visible" in result:
-                self.emu.step(40)
+                self.wait(40)
                 continue
             return result
         return result
@@ -198,10 +209,7 @@ class Route:
 
     # -- heal -------------------------------------------------------------
 
-    def heal_center(self, city: str, center: str, outside: str) -> None:
-        # walk_to_map is one hop per call; go through the city first.
-        self.walk_map_retry(city)
-        self.walk_map_retry(center)
+    def heal_inside_center(self, outside: str) -> None:
         self.settle_dialogue()
         self.walk_retry(7, 4)
         self.face("up")
@@ -216,8 +224,38 @@ class Route:
             elif state["situation"] == "free" and mon["hp"] == mon["max_hp"]:
                 break
             else:
-                self.emu.step(40)
+                self.wait(40)
         self.walk_map_retry(outside)
+
+    def heal_viridian(self) -> None:
+        """Reach the Viridian Center from Route 2 or a house whiteout."""
+        for _ in range(8):
+            state = self.state()
+            here = (state["map_group"], state["map_num"])
+            if here == (5, 4):  # Viridian Center
+                break
+            if here == (4, 1):  # Player's house 2F
+                self.walk_map_retry("Player's house 1F")
+            elif here == (4, 0):  # Player's house 1F
+                self.walk_map_retry("Pallet Town")
+            elif here == (3, 0):  # Pallet Town
+                self.walk_map_retry("Route 1")
+            elif here == (3, 19):  # Route 1
+                self.walk_map_retry("Viridian City")
+            elif here == (3, 20):  # Route 2
+                self.walk_map_retry("Viridian City")
+            elif here == (3, 1):  # Viridian City
+                self.walk_map_retry("Viridian City Pokemon Center")
+            else:
+                return
+        self.heal_inside_center("Viridian City")
+
+    def heal_pewter(self) -> None:
+        state = self.state()
+        if (state["map_group"], state["map_num"]) != (6, 5):
+            self.walk_map_retry("Pewter City")
+            self.walk_map_retry("Pewter City Pokemon Center")
+        self.heal_inside_center("Pewter City")
 
     # -- route stages -----------------------------------------------------
 
@@ -254,7 +292,7 @@ class Route:
                 self.press_a()
         self.checkpoint("route_04_starter")
         self.walk(7, 8)
-        self.emu.step(40)
+        self.wait(40)
         for _ in range(140):
             state = self.state()
             if state["flags"]["rival_completed"] and state["situation"] == "free":
@@ -320,18 +358,25 @@ class Route:
         print("Route 2 after parcel:", after)
         self.checkpoint("route_09_route2")
 
-    def grind(self, target_level: int = 14, max_battles: int = 30) -> None:
+    def grind(self, target_level: int = 12, max_battles: int = 30) -> None:
+        self.heal_viridian()
         self.walk_map_retry("Route 2")
         self.walk_retry(9, 60)
         direction = "left"
-        for _ in range(700):
+        for _ in range(800):
             state = self.state()
             mon = state["party"][0]
             if mon["level"] >= target_level or self.battles >= max_battles:
                 break
-            if mon["hp"] < 10:
+            if state["map_name"] != "Route 2":
+                print(f"recover from {state['map_name']} after whiteout")
+                self.heal_viridian()
+                self.walk_map_retry("Route 2")
+                self.walk_retry(9, 60)
+                continue
+            if mon["hp"] < max(18, mon["max_hp"] * 2 // 3):
                 print(f"heal break: level {mon['level']} hp {mon['hp']} battles {self.battles}")
-                self.heal_center("Viridian City", "Viridian City Pokemon Center", "Viridian City")
+                self.heal_viridian()
                 self.walk_map_retry("Route 2")
                 self.walk_retry(9, 60)
                 continue
@@ -346,15 +391,13 @@ class Route:
                 direction = "right"
             if state["x"] >= 12:
                 direction = "left"
-            self.emu.hold(direction)
-            self.emu.step(16)
-            self.emu.release(direction)
-            self.emu.step(8)
+            self.hold_step(direction, 16)
+            self.wait(8)
         state = self.state()
         print(f"grind done: level {state['party'][0]['level']} "
               f"hp {state['party'][0]['hp']} battles {self.battles}")
         self.checkpoint("route_10_grind")
-        self.heal_center("Viridian City", "Viridian City Pokemon Center", "Viridian City")
+        self.heal_viridian()
         self.checkpoint("route_11_healed")
 
     def forest_to_pewter(self) -> None:
@@ -368,13 +411,21 @@ class Route:
         self.walk_map_retry("Route 2")
         self.walk_map_retry("Pewter City")
         self.checkpoint("route_15_pewter")
-        self.heal_center("Pewter City", "Pewter City Pokemon Center", "Pewter City")
+        self.heal_pewter()
         self.checkpoint("route_16_pewter_healed")
 
     def brock(self) -> None:
         self.walk_map_retry("Pewter Gym")
         self.checkpoint("route_17_gym")
-        self.walk_retry(6, 6)
+        for _ in range(3):
+            self.walk_map_retry("Pewter Gym")
+            self.walk_retry(6, 6)
+            if self.state()["map_name"] == "Pewter Gym":
+                break
+            print(f"gym retry from {self.state()['map_name']}")
+            self.heal_pewter()
+        if self.state()["map_name"] != "Pewter Gym":
+            raise SystemExit("could not return to Pewter Gym after a whiteout")
         self.settle_dialogue()
         self.checkpoint("route_18_before_brock")
         self.face("up")
@@ -405,26 +456,28 @@ class Route:
     def run(self) -> None:
         self.intro()
         self.parcel()
-        self.grind(target_level=14)
+        self.grind(target_level=12)
         self.forest_to_pewter()
         self.brock()
         state = self.state()
-        self.row("route_end", "ok")
+        final_hash = self.emu.ram_hash()
+        self.row("route_end", f"ram {final_hash}")
         print(f"end: {state['map_name']} ({state['x']}, {state['y']}) "
               f"flags {state['flags']} party "
               f"{[(mon['name'], mon['level'], mon['hp']) for mon in state['party']]}")
+        print(f"ram {final_hash}")
         print(f"calls {self.calls} battles {self.battles} "
               f"time {round(time.time() - self.start, 1)}s")
         print(f"log {self.log_path}")
-        self.log.close()
+        if self.log is not None:
+            self.log.close()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--replay", action="store_true")
+    parser.add_argument("--out", default="route_to_brock.jsonl")
     args = parser.parse_args()
-    name = "route_to_brock_replay.jsonl" if args.replay else "route_to_brock.jsonl"
-    Route(name).run()
+    Route(args.out).run()
 
 
 if __name__ == "__main__":
