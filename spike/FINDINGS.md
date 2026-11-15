@@ -470,7 +470,8 @@ byte sequences overlap letter glyphs; single-byte Latin entries win over
 duplicate kana entries (`é` at `0x1B`).
 
 `read_state()` returns `text` (the visible page, or `None` when no text is
-active), `text_source` (`field` or `battle`) and `text_page`. The message printer
+active), `text_source` (`field`, `sign` or `battle`) and `text_page`. A sign is
+detected by checking the player's facing tile against the map's sign list. The message printer
 is `sTextPrinters[0]` at `0x02020034` (pret `src/text_printer.c`; the static
 array address was located by scanning EWRAM). Its `currentChar` selects the
 text printed on the current page; when the printer is waiting at a page break
@@ -499,6 +500,47 @@ returns `You know PROF. OAK, right?` and not the later order text. Caveats: a
 return the move description and the journal should filter by situation;
 Japanese kana and emoji glyphs are not decoded; `gStringVar4` can hold stale
 text when `text_state` is 0 and `read_state` returns `None` then.
+
+## Journal (H2)
+
+`src/pokellmon/journal.py` stores `JournalEntry(step, map, x, y, source, page,
+text)`. `Journal.add(state, step)` adds only when a text box is active and the
+page text is new; identical text is deduplicated. If the same page is still
+printing (same map/position/source/page and the new text extends the previous
+one), the last entry is updated in place instead of adding a duplicate.
+
+Retrieval is deterministic: +3 if the entry is from the current map, +2 if the
+text matches an instruction pattern (`need`, `must`, `have to`, `deliver`,
+`take this`, `take it`, `bring`, `can't`) and is unresolved, and +1 decaying as
+`1/(1+age/10)`. Results sort by score, then newer step, then later index; top 5
+within 300 estimated tokens (`len(text)//4`). Field retrieval excludes entries
+whose source is `battle`; battle text stays available in the journal for battle
+context.
+
+"Unresolved" means an instruction-pattern entry has no later entry on the same
+map containing a completion word: `received`, `got`, `delivered`, `done`,
+`took`, `put the`, `obtained`.
+
+Evidence from `spike/journal_check.py` (PASS):
+
+| Check | Result |
+|---|---|
+| Sign source | `PALLET TOWN...` stored as `sign` |
+| Old man retrieval | page 2 `This is private property!` first, page 1 next |
+| Mart clerk retrieval | `Hey!\nYou came from PALLET TOWN?` first on its own |
+| Parcel retrieval | page 2 instruction `...take it to him?` first, score 6.00 |
+| Item received | `...put the OAK'S PARCEL...` added; instruction score falls to 3.91 |
+| Battle field retrieval | no `battle` source in the field result |
+| Stable order | every retrieval called twice gives identical `(score, text)` |
+| Token cap | 28-44 estimated tokens for the top 5, under 300 |
+| Dedupe | adding `text_parcel` again leaves 8 entries |
+
+Caveats: dedupe is by exact page text; a page that is still printing is updated
+in place, but two different boxes with identical text collapse to one entry.
+The instruction pattern includes `take it` in addition to the spec's `take
+this`, because the clerk says "take it to him". Token counts use characters/4
+until a tokenizer is approved. The source `sign` is inferred from the player's
+facing tile.
 
 ## World memory (H1)
 

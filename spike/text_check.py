@@ -108,6 +108,20 @@ def main() -> None:
             print(f"{'parcel':12} {parcel_ok}  page={data['text_page']} source={data['text_source']!r} text={text!r}")
             emu.save_state("text_parcel")
             emu.screenshot("text_parcel")
+            emu.press("a")
+            emu.step(300)
+            page2 = read_state(emu)
+            page2_text = page2["text"] or ""
+            parcel2_ok = (
+                page2["text_page"] == 2
+                and "order" in page2_text.lower()
+                and "take it" in page2_text.lower()
+            )
+            ok = ok and parcel2_ok
+            print(f"{'parcel2':12} {parcel2_ok}  page={page2['text_page']} "
+                  f"source={page2['text_source']!r} text={page2_text!r}")
+            emu.save_state("text_parcel2")
+            emu.screenshot("text_parcel2")
             break
         if data["situation"] == "dialogue":
             emu.press("a")

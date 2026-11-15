@@ -28,6 +28,45 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-15: Observation Part 2, H2 journal and retrieval
+
+**Status:** done
+
+**What I did:** Added `src/pokellmon/journal.py` with page-level entries, in-place updates while a page is still printing, exact-text dedupe, deterministic retrieval and the unresolved rule. Added `spike/journal_check.py`. Extended `read_state()` to label a sign (`text_source="sign"`) by checking the player's facing tile against the map sign list. Added the parcel page-2 state to `spike/text_check.py`.
+
+**What I verified:**
+- `spike/journal_check.py` prints `H2 journal: PASS` and these entries: sign `Pallet Town` p1, old man `Viridian City` p1/p2, Mart clerk `map 5,3` p1, parcel request p1/p2, item received p1, battle `Oak's lab` p1.
+- Sign source is `sign`; field dialogue is `field`; battle text is `battle`.
+- Old man retrieval: `This is private property!` score 4.00 first, page 1 score 3.91 next.
+- Mart clerk retrieval: `Hey!\nYou came from PALLET TOWN?` score 4.00 first on its own.
+- Parcel retrieval: page 2 `...take it to him?` score 6.00 first; page 1 and the clerk follow.
+- Item received: `...put the OAK'S PARCEL...` added; the parcel instruction falls to 3.91 after the completion word, and the item is first at 4.00.
+- Battle field retrieval excludes `battle` entries; every retrieval called twice is identical; top-5 token estimates are 28-44, under 300; adding `text_parcel` again leaves 8 entries.
+- `spike/text_check.py` prints `parcel2 page=2 ... 'His order came in.\nCan I get you to take it to him?'` and keeps page 1 free of the order text.
+- Strict checks: T3 gate PASS, `tool_check` PASS, `eval_battle` 5/5 legal and 3/5 agreement, `text_check` PASS, `world_check` PASS, determinism hashes unchanged (29909 and 12717).
+
+**What I guessed or did not verify:**
+- "Unresolved" is my definition: an instruction entry with no later same-map entry containing `received`, `got`, `delivered`, `done`, `took`, `put the`, or `obtained`.
+- I added `take it` to the spec's instruction pattern because the clerk says "take it to him"; the rest of the pattern list is unchanged.
+- Token estimates use characters/4 until a tokenizer is approved.
+- The journal deduplicates exact page text. A page still printing updates the last entry in place; two different boxes with identical text collapse to one entry.
+- The sign source is inferred from the facing tile; a sign read from a distance would be labelled `field`.
+
+**Surprises:**
+- The parcel instruction is on page 2, not page 1; page 1 is only "You know PROF. OAK, right?".
+- The item completion text is "put the OAK'S PARCEL in the KEY ITEMS POCKET", so `put the` had to be a completion word; `received` alone was not enough.
+- Retrieval on the parcel page 2 scores 6.00 (current map +3, instruction +2, recency +1) and drops after the item entry.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/journal.py`, `src/pokellmon/state.py`.
+- Scripts: `spike/journal_check.py`, `spike/text_check.py`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- Evidence screenshots under `states/` (gitignored); `docs/milestones.md` and `docs/situation-spec.md` remain user-modified and uncommitted; `STATUS.md` was not edited.
+
+**Next, if told to continue:** Part 3, H3 observation.
+
 ## 2026-11-15: Observation Part 1, visible text, live NPCs and route breakdown
 
 **Status:** done
