@@ -781,13 +781,16 @@ fog-of-war memory, add new journal text, classify; take AUTO for `dialogue` and
 adoption; render the Observation, ask the policy for one call, execute it with
 tools or navigation, append history, refresh hard subgoals and record progress.
 Budget counters for model calls and tokens are in `RunConfig` and checked
-before each policy call. Scripted decisions are not model calls; the summary
-reports both `model_calls` (made) and `model_calls_needed` (the high-level calls
-a model policy would have supplied).
+before each policy call. Only a policy with `is_model = true` contributes to
+`model_calls`, `tokens_in` and `tokens_out`; a scripted or replay run has zero
+budget tokens. The summary also reports `rendered_prompts` and
+`rendered_prompt_tokens`, a separate diagnostic total across every rendered
+decision prompt, plus `model_calls_needed` (the high-level calls a model policy
+would have supplied).
 
 The step log is JSON lines with the section 8 fields: `step, frame, situation,
 auto, policy, prompt_version, prompt_tokens, obs_hash, call, result,
-latency_ms, tokens_out, planner_called, plan_hash`, plus `tokens_in`, `raw`,
+latency_ms, tokens_out, planner_called, plan_hash`, plus `raw`,
 `progress` and the full `prompt` when `store_prompts` is on. A planner call
 adds `planner_prompt`, `planner_tokens`, `planner_latency_ms` and
 `planner_raw`. `obs_hash` is SHA-256 of the rendered prompt and `plan_hash` of
@@ -827,7 +830,8 @@ Evidence from `spike/runner_check.py` (PASS, `spike/runner_check.txt`):
 - AUTO: one `sign_open` step, `auto=1`, `model_calls=0`, row
   `dialogue/advance()` returned `ok: advanced dialogue -> free`.
 - Scripted run from `route_06_viridian`: 18 rows, 13 auto, 5 model calls
-  needed, 0 model calls made, 3,091 prompt tokens, final Viridian City
+  needed, 0 model calls made, 0 budget model tokens, 3,091 rendered prompt
+  tokens across those 5 decisions, final Viridian City
   `(25, 39)`, RAM `7eba6ee75c1bafc3...`. Progress covered `new_map`,
   `map_change`, `new_item` (`OAK'S PARCEL`), `new_journal` and `subgoal_done`.
   The manifest has the prompt version, a real commit, seed 0, start RAM hash,
@@ -851,9 +855,11 @@ Evidence from `spike/route_feed.py` (PASS, `spike/route_feed.txt`): the
 marker), leaving 1,371 calls fed through the runner. The runner logged 1,371
 rows with 594 auto text steps (517 `advance` and 77 `press_a`), 649 wait/hold/A
 calls of which 4 `press_a` ran outside AUTO, 13 executor `face` calls, **192
-model calls needed and 0 made**, and 533,787 estimated prompt tokens across
-the 192 decisions. The final state is Pewter Gym `(6, 6)`, level 14, HP 38,
-RAM `8b6b57c1d727bc10...`, identical to the recorded route's end hash.
+model calls needed and 0 made**, **0 model input and output tokens**, and
+533,787 rendered prompt tokens across 777 non-auto rendered prompts (about 687
+each; 192 of those 777 are model decisions). The final state is Pewter Gym
+`(6, 6)`, level 14, HP 38, RAM `8b6b57c1d727bc10...`, identical to the
+recorded route's end hash.
 
 Caveats: `talked_to` is saved and loaded but still has no producer, so it stays
 empty. The battle win/loss label is a heuristic from HP and a Centre map change,

@@ -89,7 +89,10 @@ def main() -> None:
           "raw waits/holds/A", raw, "executor face", executor)
     print("model calls needed", model_calls,
           "model calls made", summary["model_calls"],
-          "prompt tokens", summary["tokens_in"])
+          "model tokens in/out", summary["tokens_in"],
+          summary["tokens_out"])
+    print("rendered prompt calls", summary["rendered_prompts"],
+          "rendered prompt tokens", summary["rendered_prompt_tokens"])
     print("final", summary["final_map"], summary["final_position"],
           "level", summary["final_level"], "hp", summary["final_hp"])
     print("original ram", original_hash)
@@ -101,6 +104,10 @@ def main() -> None:
         "fed": len(calls) == expected - sum(skipped.values()),
         "hash": hash_ok,
         "model_calls": model_calls == 192,
+        "model_tokens": summary["tokens_in"] == 0
+                        and summary["tokens_out"] == 0,
+        "rendered_prompts": summary["rendered_prompts"]
+                            == summary["steps"] - auto_text,
     }
     ok = all(checks.values())
     lines = [
@@ -114,7 +121,10 @@ def main() -> None:
         f"executor_face: {executor}",
         f"model_calls_needed: {model_calls}",
         f"model_calls_made: {summary['model_calls']}",
-        f"prompt_tokens: {summary['tokens_in']}",
+        f"model_tokens_in: {summary['tokens_in']}",
+        f"model_tokens_out: {summary['tokens_out']}",
+        f"rendered_prompts: {summary['rendered_prompts']}",
+        f"rendered_prompt_tokens: {summary['rendered_prompt_tokens']}",
         f"final_map: {summary['final_map']}",
         f"final_position: {summary['final_position']}",
         f"final_level: {summary['final_level']}",

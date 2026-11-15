@@ -40,7 +40,7 @@ STEP_FIELDS = {"step", "frame", "situation", "auto", "policy", "prompt_version",
                "tokens_out", "planner_called", "plan_hash"}
 COMPARE_FIELDS = ("step", "frame", "situation", "auto", "call", "result",
                   "prompt_version", "prompt_tokens", "obs_hash", "plan_hash",
-                  "progress", "tokens_out", "tokens_in", "raw")
+                  "progress", "tokens_out", "raw")
 
 
 def scenario_plan() -> Plan:
@@ -141,6 +141,9 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
     ok = (summary["steps"] == 18 and auto_rows == 13
           and summary["model_calls"] == 0
           and summary["model_calls_needed"] == 5
+          and summary["tokens_in"] == 0 and summary["tokens_out"] == 0
+          and summary["rendered_prompts"] == 5
+          and summary["rendered_prompt_tokens"] == 3091
           and summary["final_map"] == "Viridian City"
           and summary["final_position"] == [25, 39]
           and not missing and parcel
@@ -150,8 +153,11 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
     print(f"run: steps={summary['steps']} auto={auto_rows} "
           f"model_calls={summary['model_calls']} "
           f"needed={summary['model_calls_needed']} "
-          f"tokens_in={summary['tokens_in']} map={summary['final_map']} "
-          f"pos={summary['final_position']} hash={summary['final_ram_hash'][:16]}")
+          f"model_tokens={summary['tokens_in']}/{summary['tokens_out']} "
+          f"rendered_prompts={summary['rendered_prompts']} "
+          f"rendered_tokens={summary['rendered_prompt_tokens']} "
+          f"map={summary['final_map']} pos={summary['final_position']} "
+          f"hash={summary['final_ram_hash'][:16]}")
     print(f"run fields missing={missing} progress={sorted(progress_types)} "
           f"manifest={manifest_ok} events={events_ok} ok={ok}")
     return ok, summary, rows

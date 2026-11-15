@@ -72,6 +72,8 @@ class RunCounters:
     model_calls: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    rendered_prompts: int = 0
+    rendered_prompt_tokens: int = 0
     auto_steps: int = 0
     errors: int = 0
     battles_won: int = 0
@@ -271,7 +273,7 @@ class Runner:
             self.counters.auto_steps += 1
             self._record(step, frame, situation, True, rendered_call, result,
                          latency, 0, False, None, None, progress,
-                         planner_called=False, tokens_in=0)
+                         planner_called=False)
             self.step += 1
             return
 
@@ -286,9 +288,14 @@ class Runner:
             started = time.perf_counter()
             self.plan = self.policy.plan(planner_obs)
             planner_latency = time.perf_counter() - started
+            planner_tokens_out = int(
+                getattr(self.policy, "last_tokens_out", 0) or 0)
             if self.policy.is_model:
                 self.counters.model_calls += 1
-            self.counters.tokens_in += planner_rendered.total_tokens
+                self.counters.tokens_in += planner_rendered.total_tokens
+                self.counters.tokens_out += planner_tokens_out
+            self.counters.rendered_prompts += 1
+            self.counters.rendered_prompt_tokens += planner_rendered.total_tokens
             self.model_calls_needed += 1
             self.pending_planner = {
                 "prompt": planner_rendered.text,
@@ -312,11 +319,13 @@ class Runner:
         if call is None:
             self.stop_reason = "policy returned no call"
             raise StopIteration
+        tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
         if self.policy.is_model:
             self.counters.model_calls += 1
-        self.counters.tokens_in += rendered.total_tokens
-        tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
-        self.counters.tokens_out += tokens_out
+            self.counters.tokens_in += rendered.total_tokens
+            self.counters.tokens_out += tokens_out
+        self.counters.rendered_prompts += 1
+        self.counters.rendered_prompt_tokens += rendered.total_tokens
         if call.name in MODEL_TOOLS:
             self.model_calls_needed += 1
         result = self._execute(call, situation)
@@ -338,8 +347,7 @@ class Runner:
         raw = getattr(self.policy, "last_raw", "") or call.render()
         self._record(step, frame, situation, False, call.render(), result,
                      latency, tokens_out, call, rendered, raw, progress,
-                     planner_called=planner_called,
-                     tokens_in=rendered.total_tokens)
+                     planner_called=planner_called)
         self.step += 1
 
     def _refresh_plan(self, state: dict) -> list[dict]:
@@ -395,7 +403,7 @@ class Runner:
     def _record(self, step: int, frame: int, situation: str, auto: bool,
                 call: str, result: str, latency: float, tokens_out: int,
                 call_obj, rendered, raw, progress: list[dict],
-                planner_called: bool, tokens_in: int) -> None:
+                planner_called: bool) -> None:
         plan_hash = self._plan_hash()
         prompt = rendered.text if rendered is not None else ""
         row = {
@@ -415,8 +423,6 @@ class Runner:
             "plan_hash": plan_hash,
             "progress": progress,
         }
-        if tokens_in:
-            row["tokens_in"] = tokens_in
         if self.config.store_prompts and prompt:
             row["prompt"] = prompt
         if raw:
@@ -522,6 +528,8 @@ class Runner:
             "model_calls_needed": self.model_calls_needed,
             "tokens_in": self.counters.tokens_in,
             "tokens_out": self.counters.tokens_out,
+            "rendered_prompts": self.counters.rendered_prompts,
+            "rendered_prompt_tokens": self.counters.rendered_prompt_tokens,
             "auto_steps": self.counters.auto_steps,
             "errors": self.counters.errors,
             "battles_won": self.counters.battles_won,

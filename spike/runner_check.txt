@@ -1,9 +1,9 @@
 prompt_version 0.3-provisional
 auto: steps=1 auto=1 model_calls=0 row=dialogue/advance()/'ok: advanced dialogue -> free' ok=True
-run: steps=18 auto=13 model_calls=0 needed=5 tokens_in=3091 map=Viridian City pos=[25, 39] hash=7eba6ee75c1bafc3
+run: steps=18 auto=13 model_calls=0 needed=5 model_tokens=0/0 rendered_prompts=5 rendered_tokens=3091 map=Viridian City pos=[25, 39] hash=7eba6ee75c1bafc3
 run fields missing=[] progress=['map_change', 'new_item', 'new_journal', 'new_map', 'subgoal_done'] manifest=True events=True ok=True
 replay: rows=18 hash=7eba6ee75c1bafc3 match=True mismatches=[] ok=True
-memory: saved=a927f636d1ed944a step=6 continued=12 mismatches=[] hash=7eba6ee75c1bafc3 load=True ok=True
+memory: saved=a65dd4dde9b34027 step=6 continued=12 mismatches=[] hash=7eba6ee75c1bafc3 load=True ok=True
 memory status: hard done=True advisory done=False ok=True
 progress events (unit):
   new map          -> {'type': 'new_map', 'map': 'Viridian City', 'map_key': [2, 0]} ok=True
@@ -15,6 +15,6 @@ progress events (unit):
   hp change        -> {'type': 'hp_change', 'party': [{'slot': 1, 'name': 'BULBASAUR', 'before': 23, 'after': 15}]} ok=True
   level change     -> {'type': 'level_change', 'party': [{'slot': 1, 'name': 'BULBASAUR', 'before': 6, 'after': 7}]} ok=True
 frame hook: calls=12962 consecutive=True hash_match=True ok=True
-summary: {'steps': 18, 'model_calls': 0, 'model_calls_needed': 5, 'tokens_in': 3091, 'tokens_out': 0, 'auto_steps': 13, 'errors': 0, 'battles_won': 0, 'stop_reason': 'policy exhausted', 'final_ram_hash': '7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b', 'final_map': 'Viridian City', 'final_position': [25, 39], 'final_level': 6, 'final_hp': 23, 'plan_hash': '1047f8198dda73dde7d52c462419357b61d124e8466ec35faf7eb4588b2e2336', 'log': '<repo>/states/runner_check/scenario.jsonl', 'manifest': '<repo>/states/runner_check/scenario_manifest.json'}
+summary: {'steps': 18, 'model_calls': 0, 'model_calls_needed': 5, 'tokens_in': 0, 'tokens_out': 0, 'rendered_prompts': 5, 'rendered_prompt_tokens': 3091, 'auto_steps': 13, 'errors': 0, 'battles_won': 0, 'stop_reason': 'policy exhausted', 'final_ram_hash': '7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b', 'final_map': 'Viridian City', 'final_position': [25, 39], 'final_level': 6, 'final_hp': 23, 'plan_hash': '1047f8198dda73dde7d52c462419357b61d124e8466ec35faf7eb4588b2e2336', 'log': '<repo>/states/runner_check/scenario.jsonl', 'manifest': '<repo>/states/runner_check/scenario_manifest.json'}
 
 H5 runner: PASS
