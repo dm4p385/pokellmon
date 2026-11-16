@@ -28,6 +28,46 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-16: Step 5, H6 oracle and Gate 1
+
+**Status:** done
+
+**What I did:** Added `src/pokellmon/oracle.py` with an Observation-only parser and oracle policy, named rules that declare their Observation fields, a battle rule using power, type chart and STAB, exit/frontier navigation, Centre healing, a post-whiteout grind rule and a raw recovery rule. Added `src/pokellmon/oracle_scripts.py` with the D7 intro and parcel calls copied from the recorded route; D7 and no-cue raw/static-name steps are marked in the step log. Added the oracle provenance columns to the runner (`oracle_rule`, `oracle_fields`, `oracle_scripted`, `oracle_no_cue`), initialised the checkpoint ladder at the start state, and added `spike/oracle_check.py` with the field-list test, Gate 1 run, replay and marking checks. Added the player's house as a whiteout destination in `progress`/`triggers` and the oracle's recovery/grind state. Wired the oracle check into `spike/check_all.py`.
+
+**What I verified:**
+- `spike/oracle_check.py` prints `H6 oracle: PASS` and writes `spike/oracle_check.txt`.
+- Field lists: nine rules plus the planner declare only rendered Observation fields; direct `obs.<field>` accesses are a subset of the declarations; every declared field has a marker in at least one of the 10 sample prompts. The scripted rules `grind_after_loss` and `raw_recovery_step` use `hold_step` (not in the model tool schema) and are marked no-cue.
+- Gate 1: from `states/bedroom.state` the oracle reaches Viridian City in 103 rows (C0-C8, H1-H3), final `(25, 39)`, RAM `57e4e4ba23cae129...`, no stall, 0 model calls. The D7 intro is 84 scripted rows; the two no-cue exits are `walk_to_map("Route 1")` and `walk_to_map("Viridian City")`. The log replays to the same RAM hash in 103 rows with no compared-field mismatch.
+- The 18-step runner/trigger checks remain green, including the Step 4 replans.
+- Longer probe: `states/oracle/pewter_probe2.jsonl` reached C10 (Viridian Forest) in 2,500 rows/60 s at level 9, with one whiteout to the player's house 1F after a forest loss. It did not pass the forest; the house recovery looped at `(8, 5)` and the grind rule had no grass there. C11-C14, H4 and H5 were not reached.
+- `spike/check_all.py --full` on 2026-11-16 at 13:23: `commit: d121e13`, `tree: b5760a5bc25df91f2c71c142b7e2812f16b98160`, `code_clean: True`, every check PASS including `oracle_check: PASS  H6 oracle: PASS`, `trigger_check: PASS  H7 triggers: PASS`, `route_feed: PASS  action decisions 192 planner calls 38 model calls needed 230` and the route replay with map, position, flags, level, HP and RAM all True, `summary: PASS`.
+
+**What I guessed or did not verify:**
+- The unnamed Pallet→Route 1 and Route 1→Viridian connection crossings have no in-observation destination name; the oracle uses the static map table for those two and marks/excludes them. This is a no-cue compromise, not a learnable decision.
+- D6 numbers are proposals: heal below 35% HP; after a whiteout/loss grind to `max(level at loss + 2, 10)`, capped at 14 before the gym. The oracle's post-whiteout grind never ran in the long probe because the house has no grass; the route evidence is a level-8 Liam loss, level 12 before the forest and level 14 for Brock.
+- The whiteout destination can be the player's house when no Centre is visited; the long probe's recovery loop is a navigation/tool gap at the house, not a Gate 1 failure.
+- The field-list test checks declarations and direct `obs.<field>` reads; helper reads are covered by the declarations, not independently introspected.
+- The oracle planner is generic; it does not know Pewter or Brock. The gate run uses a policy stop at Viridian, not a runner milestone stop.
+- The D7 intro and parcel scripts use walkthrough names/coordinates and are excluded from training by their log marks.
+- The long probe is manual evidence and is not part of `check_all`.
+
+**Surprises:**
+- The first gate probe looped at the Pallet lab door because `walk_to` to a door tile is blocked; using `walk_to_map` for warps fixed it.
+- The oracle then preferred a visited lab door over an unvisited frontier; splitting unvisited exits, frontier exploration and visited exits in that order was required.
+- The gate's connection to Route 1 is unnamed in the prompt, so the no-cue static lookup is unavoidable under the information rule with the current tools.
+- The long probe's whiteout went to the player's house 1F, not a Centre, because no Centre had been visited; the house stair recovery needs a wait/settle action that the high-level tools do not offer.
+
+**Decisions I need from the user:** none for Gate 1. The no-cue connection names and the house recovery gap are recorded; a generic exit tool or a wait/settle tool would remove them, but either changes the tool schema and is out of Step 5 scope.
+
+**Files changed:**
+- Code: `src/pokellmon/oracle.py`, `src/pokellmon/oracle_scripts.py`, `src/pokellmon/policy.py`, `src/pokellmon/runner.py`, `src/pokellmon/progress.py`, `src/pokellmon/triggers.py`.
+- Checks/evidence: `spike/oracle_check.py`, `spike/oracle_check.txt`, `spike/runner_check.py`/`.txt`, `spike/trigger_check.py`/`.txt`, `spike/live_check.py`/`.txt`, `spike/check_all.py`, `spike/check_results.txt`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- Run logs are under gitignored `states/oracle/`: `gate.jsonl`, `gate_manifest.json`, `gate_replay.jsonl`, `pewter_probe2.jsonl`, `pewter_probe2_manifest.json`.
+- `STATUS.md`, `CLAUDE.md`, `docs/milestones.md`, `docs/situation-spec.md`, `docs/handoff-roadmap.md`, `docs/harness-spec.md`, `docs/design/` and `docs/step2-memory-and-prompt-plan.md` were not edited.
+
+**Next, if told to continue:** Step 6, H8 model client, sanity run and pilot (ask for D9 first).
+
 ## 2026-11-16: Step 4, H7 planner triggers and the stall rule
 
 **Status:** done

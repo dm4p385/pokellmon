@@ -1134,25 +1134,26 @@ states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
 ## Unified checks
 
 `spike/check_all.py` runs the nav, tool, eval, determinism, text, world,
-journal, observation, prompt, runner, live, trigger and route-breakdown checks;
-`--full` also feeds the recorded route through the runner and replays the
-continuous route. It refuses to start when `src/` or `spike/` is dirty (except
-the generated `check_results.txt`, `observation_samples.txt`,
-`prompt_samples.txt`, `runner_check.txt`, `route_feed.txt`, `live_check.txt`
-and `trigger_check.txt`), and records the tested commit and tree. The full run
-on 2026-11-16 at 12:35 (commit `8482d30`, tree
-`89cd15020ce9bfe613c210267f2cb604f1021a65`, `code_clean: True`) wrote
+journal, observation, prompt, runner, live, trigger, oracle and
+route-breakdown checks; `--full` also feeds the recorded route through the
+runner and replays the continuous route. It refuses to start when `src/` or
+`spike/` is dirty (except the generated `check_results.txt`,
+`observation_samples.txt`, `prompt_samples.txt`, `runner_check.txt`,
+`route_feed.txt`, `live_check.txt`, `trigger_check.txt` and
+`oracle_check.txt`), and records the tested commit and tree. The full run on
+2026-11-16 at 13:23 (commit `d121e13`, tree
+`b5760a5bc25df91f2c71c142b7e2812f16b98160`, `code_clean: True`) wrote
 `spike/check_results.txt` with every check PASS, including `runner_check: PASS
 H5 runner: PASS`, `live_check: PASS  H5 live: PASS`, `trigger_check: PASS  H7
-triggers: PASS`, `route_feed: PASS` and `route_replay: checks: {'map': True,
-'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}`.
-`spike/route_feed.txt` records the route detail: 192 action decisions, 38
-planner calls, 230 model calls needed, 0 made, 0 model tokens and the same
-final RAM hash. `runner_check`, `live_check`, `trigger_check`, `route_feed`
-and the route replay are part of the suite; the checked code uses
-`Emu(strict=True)` in all emulator checks. If the memory-written tool fixtures
-are missing, `check_all` runs `spike/make_fixtures.py` first as a non-strict
-setup step.
+triggers: PASS`, `oracle_check: PASS  H6 oracle: PASS`, `route_feed: PASS
+action decisions 192 planner calls 38 model calls needed 230` and
+`route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level':
+True, 'hp': True, 'ram': True}`. `spike/oracle_check.txt` records the Gate 1
+steps, field lists and replay detail. `runner_check`, `live_check`,
+`trigger_check`, `oracle_check`, `route_feed` and the route replay are part of
+the suite; the checked code uses `Emu(strict=True)` in all emulator checks. If
+the memory-written tool fixtures are missing, `check_all` runs
+`spike/make_fixtures.py` first as a non-strict setup step.
 
 ## Milestone signals
 

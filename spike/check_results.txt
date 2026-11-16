@@ -1,6 +1,6 @@
-timestamp: 2026-11-16T12:35:52
-commit: 8482d30
-tree: 89cd15020ce9bfe613c210267f2cb604f1021a65
+timestamp: 2026-11-16T13:23:12
+commit: d121e13
+tree: b5760a5bc25df91f2c71c142b7e2812f16b98160
 code_clean: True
 python: 3.15.0
 full: True
@@ -16,6 +16,7 @@ prompt_check: PASS  H4 prompts: PASS
 runner_check: PASS  H5 runner: PASS
 live_check: PASS  H5 live: PASS
 trigger_check: PASS  H7 triggers: PASS
+oracle_check: PASS  H6 oracle: PASS
 route_breakdown: PASS  rows 1394
 route_feed: PASS  action decisions 192 planner calls 38 model calls needed 230
 route_replay: PASS  checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}
