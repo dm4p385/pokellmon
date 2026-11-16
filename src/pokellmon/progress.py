@@ -7,6 +7,7 @@ from the game state before and after each step and never change a decision.
 from __future__ import annotations
 
 BATTLE_CENTRE = "Pokemon Center"
+WHITEOUT_PLACES = ("Pokemon Center", "Player's house")
 
 
 def _bag(state: dict) -> dict[int, tuple[str, int]]:
@@ -27,13 +28,15 @@ def battle_outcome(before: dict, after: dict) -> str | None:
     party = after.get("party", [])
     wiped = bool(party) and all(mon["hp"] <= 0 for mon in party)
     moved = after.get("map_name") != before.get("map_name")
-    at_centre = BATTLE_CENTRE in after.get("map_name", "")
+    at_centre = any(place in after.get("map_name", "")
+                    for place in WHITEOUT_PLACES)
     return "lost" if wiped or (moved and at_centre) else "won"
 
 
 def is_whiteout(before: dict, after: dict) -> bool:
     """A return to a Pokemon Center after a battle/loss."""
-    if "Pokemon Center" not in after.get("map_name", ""):
+    if not any(place in after.get("map_name", "")
+               for place in WHITEOUT_PLACES):
         return False
     if after.get("map_name") == before.get("map_name"):
         return False

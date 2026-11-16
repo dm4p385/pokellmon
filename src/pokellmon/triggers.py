@@ -104,7 +104,8 @@ def failed_twice(previous: dict | None, current: dict) -> Trigger | None:
 
 def whiteout_from_call(before: dict, after: dict, call: ToolCall) -> bool:
     """A Centre entry that the player did not ask to make by name."""
-    if "Pokemon Center" not in after.get("map_name", ""):
+    if not any(place in after.get("map_name", "")
+               for place in ("Pokemon Center", "Player's house")):
         return False
     if after.get("map_name") == before.get("map_name"):
         return False

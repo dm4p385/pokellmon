@@ -18,6 +18,11 @@ class Policy(ABC):
     name = "policy"
     # True when act()/plan() are model calls that count against the budget.
     is_model = True
+    # Optional provenance for oracle labels.
+    last_rule = ""
+    last_fields: tuple[str, ...] = ()
+    last_scripted = False
+    last_no_cue = False
 
     def peek(self) -> str | None:
         """Name of the next scripted call, or None for a model policy."""

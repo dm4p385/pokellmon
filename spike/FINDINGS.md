@@ -1019,6 +1019,73 @@ journal text do not replan. A stalled run continues; it is not stopped. The
 planner prompt gains the value `progress`, but the plan and prompt text are
 unchanged.
 
+## Oracle (H6, Gate 1)
+
+`src/pokellmon/oracle.py` is the oracle arm. Its `act(obs)` and `plan(obs)`
+take only the `Observation`; static species, move, type and map-name tables are
+general mechanics, not observation reads. The generic rules are named and
+decorated with the Observation fields they read; `RULES` is the field-list
+contract. `src/pokellmon/oracle_scripts.py` holds the D7 one-off intro and
+parcel calls copied from the recorded route; they are marked `oracle_scripted`
+and are never training data.
+
+Rules: `battle_move` scores the party's moves with power, type chart and STAB
+and returns the best slot; `take_unvisited_exit` and `take_visited_exit` pick
+the nearest exit, skipping a destination recorded as failed; `explore_frontier`
+walks to the nearest seen frontier; `heal_at_centre` heals below 35% HP at a
+known Centre; `grind_after_loss` uses raw `hold_step` in grass after a
+whiteout/loss (scripted/no-cue); `raw_recovery_step` is a raw settle step for a
+stuck recovery (scripted/no-cue); `advance_text`, `choice_answer` and
+`fallback_interact` complete the dispatch. The unnamed Pallet→Route 1 and
+Route 1→Viridian connections have no in-prompt destination name; the oracle
+uses the static map table for those two crossings, marks them `oracle_no_cue`
+and excludes them from training.
+
+Evidence from `spike/oracle_check.py` (PASS, `spike/oracle_check.txt`):
+
+- Field lists: all nine rules plus the planner declare only rendered
+  Observation fields (`goal`, `strategy`, `subgoals`, `plan`, `situation`,
+  `tools`, `location`, `position`, `party`, `bag`, `badges`, `local_map`,
+  `known`, `journal`, `recent`, `enemy`). The source `obs.<field>` accesses are
+  a subset of each declaration, and every declared field has a marker in at
+  least one of the 10 sample prompts. The scripted rules
+  `grind_after_loss` and `raw_recovery_step` use `hold_step`, which is not in
+  the model tool schema, and are marked no-cue.
+- **Gate 1:** from `states/bedroom.state` the oracle run through the runner
+  reaches Viridian City in **103 rows** (C0-C8, H1-H3), final map Viridian City
+  `(25, 39)`, RAM `57e4e4ba23cae129...`, no stall, 0 model calls. The D7 intro
+  run is 84 scripted rows; the two no-cue connection rows are
+  `walk_to_map("Route 1")` and `walk_to_map("Viridian City")`. The same log
+  replays to the same RAM hash in 103 rows with no compared-field mismatch.
+- The 18-step runner/trigger checks stay green; the oracle's generic plan uses
+  `reach_new_map` and the Step 4 triggers replan on new maps.
+
+Longer probe (not in `check_all`, log `states/oracle/pewter_probe2.jsonl`):
+2,500 rows in 60 s, highest checkpoint **C10** (Viridian Forest), level 9,
+one whiteout to the player's house 1F after a forest loss, no Centre visited.
+It did not pass the forest: the house recovery raw steps looped at `(8, 5)`
+and `grind_after_loss` had no grass there, so no grinding rows. The ladder
+C0-C10 is observed; C11-C14, H4 and H5 are not.
+
+D6 proposal, with the evidence above and the Step 1/2 route: heal when party HP
+is below 35% of max, and at a known Centre; after a whiteout or lost battle,
+grind to `max(level at loss + 2, 10)` and cap the grind at 14 before the gym.
+Do not grind proactively when the observation has no trainer cue; it has no
+trainer roster, so the stall detector is the backstop. The route evidence is a
+level-8 loss to Liam, level 12 before Viridian Forest and level 14 for Brock;
+the oracle reached C10 at level 9 before its forest whiteout.
+
+Caveats: the D7 intro/starter/rival and parcel are scripted and excluded from
+training; the two unnamed connection crossings are no-cue static-table lookups
+and excluded. The whiteout destination can be the player's house when no
+Centre has been visited; `whiteout_from_call` and `progress.is_whiteout` now
+accept both. The long probe's recovery loop is a tool/navigation gap at the
+house stairs, not a scored Gate 1 failure. The field-list test checks declared
+fields and direct `obs.<field>` reads; helper reads are covered by the
+declarations. The oracle planner is generic and does not know Pewter or Brock.
+The gate uses a policy stop at Viridian, not a runner milestone stop. The
+longer probe is manual evidence, not part of `check_all`.
+
 ## World memory (H1)
 
 `src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and

@@ -182,6 +182,8 @@ class Runner:
         self._reset_memory()
         state = read_state(self.emu)
         self.world.update(state)
+        self.checkpoint_hit = set()
+        observe_checkpoints(state, self.checkpoint_hit)
         if self.plan is not None and not self.plan.maps_at_plan:
             self.plan.maps_at_plan = {
                 MAPS[key]["name"] for key in self.world.visited if key in MAPS}
@@ -724,6 +726,10 @@ class Runner:
             "planner_trigger_step": planner_trigger_step,
             "stalled": self.stalled,
             "planner_suppressed": self.planner_suppressed,
+            "oracle_rule": getattr(self.policy, "last_rule", ""),
+            "oracle_fields": list(getattr(self.policy, "last_fields", ())),
+            "oracle_scripted": bool(getattr(self.policy, "last_scripted", False)),
+            "oracle_no_cue": bool(getattr(self.policy, "last_no_cue", False)),
             "plan_hash": plan_hash,
             "map": state["map_name"],
             "position": [state["x"], state["y"]],
@@ -847,6 +853,10 @@ class Runner:
             "planner_reasons": row.get("planner_reasons", []),
             "planner_trigger_step": row.get("planner_trigger_step"),
             "stalled": row.get("stalled", False),
+            "oracle_rule": row.get("oracle_rule", ""),
+            "oracle_fields": row.get("oracle_fields", []),
+            "oracle_scripted": row.get("oracle_scripted", False),
+            "oracle_no_cue": row.get("oracle_no_cue", False),
             "replans": self.counters.replans,
             "stall_replans": self.counters.stall_replans,
             "whiteouts": self.counters.whiteouts,

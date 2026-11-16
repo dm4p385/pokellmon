@@ -1,0 +1,21 @@
+H6 oracle check
+
+field list: advance_text           PASS fields=['situation'] accessed=['situation'] rendered=True markers=True
+field list: battle_move            PASS fields=['enemy', 'party', 'situation', 'tools'] accessed=['situation', 'tools'] rendered=True markers=True
+field list: choice_answer          PASS fields=['journal', 'recent', 'situation'] accessed=['situation'] rendered=True markers=True
+field list: explore_frontier       PASS fields=['known', 'local_map', 'location', 'position', 'situation'] accessed=['position', 'situation'] rendered=True markers=True
+field list: fallback_interact      PASS fields=['local_map', 'position', 'situation'] accessed=['situation'] rendered=True markers=True
+field list: grind_after_loss       PASS fields=['local_map', 'location', 'party', 'position', 'recent'] accessed=['position'] rendered=True markers=True
+field list: heal_at_centre         PASS fields=['known', 'local_map', 'location', 'party', 'position'] accessed=['location', 'position'] rendered=True markers=True
+field list: raw_recovery_step      PASS fields=['local_map', 'position', 'situation'] accessed=['position', 'situation'] rendered=True markers=True
+field list: take_unvisited_exit    PASS fields=['known', 'local_map', 'location', 'position', 'situation'] accessed=['situation'] rendered=True markers=True
+field list: take_visited_exit      PASS fields=['known', 'local_map', 'location', 'position', 'situation'] accessed=['location', 'situation'] rendered=True markers=True
+field list: plan                   PASS accessed=['goal'] rendered=True
+scripted rule marks                PASS scripted=['grind_after_loss', 'raw_recovery_step']; D7 scripts are marked in the log
+Gate 1 Viridian through runner     PASS steps=103 final=Viridian City H3=True C8=True stalled=False hash=57e4e4ba23cae129
+D7 scripted steps marked           PASS scripted_rows=84 first=walk_to_map("Player's house 1F")
+no-cue steps marked                PASS no_cue_rows=2 examples=['walk_to_map("Route 1")', 'walk_to_map("Viridian City")']
+generic rule provenance            PASS generic_rows=19 rules=['explore_frontier', 'take_visited_exit']
+Gate 1 replay same RAM hash        PASS rows=103 hash=57e4e4ba23cae129 mismatches=[]
+
+H6 oracle: PASS
