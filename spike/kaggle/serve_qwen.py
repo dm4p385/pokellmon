@@ -1,0 +1,195 @@
+"""Kaggle GPU server for the Step 6 base-Qwen pilot (private, short-lived).
+
+Serves ``Qwen/Qwen3.5-4B`` with vLLM on 127.0.0.1:8000 and exposes it through
+the account's ngrok static development domain. Run this as a private Kaggle
+script kernel with internet and a GPU (T4 x2).
+
+Secrets: the ngrok authtoken comes from the Kaggle secret ``NGROK_AUTHTOKEN``
+when it exists; otherwise this file expects the private kernel copy to fill the
+placeholder. The vLLM API key is the private kernel's ``PILOT_API_KEY``. Neither
+value is in the committed file or printed.
+
+Markers in the kernel log: ``SERVER_READY``, ``TUNNEL_READY``, ``MODEL_URL=``,
+``LOCAL_OK``, ``TUNNEL_OK``, ``FATAL=``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+MODEL = "Qwen/Qwen3.5-4B"
+PORT = 8000
+SERVE_SECONDS = 40 * 60
+PILOT_API_KEY = os.environ.get("PILOT_API_KEY", "REPLACE_WITH_PILOT_API_KEY")
+STATIC_DOMAIN = os.environ.get("NGROK_DOMAIN", "REPLACE_WITH_STATIC_DOMAIN")
+NGROK_AUTHTOKEN = os.environ.get("NGROK_AUTHTOKEN",
+                                 "REPLACE_WITH_NGROK_AUTHTOKEN")
+
+
+def log(*parts) -> None:
+    print(*parts, flush=True)
+
+
+def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    log("RUN", " ".join(cmd[:6]), "...")
+    return subprocess.run(cmd, text=True, **kwargs)
+
+
+def secret_token() -> tuple[str, str]:
+    try:
+        from kaggle_secrets import UserSecretsClient  # type: ignore
+        token = UserSecretsClient().get_secret("NGROK_AUTHTOKEN")
+        if token:
+            return token, "kaggle secret"
+    except Exception as exc:
+        log("no Kaggle secret NGROK_AUTHTOKEN:", type(exc).__name__)
+    return NGROK_AUTHTOKEN, "private kernel value"
+
+
+def main() -> int:
+    if PILOT_API_KEY.startswith("REPLACE_WITH"):
+        PILOT_API_KEY = secrets.token_urlsafe(24)
+    log("disk free GB:", round(shutil.disk_usage("/").free / 1e9, 1))
+    gpus = run(["nvidia-smi", "--query-gpu=name,memory.total",
+                "--format=csv,noheader"], capture_output=True)
+    log("GPUs:", gpus.stdout.strip().replace("\n", " | "))
+    gpu_count = len([line for line in gpus.stdout.splitlines() if line.strip()])
+
+    log("STAGE pip")
+    pip = run([sys.executable, "-m", "pip", "install", "-q", "--upgrade",
+               "vllm"], capture_output=True)
+    if pip.returncode != 0:
+        log("FATAL=pip vllm failed")
+        log(pip.stdout[-3000:])
+        log(pip.stderr[-3000:])
+        return 1
+    log("STAGE ngrok")
+    if not os.path.exists("ngrok"):
+        run(["curl", "-sSLo", "ngrok.tgz",
+             "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz"],
+            check=True)
+        run(["tar", "xzf", "ngrok.tgz", "ngrok"], check=True)
+        os.chmod("ngrok", 0o755)
+    token, source = secret_token()
+    log("ngrok token source:", source)
+    if token.startswith("REPLACE_WITH"):
+        log("FATAL=no ngrok authtoken")
+        return 1
+    run(["./ngrok", "config", "add-authtoken", token], check=True,
+        capture_output=True)
+
+    log("STAGE vllm")
+    cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server",
+           "--model", MODEL, "--served-model-name", MODEL,
+           "--host", "127.0.0.1", "--port", str(PORT),
+           "--api-key", PILOT_API_KEY, "--dtype", "float16",
+           "--max-model-len", "8192", "--gpu-memory-utilization", "0.90"]
+    if gpu_count >= 2:
+        cmd += ["--tensor-parallel-size", "2"]
+    vllm_log = open("vllm.log", "w")
+    vllm = subprocess.Popen(cmd, stdout=vllm_log, stderr=subprocess.STDOUT)
+    models_url = f"http://127.0.0.1:{PORT}/v1/models"
+
+    def models_ok() -> bool:
+        request = urllib.request.Request(
+            models_url, headers={"Authorization": f"Bearer {PILOT_API_KEY}"})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as reply:
+                return reply.status == 200
+        except (urllib.error.URLError, OSError):
+            return False
+
+    deadline = time.time() + 30 * 60
+    while time.time() < deadline:
+        if vllm.poll() is not None:
+            log("FATAL=vllm exited", vllm.returncode)
+            log(open("vllm.log").read()[-4000:])
+            return 1
+        if models_ok():
+            break
+        time.sleep(15)
+        if int(time.time()) % 60 < 15:
+            tail = open("vllm.log").read().splitlines()[-2:]
+            log("waiting:", " / ".join(tail)[-300:])
+    else:
+        log("FATAL=vllm did not become ready")
+        log(open("vllm.log").read()[-4000:])
+        return 1
+    log("SERVER_READY")
+
+    log("STAGE tunnel")
+    tunnel_cmd = ["./ngrok", "http", str(PORT), "--log=stdout",
+                  "--log-format=json"]
+    if not STATIC_DOMAIN.startswith("REPLACE_WITH"):
+        tunnel_cmd += ["--url", STATIC_DOMAIN]
+    tunnel_log = open("ngrok.log", "w")
+    tunnel = subprocess.Popen(tunnel_cmd, stdout=tunnel_log,
+                              stderr=subprocess.STDOUT)
+    public = ""
+    deadline = time.time() + 90
+    while time.time() < deadline and not public:
+        if tunnel.poll() is not None:
+            log("FATAL=ngrok exited", tunnel.returncode)
+            log(open("ngrok.log").read()[-3000:])
+            return 1
+        try:
+            with urllib.request.urlopen(
+                    "http://127.0.0.1:4040/api/tunnels", timeout=3) as reply:
+                data = json.loads(reply.read().decode())
+            for item in data.get("tunnels", []):
+                if item.get("public_url", "").startswith("https://"):
+                    public = item["public_url"]
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        time.sleep(2)
+    if not public:
+        log("FATAL=no ngrok tunnel")
+        log(open("ngrok.log").read()[-3000:])
+        return 1
+    log("TUNNEL_READY")
+    log("MODEL_URL=" + public.rstrip("/") + "/v1")
+
+    def external_ok() -> bool:
+        request = urllib.request.Request(
+            public.rstrip("/") + "/v1/models",
+            headers={"Authorization": f"Bearer {PILOT_API_KEY}",
+                     "ngrok-skip-browser-warning": "true"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as reply:
+                return reply.status == 200
+        except (urllib.error.URLError, OSError) as exc:
+            log("tunnel check failed:", exc)
+            return False
+
+    for _ in range(6):
+        if external_ok():
+            log("TUNNEL_OK")
+            break
+        time.sleep(5)
+    else:
+        log("FATAL=tunnel not reachable from inside the kernel")
+        return 1
+
+    started = time.time()
+    while time.time() - started < SERVE_SECONDS:
+        if vllm.poll() is not None:
+            log("FATAL=vllm died during serve", vllm.returncode)
+            return 1
+        if tunnel.poll() is not None:
+            log("FATAL=ngrok died during serve", tunnel.returncode)
+            return 1
+        time.sleep(30)
+    log("serve window over")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

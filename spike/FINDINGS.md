@@ -1086,6 +1086,37 @@ declarations. The oracle planner is generic and does not know Pewter or Brock.
 The gate uses a policy stop at Viridian, not a runner milestone stop. The
 longer probe is manual evidence, not part of `check_all`.
 
+## Model client (H8)
+
+`src/pokellmon/llm.py` is `LLMPolicy`: a standard-library OpenAI-compatible
+chat client. It sends one request per decision and never retries. A reply
+fails the Step 2 validator (`validate_tool_call` against the current situation
+and offered tools) and the policy returns the sentinel `invalid()` while
+exposing the `error: ...` string on `rejected`; the runner writes that string as
+the step result, so the model sees the rejection in the next observation. The
+planner uses `validate_planner_output` with the place names the game has
+surfaced; an invalid planner reply keeps the previous plan and is logged as
+`planner_rejected`. Transport and HTTP errors raise `ModelRequestError` and stop
+the run with the manifest written; nothing is retried.
+
+The runner hands the exact rendered planner prompt (which knows the trigger) to
+the policy, so the logged and sent planner prompts are identical. Server
+`usage.prompt_tokens` and `usage.completion_tokens` are recorded in
+`tokens_in`/`tokens_out` and in the run counters when present; the local token
+estimate remains in `prompt_tokens`. `RunConfig` gained a `max_seconds` safety
+cap (manifest `budget.max_seconds`) and an `endpoint` field. The client sends
+`Authorization: Bearer`, `ngrok-skip-browser-warning: true` and, for Qwen3.5,
+`chat_template_kwargs={"enable_thinking": false}` so thinking is off.
+
+`spike/llm_check.py` (PASS, `spike/llm_check.txt`) runs a local fake
+OpenAI-compatible server. It verifies the request body (model, temperature 0,
+top_p 1, `max_tokens`, one user message, thinking off), auth and ngrok headers,
+real usage tokens, one request per decision, malformed and unoffered replies,
+the transport-error path, and a two-step runner run where the first reply is
+malformed: the row is `invalid()` with the validator's error as `result`, the
+server's token counts reach the summary, the exported planner prompt is the one
+that was sent, and the manifest records the endpoint and the safety cap.
+
 ## World memory (H1)
 
 `src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and

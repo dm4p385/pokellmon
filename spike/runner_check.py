@@ -132,7 +132,8 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
         and manifest["start_ram_hash"] == runner.start_ram_hash
         and len(manifest["start_state_sha256"]) == 64
         and set(manifest["budget"]) == {"max_model_calls", "max_tokens",
-                                        "max_steps"}
+                                        "max_steps", "max_seconds"}
+        and manifest["endpoint"] == ""
         and manifest["initial_plan"]["strategy"].startswith("Deliver OAK'S PARCEL"))
     manifest_ok = manifest_ok and not any(
         subgoal["done"] for subgoal in manifest["initial_plan"]["subgoals"])

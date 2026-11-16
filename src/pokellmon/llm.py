@@ -1,0 +1,159 @@
+"""H8 LLMPolicy: an OpenAI-compatible chat client with retry-free validation.
+
+One request per decision. A reply that fails the Step 2 validator is not
+retried: the policy returns a sentinel ``invalid()`` call and exposes the
+``error: ...`` string on ``rejected``; the runner logs it as the step result, so
+the model sees the rejection in the next observation. Transport and HTTP errors
+are not retried either; they raise and stop the run with the evidence in place.
+
+The prompt is the rendered ``Observation`` text, sent as one user message. With
+``thinking`` off, vLLM receives ``chat_template_kwargs={"enable_thinking": false}``
+when the served model's template supports it. The prompt text itself is
+unchanged from ``prompt_version``.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+
+from .maps import MAPS
+from .observation import Observation
+from .output import ToolCall, validate_planner_output, validate_tool_call
+from .plan import Plan
+from .policy import Policy
+
+MAP_NAMES = tuple({data["name"] for data in MAPS.values()})
+
+
+class ModelRequestError(RuntimeError):
+    """A transport or HTTP failure. The run stops; nothing is retried."""
+
+
+def named_places(obs: Observation) -> set[str]:
+    """Place names an in-game source has surfaced plus maps already visited."""
+    names: set[str] = set()
+    for line in obs.known:
+        if line.startswith("Visited: "):
+            names.update(part.strip() for part in
+                         line[len("Visited: "):].split(",") if part.strip())
+    if obs.location and obs.location != "unknown":
+        names.add(obs.location)
+    text = " ".join(obs.journal).lower()
+    for name in MAP_NAMES:
+        if name.lower() in text:
+            names.add(name)
+    return names
+
+
+class LLMPolicy(Policy):
+    """Ask an OpenAI-compatible endpoint for one tool call per step."""
+
+    name = "llm"
+    is_model = True
+
+    def __init__(self, base_url: str, api_key: str, model: str, *,
+                 temperature: float = 0.0, top_p: float = 1.0,
+                 max_new_tokens: int = 64, planner_max_new_tokens: int = 400,
+                 timeout: float = 120.0, thinking: bool = False,
+                 chat_template_kwargs: dict | None = None) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.temperature = temperature
+        self.top_p = top_p
+        self.max_new_tokens = max_new_tokens
+        self.planner_max_new_tokens = planner_max_new_tokens
+        self.timeout = timeout
+        if chat_template_kwargs is None:
+            chat_template_kwargs = {} if thinking else {"enable_thinking": False}
+        self.chat_template_kwargs = chat_template_kwargs
+        self.rejected = ""
+        self.last_raw = ""
+        self.last_tokens_in = 0
+        self.last_tokens_out = 0
+        self.last_usage: dict = {}
+        self.requests_made = 0
+        self.planner_prompt = ""
+
+    # -- transport -------------------------------------------------------
+
+    def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
+        body = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "max_tokens": max_new_tokens or self.max_new_tokens,
+            "stream": False,
+        }
+        if self.chat_template_kwargs:
+            body["chat_template_kwargs"] = self.chat_template_kwargs
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {self.api_key}",
+                     # ngrok's free static domain shows an interstitial page
+                     # to browsers; this header keeps the API JSON response.
+                     "ngrok-skip-browser-warning": "true"},
+            method="POST")
+        self.requests_made += 1
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as reply:
+                payload = json.loads(reply.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+            raise ModelRequestError(
+                f"HTTP {exc.code} from {self.base_url}: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ModelRequestError(
+                f"request to {self.base_url} failed: {exc}") from exc
+        except ValueError as exc:
+            raise ModelRequestError(
+                f"reply from {self.base_url} is not JSON: {exc}") from exc
+        try:
+            choice = payload["choices"][0]
+            text = choice["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ModelRequestError(
+                f"reply from {self.base_url} has no choices[0].message: "
+                f"{str(payload)[:300]}") from exc
+        usage = payload.get("usage") or {}
+        self.last_usage = usage
+        self.last_tokens_in = int(usage.get("prompt_tokens") or 0)
+        self.last_tokens_out = int(usage.get("completion_tokens") or 0)
+        return text
+
+    # -- policy interface -------------------------------------------------
+
+    def act(self, obs: Observation) -> ToolCall:
+        self.rejected = ""
+        self.last_raw = ""
+        self.last_tokens_in = 0
+        self.last_tokens_out = 0
+        text = self._chat(obs.render().text)
+        self.last_raw = text
+        call, error = validate_tool_call(text, situation=obs.situation,
+                                         offered=obs.tools)
+        if error is not None:
+            self.rejected = error
+            return ToolCall("invalid", [])
+        return call
+
+    def plan(self, obs: Observation) -> Plan:
+        self.rejected = ""
+        self.last_raw = ""
+        self.last_tokens_in = 0
+        self.last_tokens_out = 0
+        prompt = self.planner_prompt or obs.render_planner("start").text
+        text = self._chat(prompt, max_new_tokens=self.planner_max_new_tokens)
+        self.last_raw = text
+        plan, error = validate_planner_output(text, named=named_places(obs))
+        if error is not None:
+            self.rejected = error
+            if obs.plan_obj is not None:
+                return obs.plan_obj
+            return Plan(goal=obs.goal)
+        return plan

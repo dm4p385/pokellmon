@@ -1,0 +1,15 @@
+{
+  "id": "<kaggle-user>/pokellmon-qwen-pilot",
+  "title": "pokellmon-qwen-pilot",
+  "code_file": "serve_qwen.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "machine_shape": "NvidiaTeslaT4x2",
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

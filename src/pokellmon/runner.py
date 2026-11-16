@@ -74,6 +74,9 @@ class RunConfig:
     real_time: bool = False
     fps: int = 60
     game_clock: str = "run"
+    # Safety cap for a run; D11 has no formal budget yet.
+    max_seconds: float | None = None
+    endpoint: str = ""
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -357,6 +360,10 @@ class Runner:
         if self.config.max_steps is not None and self.step >= self.config.max_steps:
             self.stop_reason = "max steps"
             return True
+        if self.config.max_seconds is not None \
+                and time.time() - self.run_started >= self.config.max_seconds:
+            self.stop_reason = "safety wall clock"
+            return True
         if self.counters.model_calls >= self.config.max_model_calls:
             self.stop_reason = "budget: model calls"
             return True
@@ -506,15 +513,20 @@ class Runner:
             self.emu.step(replay_idle)
             idle_frames = replay_idle
         tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
+        tokens_in = int(getattr(self.policy, "last_tokens_in", 0) or 0)
+        if not tokens_in:
+            tokens_in = rendered.total_tokens
         if self.policy.is_model:
             self.counters.model_calls += 1
-            self.counters.tokens_in += rendered.total_tokens
+            self.counters.tokens_in += tokens_in
             self.counters.tokens_out += tokens_out
         self.counters.rendered_prompts += 1
         self.counters.rendered_prompt_tokens += rendered.total_tokens
         if call.name in MODEL_TOOLS:
             self.model_calls_needed += 1
-        result = self._execute(call, situation)
+        rejected = (getattr(self.policy, "rejected", "")
+                    if self.policy.is_model else "")
+        result = rejected or self._execute(call, situation)
         after = read_state(self.emu)
         self.history.append(f"{call.render()} -> {result}")
         self.history = self.history[-6:]
@@ -540,7 +552,8 @@ class Runner:
                      planner_idle_frames=planner_idle,
                      planner_trigger=planner_trigger,
                      planner_reasons=planner_reasons,
-                     planner_trigger_step=planner_trigger_step)
+                     planner_trigger_step=planner_trigger_step,
+                     tokens_in=tokens_in)
         self.step += 1
 
     def _replan_step(self, step: int, state: dict, primary: Trigger,
@@ -548,6 +561,7 @@ class Runner:
         """Call the planner once for the current state; return (called, idle)."""
         planner_obs = self._observation(state)
         rendered = planner_obs.render_planner(primary.planner_value)
+        self.policy.planner_prompt = rendered.text
         started = time.perf_counter()
         plan, idle = self._policy_call(self.policy.plan, planner_obs)
         latency = time.perf_counter() - started
@@ -562,9 +576,12 @@ class Runner:
                                   maps_at_plan=plan.maps_at_plan))
         self.plan = plan
         tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
+        tokens_in = int(getattr(self.policy, "last_tokens_in", 0) or 0)
+        if not tokens_in:
+            tokens_in = rendered.total_tokens
         if self.policy.is_model:
             self.counters.model_calls += 1
-            self.counters.tokens_in += rendered.total_tokens
+            self.counters.tokens_in += tokens_in
             self.counters.tokens_out += tokens_out
         self.counters.rendered_prompts += 1
         self.counters.rendered_prompt_tokens += rendered.total_tokens
@@ -574,9 +591,12 @@ class Runner:
         self.pending_planner = {
             "prompt": rendered.text,
             "tokens": rendered.total_tokens,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
             "latency_ms": round(latency * 1000, 3),
             "raw": getattr(self.policy, "last_raw", "")
                        or self.plan.to_dict().__repr__(),
+            "rejected": getattr(self.policy, "rejected", ""),
             "plan": self.plan.to_dict(),
             "trigger": primary.planner_value,
             "reasons": reasons,
@@ -702,7 +722,8 @@ class Runner:
                 idle_frames: int = 0, planner_idle_frames: int = 0,
                 planner_trigger: str = "",
                 planner_reasons: list[str] | None = None,
-                planner_trigger_step: int | None = None) -> None:
+                planner_trigger_step: int | None = None,
+                tokens_in: int = 0) -> None:
         plan_hash = self._plan_hash()
         prompt = rendered.text if rendered is not None else ""
         state = read_state(self.emu)
@@ -715,6 +736,7 @@ class Runner:
             "policy": self.config.policy_name,
             "prompt_version": PROMPT_VERSION,
             "prompt_tokens": rendered.total_tokens if rendered is not None else 0,
+            "tokens_in": tokens_in,
             "obs_hash": _digest(prompt) if prompt else "",
             "call": call,
             "result": result,
@@ -744,8 +766,11 @@ class Runner:
         if planner_called and self.pending_planner is not None:
             row["planner_prompt"] = self.pending_planner["prompt"]
             row["planner_tokens"] = self.pending_planner["tokens"]
+            row["planner_tokens_in"] = self.pending_planner.get("tokens_in", 0)
+            row["planner_tokens_out"] = self.pending_planner.get("tokens_out", 0)
             row["planner_latency_ms"] = self.pending_planner["latency_ms"]
             row["planner_raw"] = self.pending_planner["raw"]
+            row["planner_rejected"] = self.pending_planner.get("rejected", "")
             row["planner_idle_frames"] = planner_idle_frames
             row["planner_plan"] = self.pending_planner.get("plan")
         self.recent_calls.append({"step": step, "call": call,
@@ -882,7 +907,9 @@ class Runner:
             "sampling": self.config.sampling,
             "budget": {"max_model_calls": self.config.max_model_calls,
                        "max_tokens": self.config.max_tokens,
-                       "max_steps": self.config.max_steps},
+                       "max_steps": self.config.max_steps,
+                       "max_seconds": self.config.max_seconds},
+            "endpoint": self.config.endpoint,
             "initial_plan": (self.initial_plan.to_dict()
                              if self.initial_plan is not None else None),
             "resumed_from": self.resumed_from,

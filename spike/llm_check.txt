@@ -1,0 +1,17 @@
+H8 LLM check
+
+valid call and request body        PASS call=walk_to(12, 27) body=True auth=True ngrok=True
+real usage tokens                  PASS in=1234 out=7
+one request per decision           PASS requests=1
+malformed reply rejected without retry PASS call=invalid() rejected="error: expected one tool call like walk_to(12, 27), got 'I will walk north to the exit.'" requests=2
+unoffered tool rejected            PASS rejected="error: fight is not offered in situation 'free'; offered now: walk_to, walk_to_map, interact, face"
+valid planner reply                PASS subgoals=['reach_new_map']
+invalid planner keeps the old plan PASS same=True rejected='error: planner reply is not valid JSON (expected an object with strategy, subgoals and plan)'
+transport error is not retried     PASS requests=1
+runner logs a rejection as the result PASS call=invalid() result="error: expected one tool call like walk_to(12, 27), got 'definitely not a tool call'"
+runner uses server token usage     PASS tokens_in=3702 tokens_out=21
+runner replays the rendered planner prompt PASS tokens_in=1234
+manifest endpoint and safety cap   PASS budget={'max_model_calls': 500, 'max_seconds': 120, 'max_steps': 2, 'max_tokens': 200000}
+step log carries idle frames and clock PASS idle_frames=1 clock=run
+
+H8 llm: PASS

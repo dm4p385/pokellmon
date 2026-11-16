@@ -22,7 +22,8 @@ STATES = ROOT / "states"
 ALLOWED_CHANGES = {"spike/check_results.txt", "spike/observation_samples.txt",
                    "spike/prompt_samples.txt", "spike/runner_check.txt",
                    "spike/route_feed.txt", "spike/live_check.txt",
-                   "spike/trigger_check.txt", "spike/oracle_check.txt"}
+                   "spike/trigger_check.txt", "spike/oracle_check.txt",
+                   "spike/llm_check.txt"}
 
 
 def git(*args: str) -> str:
@@ -124,7 +125,8 @@ def main() -> None:
             ("spike/runner_check.py", "runner_check", "H5 runner: PASS"),
             ("spike/live_check.py", "live_check", "H5 live: PASS"),
             ("spike/trigger_check.py", "trigger_check", "H7 triggers: PASS"),
-            ("spike/oracle_check.py", "oracle_check", "H6 oracle: PASS")]:
+            ("spike/oracle_check.py", "oracle_check", "H6 oracle: PASS"),
+            ("spike/llm_check.py", "llm_check", "H8 llm: PASS")]:
         code, out = run(script)
         record(label, code == 0 and marker in out, marker)
 

@@ -23,6 +23,14 @@ class Policy(ABC):
     last_fields: tuple[str, ...] = ()
     last_scripted = False
     last_no_cue = False
+    # Model provenance: raw reply, usage and the last rejected output.
+    last_raw = ""
+    last_tokens_in = 0
+    last_tokens_out = 0
+    rejected = ""
+    # The runner renders the planner prompt (it knows the trigger) and hands
+    # the exact text to a model planner so the logged and sent prompts match.
+    planner_prompt = ""
 
     def peek(self) -> str | None:
         """Name of the next scripted call, or None for a model policy."""
