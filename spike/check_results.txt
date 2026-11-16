@@ -1,6 +1,6 @@
-timestamp: 2026-11-16T02:45:05
-commit: 3e22a2e
-tree: 4d9642bee0a8ebf53710697616bcf62a9dca8a64
+timestamp: 2026-11-16T11:32:45
+commit: 1134c94
+tree: e52470e9b0f5d3e8379b6669f17fca64808cc885
 code_clean: True
 python: 3.15.0
 full: True
@@ -14,6 +14,7 @@ journal_check: PASS  H2 journal: PASS
 observation_check: PASS  H3 observation: PASS
 prompt_check: PASS  H4 prompts: PASS
 runner_check: PASS  H5 runner: PASS
+live_check: PASS  H5 live: PASS
 route_breakdown: PASS  rows 1394
 route_feed: PASS  model calls needed 192 model calls made 0 model tokens in/out 0 0
 route_replay: PASS  checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}

@@ -28,6 +28,49 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-16: Step 3b, live view with audio, panels and replay
+
+**Status:** done
+
+**What I did:** Rebuilt the approved 1920x1080 mockup as a plain HTML/CSS/JavaScript page served by a standard-library local server (`src/pokellmon/liveview.py`), fed by read-only emulator frame and audio hooks. Added 1x pacing, the configurable thinking clock (D16 default keeps the game running; `pause` holds the frame), the top counters, NOW, GOAL & PLAN, PARTY, TEXT READ, LAST CALLS, JOURNEY, MAP MEMORY, a prompt/raw overlay and a separate debug panel. Added `Emu.png_bytes`, `Emu.enable_audio` and `Emu.read_audio`, a checkpoint ladder helper, richer runner events (last 10 calls, checkpoints, exact debug values, idle frames, planner trigger) and `spike/live_run.py`, `spike/live_replay.py` and `spike/live_check.py`. No new dependencies; Google Fonts are linked, not downloaded. No official artwork, logos or sprites are used; the NOW icon is an abstract pixel block.
+
+**What I verified:**
+- Browser run: the continuous route played live at 1x. The page counters at step 73 read `server_frames=20,183`, `displayed=17,389`, `received=17,404`, `dropped=30` (0.17%), `audio_chunks=17,728`, `underruns=0`; sampled telemetry read 60 FPS (350 displayed of 359 received, 6 drops). The route reached Oak's lab battle menu. Screenshot `states/live/live_route_shot.png` (step 38, Oak's lab battle); recording `states/live/live_route.webm` (30.0 s, 901 frames, 0 dropped frames, 34.8 encoded fps, source 50.4 fps).
+- Audio: `spike/live_check.py` measured 48,216 stereo samples over 60 frames = 48,216 Hz against a requested 48,000; samples nonzero; WAV `states/live/audio_probe.wav` (192,908 bytes). The browser AudioContext reported 5.8 ms base and 16 ms output latency with 0 underruns over 17,728 chunks; the page schedules 80 ms ahead and delays video by 80 ms.
+- View on/off: the 18-step scenario at 1x took 216.0 s and ended at `7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b`, identical to the headless run. The one-step pair in `live_check` also matches at `3bb6a55a194f0d00...`.
+- Thinking clock: a fake model policy sleeping 200 ms produced 13 idle frames and 13 live frames/audio chunks in `run` mode, and 0 frames and 0 idle frames in `pause` mode; one model call each, thinking cleared at the end.
+- Replay: `live_check` seeks a recorded step, reads a non-empty prompt and raw output, and reaches the original final hash (`7eba...`). The browser replay at step 16 shows the prompt, raw `walk_to(13, 35)`, parcel journal entries and 27% map memory; screenshot `states/live/live_replay_shot.png`.
+- `spike/live_check.py` prints `H5 live: PASS` and writes `spike/live_check.txt`. It covers the server endpoints, audio probe, one-step view pair, thinking clock and replay seek.
+- `spike/check_all.py --full` on 2026-11-16 at 11:32: `commit: 1134c94`, `tree: e52470e9b0f5d3e8379b6669f17fca64808cc885`, `code_clean: True`, every check PASS including `live_check: PASS  H5 live: PASS`, `route_feed: PASS  model calls needed 192 model calls made 0 model tokens in/out 0 0` and the route replay with map, position, flags, level, HP and RAM all True, `summary: PASS`.
+- The design matches the mockup: 1920x1080, 1200x800 feed in a 1224x824 bezel, 624 px right column, JOURNEY and MAP MEMORY strip, cream panels with ink borders and coloured tabs, Pixelify Sans/Silkscreen/JetBrains Mono, and the thinking/running overlays.
+
+**What I guessed or did not verify:**
+- The browser zoom on this origin is 0.75, so full-page screenshots show the fixed 1920x1080 page in the top left of a larger image. The page itself is 1920x1080; OBS should capture the page at that size.
+- The route's counters cover about 336 s and a 5 s sample read 60 FPS. The planned 10 s sample series was interrupted, so the 2-minute statement rests on the cumulative counters, not one clean series.
+- The WebM is a CDP screencast without audio; the WAV and browser telemetry are the audio evidence.
+- The live route was stopped at step 73, so its final hash is not the route end. The full-run view pair uses the 18-step scenario instead.
+- Replay seeking an arbitrary late step of the 1,394-call route replays from the start and would be slow. The replay journal is rebuilt from replayed states, not from the original journal object.
+- `talked_to` is still empty. The replay page's direct `?replay=1` URL is required for the slider.
+- The frame feed sends every frame; the measured decode is about 2.6 ms per 240x160 PNG, so the fallback to every second frame was not needed.
+- Google Fonts requires network access on first load; no font files were downloaded.
+
+**Surprises:**
+- The first page showed 9 FPS because the frame queue kept the first due frame and discarded the rest; taking the latest due frame raised it to 60 FPS with 30 drops in 17,404.
+- `png_bytes` closed its `BytesIO` when the temporary VFile was garbage-collected; keeping the VFile alive fixed it.
+- Port 8765 was already used by the older `spike/live_server.py`, so the live runs used 8770-8772.
+- Audio worked on the first click in Chromium: 48 kHz, no underruns, 5.8 ms base + 16 ms output latency.
+
+**Decisions I need from the user:** none. D16, D17 and D18 were applied as confirmed.
+
+**Files changed:**
+- Code: `src/pokellmon/liveview.py`, `src/pokellmon/checkpoints.py`, `src/pokellmon/emu.py`, `src/pokellmon/runner.py`, `src/pokellmon/policy.py`.
+- Scripts/evidence: `spike/live_run.py`, `spike/live_replay.py`, `spike/live_check.py`, `spike/live_check.txt`, `spike/check_all.py`, `spike/check_results.txt`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- Screenshots/recording are under gitignored `states/live/`: `live_route_shot.png`, `live_route.webm`, `live_replay_shot.png`, `audio_probe.wav`.
+- `STATUS.md`, `CLAUDE.md`, `docs/milestones.md`, `docs/situation-spec.md`, `docs/handoff-roadmap.md`, `docs/harness-spec.md`, `docs/step2-memory-and-prompt-plan.md` and the design files were not edited.
+
+**Next, if told to continue:** Step 4, H7 stall detection and planner triggers.
+
 ## 2026-11-16: Step 3, H5 runner, replay and memory serialisation
 
 **Status:** done

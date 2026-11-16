@@ -1000,18 +1000,19 @@ journal, observation, prompt, runner and route-breakdown checks; `--full` also
 feeds the recorded route through the runner and replays the continuous route.
 It refuses to start when `src/` or `spike/` is dirty (except the generated
 `check_results.txt`, `observation_samples.txt`, `prompt_samples.txt`,
-`runner_check.txt` and `route_feed.txt`), and records the tested commit and
-tree. The full run on
-2026-11-16 at 02:45 (commit `3e22a2e`, tree
-`4d9642bee0a8ebf53710697616bcf62a9dca8a64`, `code_clean: True`) wrote
+`runner_check.txt`, `route_feed.txt` and `live_check.txt`), and records the
+tested commit and tree. The full run on
+2026-11-16 at 11:32 (commit `1134c94`, tree
+`e52470e9b0f5d3e8379b6669f17fca64808cc885`, `code_clean: True`) wrote
 `spike/check_results.txt` with every check PASS, including `runner_check: PASS
-H5 runner: PASS`, `route_feed: PASS  model calls needed 192 model calls made 0
-model tokens in/out 0 0` and `route_replay: checks: {'map': True, 'position':
-True, 'flags': True, 'level': True, 'hp': True, 'ram': True}`. `runner_check`,
-`route_feed` and the route replay are skipped without `--full`; the checked
-code uses `Emu(strict=True)` in all emulator checks. If the memory-written tool
-fixtures are missing, `check_all` runs `spike/make_fixtures.py` first as a
-non-strict setup step.
+H5 runner: PASS`, `live_check: PASS  H5 live: PASS`, `route_feed: PASS  model
+calls needed 192 model calls made 0 model tokens in/out 0 0` and
+`route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level':
+True, 'hp': True, 'ram': True}`. `runner_check`, `live_check`, `route_feed`
+and the route replay are part of the suite; the checked code uses
+`Emu(strict=True)` in all emulator checks. If the memory-written tool fixtures
+are missing, `check_all` runs `spike/make_fixtures.py` first as a non-strict
+setup step.
 
 ## Milestone signals
 
