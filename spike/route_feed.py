@@ -81,16 +81,18 @@ def main() -> None:
     auto_text = summary["auto_steps"]
     raw = names["wait"] + names["hold_step"] + names["press_a"]
     executor = names["face"]
+    action_calls = sum(names[name] for name in MODEL_TOOLS)
+    planner_calls = summary["replans"]
     model_calls = summary["model_calls_needed"]
     hash_ok = summary["final_ram_hash"] == original_hash
     expected = 1394
     print("route rows", len(rows), "skipped", dict(skipped), "fed", len(calls))
     print("runner rows", summary["steps"], "auto text", auto_text,
           "raw waits/holds/A", raw, "executor face", executor)
-    print("model calls needed", model_calls,
-          "model calls made", summary["model_calls"],
-          "model tokens in/out", summary["tokens_in"],
-          summary["tokens_out"])
+    print("action decisions", action_calls, "planner calls", planner_calls,
+          "model calls needed", model_calls)
+    print("model calls made", summary["model_calls"],
+          "model tokens in/out", summary["tokens_in"], summary["tokens_out"])
     print("rendered prompt calls", summary["rendered_prompts"],
           "rendered prompt tokens", summary["rendered_prompt_tokens"])
     print("final", summary["final_map"], summary["final_position"],
@@ -103,11 +105,12 @@ def main() -> None:
         "rows": len(rows) == expected,
         "fed": len(calls) == expected - sum(skipped.values()),
         "hash": hash_ok,
-        "model_calls": model_calls == 192,
+        "action_calls": action_calls == 192,
+        "model_calls": model_calls == 192 + planner_calls,
         "model_tokens": summary["tokens_in"] == 0
                         and summary["tokens_out"] == 0,
         "rendered_prompts": summary["rendered_prompts"]
-                            == summary["steps"] - auto_text,
+                            == summary["steps"] - auto_text + planner_calls,
     }
     ok = all(checks.values())
     lines = [
@@ -119,6 +122,8 @@ def main() -> None:
         f"auto_text: {auto_text}",
         f"raw_waits_holds_a: {raw}",
         f"executor_face: {executor}",
+        f"action_calls: {action_calls}",
+        f"planner_calls: {planner_calls}",
         f"model_calls_needed: {model_calls}",
         f"model_calls_made: {summary['model_calls']}",
         f"model_tokens_in: {summary['tokens_in']}",

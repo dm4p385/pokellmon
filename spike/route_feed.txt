@@ -6,18 +6,20 @@ runner_steps: 1371
 auto_text: 594
 raw_waits_holds_a: 649
 executor_face: 13
-model_calls_needed: 192
+action_calls: 192
+planner_calls: 38
+model_calls_needed: 230
 model_calls_made: 0
 model_tokens_in: 0
 model_tokens_out: 0
-rendered_prompts: 777
-rendered_prompt_tokens: 533787
+rendered_prompts: 815
+rendered_prompt_tokens: 559418
 final_map: Pewter Gym
 final_position: [6, 6]
 final_level: 14
 final_hp: 38
 original_ram: 8b6b57c1d727bc107e0212ce70c5e4e71574877a45706e77972d26ee322fff2a
 runner_ram: 8b6b57c1d727bc107e0212ce70c5e4e71574877a45706e77972d26ee322fff2a
-checks: {'rows': True, 'fed': True, 'hash': True, 'model_calls': True, 'model_tokens': True, 'rendered_prompts': True}
+checks: {'rows': True, 'fed': True, 'hash': True, 'action_calls': True, 'model_calls': True, 'model_tokens': True, 'rendered_prompts': True}
 run_log: <repo>/states/runner_check/route_steps.jsonl
 manifest: <repo>/states/runner_check/route_manifest.json

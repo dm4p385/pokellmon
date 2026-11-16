@@ -31,6 +31,23 @@ def battle_outcome(before: dict, after: dict) -> str | None:
     return "lost" if wiped or (moved and at_centre) else "won"
 
 
+def is_whiteout(before: dict, after: dict) -> bool:
+    """A return to a Pokemon Center after a battle/loss."""
+    if "Pokemon Center" not in after.get("map_name", ""):
+        return False
+    if after.get("map_name") == before.get("map_name"):
+        return False
+    if before.get("in_battle"):
+        return True
+    before_party = before.get("party", [])
+    after_party = after.get("party", [])
+    healed = bool(before_party) and bool(after_party) and all(
+        new["hp"] >= old["hp"] for old, new in zip(before_party, after_party)
+    ) and any(new["hp"] > old["hp"]
+              for old, new in zip(before_party, after_party))
+    return healed
+
+
 def progress_events(before: dict, after: dict, *, new_entries=(),
                     visited_before: set | None = None,
                     visited_after: set | None = None) -> list[dict]:
@@ -66,6 +83,9 @@ def progress_events(before: dict, after: dict, *, new_entries=(),
     if outcome is not None:
         events.append({"type": "battle_result", "result": outcome,
                        "map": after["map_name"],
+                       "party_hp": [mon["hp"] for mon in after.get("party", [])]})
+    if is_whiteout(before, after):
+        events.append({"type": "whiteout", "map": after["map_name"],
                        "party_hp": [mon["hp"] for mon in after.get("party", [])]})
 
     hp_changes = []

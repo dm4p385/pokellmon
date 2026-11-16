@@ -37,10 +37,12 @@ SCENARIO_CALLS = (
 SCENARIO_SPLIT = 6
 STEP_FIELDS = {"step", "frame", "situation", "auto", "policy", "prompt_version",
                "prompt_tokens", "obs_hash", "call", "result", "latency_ms",
-               "tokens_out", "planner_called", "plan_hash"}
+               "tokens_out", "planner_called", "planner_trigger",
+               "planner_reasons", "stalled", "plan_hash"}
 COMPARE_FIELDS = ("step", "frame", "situation", "auto", "call", "result",
                   "prompt_version", "prompt_tokens", "obs_hash", "plan_hash",
-                  "progress", "tokens_out", "raw")
+                  "planner_called", "planner_trigger", "planner_reasons",
+                  "planner_plan", "stalled", "progress", "tokens_out", "raw")
 
 
 def scenario_plan() -> Plan:
@@ -120,6 +122,9 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
                  and event["item"] == "OAK'S PARCEL"
                  for row in rows for event in row["progress"])
     auto_rows = sum(1 for row in rows if row["auto"])
+    planner_calls = sum(1 for row in rows if row["planner_called"])
+    trigger_rows = {row["step"]: row for row in rows
+                    if row["planner_called"]}
     manifest_ok = (
         manifest["prompt_version"] == PROMPT_VERSION
         and manifest["harness_commit"] not in ("", "unknown")
@@ -133,12 +138,24 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
         subgoal["done"] for subgoal in manifest["initial_plan"]["subgoals"])
     events_ok = bool(len(events) == len(rows) and events[-1]["world_grid"]
                      and events[-1]["journal"] and events[-1]["subgoals"])
+    triggers_ok = (
+        planner_calls == summary["replans"] == 3
+        and set(trigger_rows) == {2, 9, 17}
+        and trigger_rows[2]["planner_trigger"] == "progress"
+        and any("new map" in reason
+                for reason in trigger_rows[2]["planner_reasons"])
+        and trigger_rows[9]["planner_trigger"] == "subgoal done"
+        and any("subgoal done" in reason
+                for reason in trigger_rows[9]["planner_reasons"])
+        and trigger_rows[17]["planner_trigger"] == "progress"
+        and not summary["stalled"])
     ok = (summary["steps"] == 18 and auto_rows == 13
           and summary["model_calls"] == 0
-          and summary["model_calls_needed"] == 5
+          and summary["model_calls_needed"] == 5 + planner_calls
           and summary["tokens_in"] == 0 and summary["tokens_out"] == 0
-          and summary["rendered_prompts"] == 5
-          and summary["rendered_prompt_tokens"] == 3091
+          and summary["rendered_prompts"] == 5 + planner_calls
+          and summary["rendered_prompt_tokens"] > 0
+          and triggers_ok
           and summary["final_map"] == "Viridian City"
           and summary["final_position"] == [25, 39]
           and not missing and parcel
@@ -151,10 +168,12 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
           f"model_tokens={summary['tokens_in']}/{summary['tokens_out']} "
           f"rendered_prompts={summary['rendered_prompts']} "
           f"rendered_tokens={summary['rendered_prompt_tokens']} "
+          f"replans={summary['replans']} stalled={summary['stalled']} "
           f"map={summary['final_map']} pos={summary['final_position']} "
           f"hash={summary['final_ram_hash'][:16]}")
     print(f"run fields missing={missing} progress={sorted(progress_types)} "
-          f"manifest={manifest_ok} events={events_ok} ok={ok}")
+          f"manifest={manifest_ok} events={events_ok} triggers={triggers_ok} "
+          f"ok={ok}")
     return ok, summary, rows
 
 

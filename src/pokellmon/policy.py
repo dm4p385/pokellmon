@@ -88,6 +88,10 @@ class ReplayPolicy(ScriptedPolicy):
     def __init__(self, rows: list[dict], plan_obj: Plan | None = None) -> None:
         rows = [row for row in rows if row.get("call")]
         self.idle = [int(row.get("idle_frames", 0) or 0) for row in rows]
+        self.plans = [
+            Plan.from_dict(row["planner_plan"]) for row in rows
+            if row.get("planner_called") and row.get("planner_plan")
+            and row.get("planner_trigger") != "start"]
         super().__init__([row["call"] for row in rows], plan_obj)
 
     def act(self, obs) -> ToolCall:
@@ -95,6 +99,11 @@ class ReplayPolicy(ScriptedPolicy):
         index = self.cursor - 1
         self.next_idle_frames = self.idle[index] if index < len(self.idle) else 0
         return call
+
+    def plan(self, obs) -> Plan:
+        if self.plans:
+            return self.plans.pop(0)
+        return self.plan_obj
 
 
 class ExplodingPolicy(Policy):

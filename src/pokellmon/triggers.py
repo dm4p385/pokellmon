@@ -1,0 +1,198 @@
+"""H7 planner triggers for the H5 runner.
+
+The trigger rules are pure functions over recorded state, progress events and
+recent decisions. The runner calls the planner once when any trigger fires and
+logs every exact reason.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+
+from .journal import INSTRUCTION
+from .maps import resolve
+from .output import ToolCall
+
+STALL_WINDOW = 12
+STALL_COUNT = 4
+PLANNER_PRIORITY = ("whiteout", "stall", "step failed twice", "subgoal done",
+                    "progress")
+
+
+@dataclass
+class Trigger:
+    kind: str
+    reason: str
+    planner_value: str
+    detail: dict = field(default_factory=dict)
+
+
+def action_signature(state: dict) -> str:
+    """Map, position, situation and a hash of party HP and flags."""
+    data = {
+        "map": [state["map_group"], state["map_num"]],
+        "position": [state["x"], state["y"]],
+        "situation": state["situation"],
+        "party": [[mon["name"], mon["hp"], mon["max_hp"]]
+                  for mon in state.get("party", [])],
+        "flags": state.get("flags", {}),
+    }
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _facing(state: dict) -> int | None:
+    for obj in state.get("object_events", []):
+        if obj.get("is_player"):
+            return obj.get("facing")
+    return None
+
+
+def target_key(call: ToolCall, state: dict) -> str:
+    """A stable identity for the target of one decision."""
+    map_key = f"{state['map_group']},{state['map_num']}"
+    if call.name == "walk_to" and len(call.args) == 2:
+        return f"walk_to@{map_key}:{call.args[0]},{call.args[1]}"
+    if call.name == "walk_to_map" and call.args:
+        return f"walk_to_map@{map_key}:{call.args[0]}"
+    if call.name == "interact":
+        return (f"interact@{map_key}:{state['x']},{state['y']}:"
+                f"{_facing(state)}")
+    return f"{call.name}({','.join(str(arg) for arg in call.args)})"
+
+
+def stall_trigger(decisions: list[dict], step: int) -> Trigger | None:
+    """Same signature 4 or more times in the last 12 decisions."""
+    window = decisions[-STALL_WINDOW:]
+    counts: dict[str, list[int]] = {}
+    for index, decision in enumerate(window):
+        counts.setdefault(decision["signature"], []).append(index)
+    repeating = [(len(indices), signature, indices)
+                 for signature, indices in counts.items()
+                 if len(indices) >= STALL_COUNT]
+    if not repeating:
+        return None
+    count, signature, indices = max(repeating, key=lambda item: (item[0], item[2][-1]))
+    return Trigger(
+        "stall",
+        f"stall: signature {signature} x{count} in {len(window)} decisions",
+        "stall",
+        {"signature": signature, "count": count, "step": step,
+         "first": window[indices[0]]["step"],
+         "last": window[indices[-1]]["step"]},
+    )
+
+
+def failed_twice(previous: dict | None, current: dict) -> Trigger | None:
+    """The same target failed twice in a row."""
+    if previous is None:
+        return None
+    if previous["target"] != current["target"]:
+        return None
+    if not (previous["result"].startswith("error:")
+            and current["result"].startswith("error:")):
+        return None
+    return Trigger(
+        "same target failed twice",
+        f"same target failed twice: {current['target']}",
+        "step failed twice",
+        {"target": current["target"], "step": current["step"]},
+    )
+
+
+def whiteout_from_call(before: dict, after: dict, call: ToolCall) -> bool:
+    """A Centre entry that the player did not ask to make by name."""
+    if "Pokemon Center" not in after.get("map_name", ""):
+        return False
+    if after.get("map_name") == before.get("map_name"):
+        return False
+    if call.name == "walk_to_map" and call.args:
+        target = resolve(str(call.args[0]))
+        if target is not None and target == (after["map_group"],
+                                             after["map_num"]):
+            return False
+        wanted = str(call.args[0]).strip().upper()
+        if wanted == after.get("map_name", "").strip().upper():
+            return False
+    return True
+
+
+def whiteout_trigger(progress: list[dict]) -> Trigger | None:
+    for event in progress:
+        if event.get("type") == "whiteout":
+            return Trigger("whiteout", f"whiteout: {event['map']}", "whiteout",
+                           event)
+    return None
+
+
+def subgoal_triggers(newly_done: list) -> list[Trigger]:
+    return [Trigger("subgoal done", f"subgoal done: {subgoal.text}",
+                    "subgoal done", {"text": subgoal.text,
+                                     "check": subgoal.check})
+            for subgoal in newly_done]
+
+
+def _key_item_names(state: dict) -> set[str]:
+    names = set()
+    for pocket in ("key_items", "tm_hm"):
+        for slot in state.get("bag", {}).get(pocket, []):
+            if slot.get("quantity", 0) > 0:
+                names.add(slot.get("name"))
+    return names
+
+
+def progress_triggers(progress: list[dict], after: dict) -> list[Trigger]:
+    """New badge, key item/TM, map or journal instruction."""
+    key_items = _key_item_names(after)
+    triggers = []
+    for event in progress:
+        if event.get("type") == "new_badge":
+            triggers.append(Trigger(
+                "new badge", f"new badge: {event['after']}", "progress", event))
+        elif event.get("type") == "new_item" and event.get("item") in key_items:
+            triggers.append(Trigger(
+                "new key item", f"new key item: {event['item']}", "progress",
+                event))
+        elif event.get("type") == "new_map":
+            triggers.append(Trigger(
+                "new map", f"new map: {event['map']}", "progress", event))
+        elif event.get("type") == "new_journal":
+            for entry in event.get("entries", []):
+                if INSTRUCTION.search(entry.get("text", "")):
+                    text = " ".join(entry["text"].split())
+                    triggers.append(Trigger(
+                        "new journal instruction",
+                        f"new journal instruction: {text[:80]}", "progress",
+                        entry))
+                    break
+    return triggers
+
+
+def choose_primary(triggers: list[Trigger]) -> Trigger:
+    for value in PLANNER_PRIORITY:
+        for trigger in triggers:
+            if trigger.planner_value == value:
+                return trigger
+    return triggers[0]
+
+
+@dataclass
+class StallGuard:
+    """Two stall replans without progress mark the run stalled."""
+
+    stall_replans: int = 0
+    progress_since_stall: bool = True
+    stalled: bool = False
+
+    def on_progress(self) -> None:
+        self.progress_since_stall = True
+
+    def on_stall(self) -> bool:
+        stalled_now = self.stall_replans > 0 and not self.progress_since_stall
+        self.stall_replans += 1
+        self.progress_since_stall = False
+        if stalled_now:
+            self.stalled = True
+        return stalled_now

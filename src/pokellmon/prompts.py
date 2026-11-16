@@ -113,7 +113,8 @@ TOOL_SETS = {
     "bag_menu": [],
 }
 
-PLANNER_TRIGGERS = ("start", "subgoal done", "step failed twice", "stall", "whiteout")
+PLANNER_TRIGGERS = ("start", "subgoal done", "step failed twice", "stall",
+                    "whiteout", "progress")
 
 
 def signature(name: str) -> str:

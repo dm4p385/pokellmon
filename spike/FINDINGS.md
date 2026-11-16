@@ -948,6 +948,77 @@ journal object. Replay seeking an arbitrary late step of the continuous route
 requires replaying from the start. `talked_to` is still empty. No new
 dependencies were added.
 
+## Planner triggers (H7)
+
+`src/pokellmon/triggers.py` holds the trigger rules as pure functions.
+`progress.py` adds a `whiteout` event. The runner detects triggers after each
+step and calls the planner at the start of the next step, so the planner sees
+the state and history after the triggering action.
+
+| Trigger | Rule and exact reason |
+|---|---|
+| `start` | first step, no plan yet; reason `start` |
+| `subgoal done` | hard subgoals only from `Plan.refresh`; reason `subgoal done: <text>`; advisory subgoals are forced not-done and never appear |
+| `step failed twice` | two consecutive model-tool decisions with the same target key and an `error:` result; reason `same target failed twice: <target>` |
+| `stall` | one signature 4 or more times in the last 12 model-tool decisions; reason `stall: signature <hash> x<n> in <window> decisions` |
+| `whiteout` | a battle-to-Pokémon-Center transition, or a Centre entry during a call other than a `walk_to_map` whose resolved target is that Centre; reason `whiteout: <map>` |
+| `progress` | new badge, new key item or TM/HM, first-visit map, or a new journal entry matching the frozen instruction pattern; reasons `new badge: n`, `new key item: <name>`, `new map: <name>`, `new journal instruction: <text>` |
+
+The stall signature is map, position, situation, and a SHA-256 prefix over
+party names/HP/max HP and flags (`action_signature`). Only model-tool decisions
+enter the stall and repeated-target history; auto text, raw waits and the
+executor `face` do not. A stall replan clears the decision history so a second
+stall needs a fresh four repeats. `StallGuard` marks the run stalled on the
+second stall replan with no progress between; the runner keeps going until the
+budget ends and stops issuing stall replans. Progress means a hard subgoal
+done, new badge, key item/TM, first-visit map or journal instruction.
+
+The planner prompt uses one of the existing trigger values plus `progress`
+(new in Step 4); the plan schema, system text and tool schema are unchanged.
+The step row records `planner_trigger` (primary value), `planner_reasons` (all
+exact strings), `planner_trigger_step`, `planner_plan` (the adopted plan),
+`stalled` and the planner prompt/raw/tokens. Memory saves trigger state
+(decision history, attempts, stall guard, pending triggers, replan/whiteout
+counters); replay supplies recorded `planner_plan` values in order.
+
+Evidence from `spike/trigger_check.py` (PASS, `spike/trigger_check.txt`):
+hard-only subgoal done with the advisory untouched; the same target failing
+twice; 4-in-12 stall versus three repeats and 12 distinct decisions; whiteout
+versus a normal battle end, including the voluntary-Centre exclusion; new
+badge, key item plus new map, journal instruction versus ordinary text/item;
+two stall replans without progress stalled, with progress not stalled; runner
+start, subgoal done, failed-twice, one-stall and two-stall cases with exact
+reasons; a normal recorded route window (steps 2 to 79) with no stall or
+repeated-target trigger; and the recorded forest retry segment (steps 1279 to
+1311) firing a stall (`signature 1dc03fdc… x4 in 12`) and two repeated
+`walk_to_map@1,0:Route 2 Forest North Gate` failures.
+
+The 18-step runner scenario now replans three times: step 2 `progress`
+(`new map: map 5,3`), step 9 `subgoal done` (`Get OAK'S PARCEL`) with `new key
+item: OAK'S PARCEL`, and step 17 `progress` (`new map: Route 1`). Its replay
+and memory continuation stay identical.
+
+The 1,394-call route through the Step 4 runner: 192 action decisions plus 38
+planner calls = **230 model calls needed, 0 made, 0 model tokens**; 815
+rendered prompts and 559,418 rendered prompt tokens; final Pewter Gym `(6, 6)`,
+level 14, HP 38, RAM `8b6b57c1d727bc10...`, identical to the recorded end.
+Trigger reasons: 21 `subgoal done`, 12 `progress`, 3 `stall`, 1 `step failed
+twice`; no stall-to-stalled because progress intervened. The three stalls are
+real route events at steps 1043, 1297 and 1332.
+
+Caveats: there is no saved state inside a Pokémon Center, so the whiteout check
+builds the after-state by relabelling a recorded healed state to the Viridian
+Centre map; the call-context exclusion is a heuristic. Whiteouts that happen
+inside a tool call are not visible as a before/after battle transition; the
+call rule covers a Centre entry during a non-Centre call. Stall counts
+model-tool decisions, not every logged step. The route feed reports 38 planner
+calls in the summary but 37 planner rows, because the final pending trigger is
+consumed before the scripted policy exhausts; no step follows to carry the last
+planner row. The progress rule is conservative: ordinary items and ordinary
+journal text do not replan. A stalled run continues; it is not stopped. The
+planner prompt gains the value `progress`, but the plan and prompt text are
+unchanged.
+
 ## World memory (H1)
 
 `src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and
