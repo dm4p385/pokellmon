@@ -1,0 +1,47 @@
+Step 3b live-view evidence (2026-11-16)
+code commit: 62e8584
+
+Live route at 1x (continuous route log, port 8770)
+  state reached: step 73, Oak's lab battle menu
+  server_frames: 20183 (about 336 s at 60 fps)
+  page displayed: 17389
+  page received: 17404
+  dropped frames: 30 (0.17%)
+  sampled telemetry: 60 fps, 350 displayed / 359 received / 6 dropped
+  audio chunks: 17728
+  audio underruns: 0
+  audio baseLatency: 0.0058 s
+  audio outputLatency: 0.0160 s
+  end-to-end scheduling: 80 ms audio lead, 80 ms video delay
+  screenshot: states/live/live_route_shot.png (step 38, Oak's lab battle)
+  recording: states/live/live_route.webm (30.0 s, 901 frames, 0 dropped frames,
+             34.8 encoded fps, source 50.4 fps; CDP screencast has no audio)
+
+Audio probe (route_00_bedroom, 60 frames, drained per frame)
+  requested rate: 48000 Hz
+  measured rate: 48216 Hz (48216 stereo samples / 1.0 s)
+  nonzero samples: true
+  wav: states/live/audio_probe.wav (192908 bytes)
+
+View on/off full-run hash (18-step scenario)
+  headless: 7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b
+  live at 1x: 7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b
+  live run time: 216.0 s, 18 steps, model calls 0
+  one-step pair in live_check: 3bb6a55a194f0d001b59546e13be22265464494e147b1efd037826f61411db20
+
+Thinking clock (D16)
+  run mode: 13 idle frames, 13 live frames/audio chunks, 1 model call
+  pause mode: 0 frames, 0 idle frames, 1 model call
+
+Replay mode
+  run: states/runner_check/scenario.jsonl + scenario_manifest.json
+  slider: step 16 / 17
+  prompt: prompt_version 0.3-provisional (2165 bytes at step 0)
+  raw output at step 16: walk_to(13, 35)
+  final replay hash: 7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b
+  screenshot: states/live/live_replay_shot.png (prompt/raw overlay, map memory
+             27% seen, parcel journal retrieved)
+
+Repeatable checks: spike/live_check.py prints H5 live: PASS and writes
+spike/live_check.txt. The screenshot and recording are under gitignored
+states/live/ and are not committed.
