@@ -28,6 +28,42 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-17: Step 6, H8 model client and base Qwen pilot
+
+**Status:** done, with a tunnel deviation recorded below
+
+**What I did:** Added `src/pokellmon/llm.py` (`LLMPolicy`): a standard-library OpenAI-compatible chat client with one request per decision, the Step 2 validators, no retries on bad output, and the rejection returned as the next observation. Planner replies reuse the runner's exact rendered planner prompt, invalid planner JSON keeps the previous plan, and server `usage` tokens are recorded. The request sends `Authorization`, `ngrok-skip-browser-warning: true` and `chat_template_kwargs={"enable_thinking": false}`. Added `RunConfig.max_seconds` and `endpoint` (manifest `budget.max_seconds`), a retry-free transport-error path, and a runner hook so a rejected reply is logged as the step result. Added `spike/llm_check.py` with a fake OpenAI-compatible server, `spike/live_llm.py` for the smoke call and the live-view pilot, `spike/kaggle/serve_qwen.py` and `spike/kaggle/kernel-metadata.json` for the private Kaggle server. Wired `llm_check` into `spike/check_all.py` and updated `spike/runner_check.py` for the new manifest fields.
+
+**What I verified:**
+- `spike/llm_check.py` prints `H8 llm: PASS`: request body, auth and ngrok headers, thinking off, real usage tokens, one request per decision, malformed/unoffered replies, transport errors not retried, and a two-step runner run where the first malformed reply appears as `invalid()` with the validator's error as the result.
+- `spike/check_all.py --full` on 2026-11-17 at 03:21: `commit: 58a20a6`, `tree: 009bb98b076e17c14c467957d87bb2ca7c34d11d`, `code_clean: True`, every check PASS including `llm_check: PASS  H8 llm: PASS`, `oracle_check: PASS`, `trigger_check: PASS`, `route_feed: PASS` (192 action decisions, 38 planner calls, 230 model calls needed) and the route replay, `summary: PASS`.
+- Kaggle GPU: T4 x2 (15,360 MiB each), vLLM served `Qwen/Qwen3.5-4B` in fp16 with tensor parallelism 2 and an 8,192 token limit. One smoke call from the dev machine returned `ready` in 2.7 s (20 prompt / 2 completion tokens).
+- Pilot from `states/bedroom.state`, live view at 1x, `game_clock: run`, `real_time: true`, fps 60, safety cap 120 model requests / 400 steps / 900 s. It stopped on the model-call cap after 194.5 s: 117 steps and 117 executor calls plus 3 planner calls, valid-call rate 1.000, tool-error rate 0.248 (17 blocked, 12 outside the map). Latency mean 978.7 ms (median 967.8, p95 1,055.0, max 1,120.2); planner mean 4,762.9 ms. 104,292 prompt / 1,617 completion tokens (869.1 / 13.47 per request). D16 idle frames: 6,854 total, mean 58.6, median 58, max 67 (114.2 s at 60 fps). Highest checkpoint C0; final Player's house 2F `(6, 8)`, no battles.
+- The model emitted only `walk_to` and oscillated between `(6, 6)`, `(6, 7)` and `(6, 8)`; it repeatedly tried the stair door tile `(6, 5)` (blocked) and tiles outside the map. All three planner replies were rejected without retry because they used checks like `reach_map(arg Route 10)` and `reach_new_map()`, so no plan was adopted.
+
+**What I guessed or did not verify:**
+- ngrok: the account's free static development domain is `<static-ngrok-domain>`, found through the ngrok API with an API key; the agent authtoken cannot list domains (`ERR_NGROK_206`). Two probe runs showed the agent assigns random `*.ngrok-free.app` URLs rather than the static domain, and the free plan cannot reserve or rename one (`ERR_NGROK_401`; `PATCH` rejects `domain`). The static `.dev` host is blocked by TLS proxy from this dev machine with an HTML 403, while `*.ngrok-free.app` reaches ngrok. The pilot therefore uses the ephemeral `*.ngrok-free.app` URL read from the live `kaggle kernels logs -f` stream; no paste service was used. This is the recorded deviation from the static-domain instruction.
+- The first pilot attempt stopped after 32 steps/75.9 s on `SSL: UNEXPECTED_EOF_WHILE_READING` through the TLS-proxy/ngrok path. The client does not retry transport errors by design; the endpoint answered the next request and the clean rerun completed. The aborted attempt is not in the committed stats.
+- The Kaggle server script is committed but its static-domain path was not exercised end to end; only the ephemeral path was. The model and vLLM fit only on T4 x2 with fp16 and TP 2; 4-bit was not used.
+- `spike/pilot/qwen_base_stats.json` and `qwen_base_manifest.json` are committed; the raw step log stays in gitignored `states/pilot/` because its prompts contain game text. The DeepSeek sanity run was not made.
+
+**Surprises:**
+- The 4B model's executor syntax was perfect (1.000 valid) but its planner syntax failed every time; the two failure modes are independent.
+- The planner bytes are expensive: ~4.8 s and mostly rejected, so nearly all progress cost is the 1 s executor calls.
+- Latency is stable (p95 1.06 s) and the game ran 114 s of idle frames during the 194 s run, so D16 latency is real but bounded at 1x.
+- TLS proxy blocks the ngrok `.dev` host but not `.app`, which forced the ephemeral domain and made live log streaming the only way to learn the URL.
+
+**Decisions I need from the user:** whether an ephemeral `*.ngrok-free.app` URL is acceptable for later Qwen baselines (it needs live log streaming), or whether the account should get a static `.app` host (paid or dashboard change); and whether to add one transport-level retry for flaky tunnels, which would relax the current stop-on-transport-error rule.
+
+**Files changed:**
+- Code: `src/pokellmon/llm.py`, `src/pokellmon/policy.py`, `src/pokellmon/runner.py`, `spike/llm_check.py`, `spike/live_llm.py`, `spike/kaggle/serve_qwen.py`, `spike/kaggle/kernel-metadata.json`, `spike/check_all.py`, `spike/runner_check.py`.
+- Evidence: `spike/llm_check.txt`, `spike/check_results.txt`, `spike/runner_check.txt`, `spike/pilot/qwen_base_stats.json`, `spike/pilot/qwen_base_manifest.json`, `spike/FINDINGS.md`.
+- Docs: `docs/agent-log.md`.
+- Run logs under gitignored `states/pilot/`; the private Kaggle kernels and probes were deleted, and the temporary ngrok token/API key files live outside the repo.
+- `STATUS.md`, `CLAUDE.md`, `docs/milestones.md`, `docs/situation-spec.md`, `docs/handoff-roadmap.md`, `docs/harness-spec.md`, `docs/design/` and `docs/step2-memory-and-prompt-plan.md` were not edited.
+
+**Next, if told to continue:** Step 7, the synthetic battle dataset.
+
 ## 2026-11-16: Step 5, H6 oracle and Gate 1
 
 **Status:** done

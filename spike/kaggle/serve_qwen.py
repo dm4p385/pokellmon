@@ -9,10 +9,11 @@ when it exists; otherwise this file expects the private kernel copy to fill the
 placeholder. The vLLM API key is the private kernel's ``PILOT_API_KEY``. Neither
 value is in the committed file or printed.
 
-This script is committed for reproduction but was **not** run end to end on
-2026-11-17: the Kaggle sandbox for this account had no network egress even with
-``enable_internet: true`` (no DNS, no outbound TCP), so it never reached pip,
-Hugging Face or ngrok. See ``spike/FINDINGS.md``.
+This script ran end to end on 2026-11-17 on T4 x2 with an **ephemeral**
+``*.ngrok-free.app`` URL: the account's free static ``*.ngrok-free.dev`` host is
+blocked by TLS proxy from the pilot machine and the free plan cannot reserve or
+rename a domain. The static-domain path (``--url``) is implemented but was not
+exercised. See ``spike/FINDINGS.md``.
 
 Markers in the kernel log: ``SERVER_READY``, ``TUNNEL_READY``, ``MODEL_URL=``,
 ``LOCAL_OK``, ``TUNNEL_OK``, ``FATAL=``.

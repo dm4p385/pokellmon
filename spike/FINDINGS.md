@@ -1117,6 +1117,71 @@ malformed: the row is `invalid()` with the validator's error as `result`, the
 server's token counts reach the summary, the exported planner prompt is the one
 that was sent, and the manifest records the endpoint and the safety cap.
 
+## Kaggle base-Qwen pilot (Step 6)
+
+The pilot harness is `spike/live_llm.py`: `LLMPolicy` from
+`states/bedroom.state` with `game_clock="run"`, the live view at 1x, a
+`--max-seconds`/`--max-steps`/`--max-model-calls` safety cap and a `--smoke`
+endpoint call. `spike/kaggle/serve_qwen.py` is the private Kaggle script that
+installs vLLM, serves `Qwen/Qwen3.5-4B` on port 8000 with an API key and starts
+ngrok. Secrets live only in the private temporary kernel copy.
+
+**ngrok domain.** The account's free static development domain is
+`<static-ngrok-domain>` (listed with the ngrok API, which
+needs an API key: the agent authtoken is rejected with `ERR_NGROK_206`). Two
+`ngrok http 8000` probe runs on Kaggle produced different ephemeral
+`*.ngrok-free.app` URLs, so the agent does not claim the static domain
+implicitly, and the free plan cannot reserve or rename one (`ERR_NGROK_401`;
+`PATCH /reserved_domains` rejects `domain`). The static `.dev` host is also
+blocked from the dev machine by TLS proxy with an HTML 403, while `*.ngrok-free.app`
+reaches ngrok normally. The pilot therefore uses the ephemeral
+`*.ngrok-free.app` URL printed by the kernel; it is read from the live
+`kaggle kernels logs -f` stream, so no paste service is involved. This is a
+deviation from the static-domain instruction forced by the two host blocks.
+
+Pilot evidence follows after the run.
+
+**Run (2026-11-17).** Kaggle T4 x2 (15,360 MiB each), vLLM serving
+`Qwen/Qwen3.5-4B` in fp16 with tensor parallelism 2 and an 8,192 token limit,
+smoke call 2.7 s (`ready`, 20/2 tokens), then one L2 run from
+`states/bedroom.state` with the live view at 1x, `game_clock="run"`,
+`real_time=true`, `fps=60`. Safety cap: 120 model requests, 400 steps, 900 s.
+The run stopped on the model-call cap after 194.5 s.
+
+| Measure | Value |
+|---|---|
+| Steps / executor model calls | 117 / 117 (plus 3 planner calls = 120 requests) |
+| Valid-call rate | 1.000 (0 rejected replies) |
+| Tool error rate | 0.248 (29 of 117; 17 blocked, 12 outside the map) |
+| Latency | mean 978.7 ms, median 967.8 ms, p95 1,055.0 ms, max 1,120.2 ms |
+| Planner latency | mean 4,762.9 ms (3 calls) |
+| Tokens | 104,292 in / 1,617 out; 869.1 in and 13.47 out per request |
+| Idle frames (D16) | 6,854 total, mean 58.6, median 58, max 67; 114.2 s at 60 fps |
+| Highest checkpoint | C0 (Player's house 2F); no H1-H5 |
+| Final state | Player's house 2F `(6, 8)`; 0 battles, 0 auto steps |
+| Manifest | `spike/pilot/qwen_base_manifest.json` (start RAM `06d99d6a698c1ff4...`, harness `58a20a6`) |
+
+The model produced well-formed calls but never left the bedroom: every one of
+the 117 calls was `walk_to`, oscillating between `(6, 6)`, `(6, 7)` and
+`(6, 8)` (56, 34 and 27 rows). It kept trying the stair tile `(6, 5)`, which is
+a door/warp and comes back `error: target (6, 5) is blocked`, and tiles
+`(6, 9)`/`(6, 10)`, which are outside the map. All three planner replies were
+rejected by the Step 2 validator without retry: the start plan used
+`"check": "reach_map(arg Route 10)"` and the two stall replans used
+`"check": "reach_new_map()"`, so no plan was adopted and the executor prompt
+had an empty plan. This is the expected un-finetuned baseline: valid syntax,
+no exploration strategy.
+
+A first attempt of the same pilot stopped after 32 steps/75.9 s on a transport
+error (`SSL: UNEXPECTED_EOF_WHILE_READING`) from the proxy-mediated ngrok
+path; the client does not retry, so the run stopped with its manifest. The
+endpoint answered the next request, and the clean rerun above completed. Both
+the aborted attempt and the clean run used the same prompt, model and caps.
+
+The raw step log stays in gitignored `states/pilot/qwen_base.jsonl` because the
+prompts contain game text; only the stats and manifest are committed.
+
+
 ## World memory (H1)
 
 `src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and
@@ -1165,25 +1230,24 @@ states (`pallet_town`, `debug_grind5`, `debug_after_brock`).
 ## Unified checks
 
 `spike/check_all.py` runs the nav, tool, eval, determinism, text, world,
-journal, observation, prompt, runner, live, trigger, oracle and
+journal, observation, prompt, runner, live, trigger, oracle, LLM-client and
 route-breakdown checks; `--full` also feeds the recorded route through the
 runner and replays the continuous route. It refuses to start when `src/` or
 `spike/` is dirty (except the generated `check_results.txt`,
 `observation_samples.txt`, `prompt_samples.txt`, `runner_check.txt`,
-`route_feed.txt`, `live_check.txt`, `trigger_check.txt` and
-`oracle_check.txt`), and records the tested commit and tree. The full run on
-2026-11-16 at 13:23 (commit `d121e13`, tree
-`b5760a5bc25df91f2c71c142b7e2812f16b98160`, `code_clean: True`) wrote
+`route_feed.txt`, `live_check.txt`, `trigger_check.txt`, `oracle_check.txt`
+and `llm_check.txt`), and records the tested commit and tree. The full run on
+2026-11-17 at 03:21 (commit `58a20a6`, tree
+`009bb98b076e17c14c467957d87bb2ca7c34d11d`, `code_clean: True`) wrote
 `spike/check_results.txt` with every check PASS, including `runner_check: PASS
 H5 runner: PASS`, `live_check: PASS  H5 live: PASS`, `trigger_check: PASS  H7
-triggers: PASS`, `oracle_check: PASS  H6 oracle: PASS`, `route_feed: PASS
-action decisions 192 planner calls 38 model calls needed 230` and
-`route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level':
-True, 'hp': True, 'ram': True}`. `spike/oracle_check.txt` records the Gate 1
-steps, field lists and replay detail. `runner_check`, `live_check`,
-`trigger_check`, `oracle_check`, `route_feed` and the route replay are part of
-the suite; the checked code uses `Emu(strict=True)` in all emulator checks. If
-the memory-written tool fixtures are missing, `check_all` runs
+triggers: PASS`, `oracle_check: PASS  H6 oracle: PASS`, `llm_check: PASS  H8
+llm: PASS`, `route_feed: PASS  action decisions 192 planner calls 38 model
+calls needed 230` and `route_replay: checks: {'map': True, 'position': True,
+'flags': True, 'level': True, 'hp': True, 'ram': True}`. `spike/oracle_check.txt`
+and `spike/llm_check.txt` record the Gate 1 and model-client detail. The
+checked code uses `Emu(strict=True)` in all emulator checks. If the
+memory-written tool fixtures are missing, `check_all` runs
 `spike/make_fixtures.py` first as a non-strict setup step.
 
 ## Milestone signals
