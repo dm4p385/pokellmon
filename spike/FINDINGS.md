@@ -1073,8 +1073,8 @@ continuous route. It refuses to start when `src/` or `spike/` is dirty (except
 the generated `check_results.txt`, `observation_samples.txt`,
 `prompt_samples.txt`, `runner_check.txt`, `route_feed.txt`, `live_check.txt`
 and `trigger_check.txt`), and records the tested commit and tree. The full run
-on 2026-11-16 at 12:25 (commit `a062efd`, tree
-`7c003ed18c9c10b104907a6d90d1d2c02e108475`, `code_clean: True`) wrote
+on 2026-11-16 at 12:35 (commit `8482d30`, tree
+`89cd15020ce9bfe613c210267f2cb604f1021a65`, `code_clean: True`) wrote
 `spike/check_results.txt` with every check PASS, including `runner_check: PASS
 H5 runner: PASS`, `live_check: PASS  H5 live: PASS`, `trigger_check: PASS  H7
 triggers: PASS`, `route_feed: PASS` and `route_replay: checks: {'map': True,
