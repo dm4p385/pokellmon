@@ -9,6 +9,11 @@ when it exists; otherwise this file expects the private kernel copy to fill the
 placeholder. The vLLM API key is the private kernel's ``PILOT_API_KEY``. Neither
 value is in the committed file or printed.
 
+This script is committed for reproduction but was **not** run end to end on
+2026-11-17: the Kaggle sandbox for this account had no network egress even with
+``enable_internet: true`` (no DNS, no outbound TCP), so it never reached pip,
+Hugging Face or ngrok. See ``spike/FINDINGS.md``.
+
 Markers in the kernel log: ``SERVER_READY``, ``TUNNEL_READY``, ``MODEL_URL=``,
 ``LOCAL_OK``, ``TUNNEL_OK``, ``FATAL=``.
 """
@@ -55,8 +60,9 @@ def secret_token() -> tuple[str, str]:
 
 
 def main() -> int:
-    if PILOT_API_KEY.startswith("REPLACE_WITH"):
-        PILOT_API_KEY = secrets.token_urlsafe(24)
+    api_key = PILOT_API_KEY
+    if api_key.startswith("REPLACE_WITH"):
+        api_key = secrets.token_urlsafe(24)
     log("disk free GB:", round(shutil.disk_usage("/").free / 1e9, 1))
     gpus = run(["nvidia-smi", "--query-gpu=name,memory.total",
                 "--format=csv,noheader"], capture_output=True)
@@ -73,10 +79,32 @@ def main() -> int:
         return 1
     log("STAGE ngrok")
     if not os.path.exists("ngrok"):
-        run(["curl", "-sSLo", "ngrok.tgz",
+        fetched = False
+        sources = [
+            ["curl", "-sSL", "--http1.1", "--retry", "3", "-o", "ngrok.tgz",
              "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz"],
-            check=True)
-        run(["tar", "xzf", "ngrok.tgz", "ngrok"], check=True)
+            ["curl", "-sSL", "--http1.1", "--resolve",
+             "bin.equinox.io:443:75.2.60.68", "-o", "ngrok.tgz",
+             "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz"],
+        ]
+        for cmd in sources:
+            result = run(cmd, capture_output=True)
+            fetched = (result.returncode == 0 and os.path.exists("ngrok.tgz")
+                       and os.path.getsize("ngrok.tgz") > 10_000_000)
+            if fetched:
+                break
+        if fetched:
+            run(["tar", "xzf", "ngrok.tgz", "ngrok"], check=True)
+        else:
+            attached = "/kaggle/input/ngrok-binary/ngrok"
+            tarball = "/kaggle/input/ngrok-binary/ngrok-v3-stable-linux-amd64.tgz"
+            if os.path.exists(attached):
+                shutil.copy(attached, "ngrok")
+            elif os.path.exists(tarball):
+                run(["tar", "xzf", tarball, "ngrok"], check=True)
+            else:
+                log("FATAL=no ngrok binary and no attached dataset")
+                return 1
         os.chmod("ngrok", 0o755)
     token, source = secret_token()
     log("ngrok token source:", source)
@@ -90,7 +118,7 @@ def main() -> int:
     cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server",
            "--model", MODEL, "--served-model-name", MODEL,
            "--host", "127.0.0.1", "--port", str(PORT),
-           "--api-key", PILOT_API_KEY, "--dtype", "float16",
+           "--api-key", api_key, "--dtype", "float16",
            "--max-model-len", "8192", "--gpu-memory-utilization", "0.90"]
     if gpu_count >= 2:
         cmd += ["--tensor-parallel-size", "2"]
@@ -100,7 +128,7 @@ def main() -> int:
 
     def models_ok() -> bool:
         request = urllib.request.Request(
-            models_url, headers={"Authorization": f"Bearer {PILOT_API_KEY}"})
+            models_url, headers={"Authorization": f"Bearer {api_key}"})
         try:
             with urllib.request.urlopen(request, timeout=5) as reply:
                 return reply.status == 200
@@ -160,7 +188,7 @@ def main() -> int:
     def external_ok() -> bool:
         request = urllib.request.Request(
             public.rstrip("/") + "/v1/models",
-            headers={"Authorization": f"Bearer {PILOT_API_KEY}",
+            headers={"Authorization": f"Bearer {api_key}",
                      "ngrok-skip-browser-warning": "true"})
         try:
             with urllib.request.urlopen(request, timeout=20) as reply:
