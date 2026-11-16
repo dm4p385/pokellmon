@@ -83,7 +83,10 @@ def main() -> None:
     def record(name: str, ok: bool, key: str) -> None:
         nonlocal passed
         passed = passed and ok
-        lines.append(f"{name}: {'PASS' if ok else 'FAIL'}  {key}")
+        status = f"{name}: {'PASS' if ok else 'FAIL'}"
+        if key:
+            status += f"  {key}"
+        lines.append(status)
 
     if not (STATES / "synth_menu.state").exists():
         code, out = run("spike/make_fixtures.py")
@@ -130,7 +133,7 @@ def main() -> None:
 
     if args.full:
         code, out = run("spike/route_feed.py", timeout=1500)
-        line = key_line(out, r"^model calls needed")
+        line = key_line(out, r"^action decisions")
         record("route_feed", code == 0 and "H5 route: PASS" in out, line)
         code, out = run("spike/replay_route.py", timeout=900)
         line = key_line(out, r"^checks:")

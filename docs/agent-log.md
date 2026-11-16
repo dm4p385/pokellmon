@@ -28,6 +28,42 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-16: Step 4, H7 planner triggers and the stall rule
+
+**Status:** done
+
+**What I did:** Added `src/pokellmon/triggers.py` with the pure trigger rules, the stall signature and the `StallGuard`, added a `whiteout` progress event, and wired trigger detection into the runner. Triggers are detected after a step and the planner is called at the start of the next step, so the planner sees the action's result. The trigger values are `start`, `subgoal done`, `step failed twice`, `stall`, `whiteout` and the new `progress`; the plan schema, system text and tool schema are unchanged. The step log records the primary trigger, every exact reason, the trigger step, the adopted plan and `stalled`. Memory saves the trigger state; replay consumes recorded `planner_plan` values in order. Added `spike/trigger_check.py` and wired it into `spike/check_all.py`; updated the runner, route-feed and live checks for the new fields and planner calls.
+
+**What I verified:**
+- `spike/trigger_check.py` prints `H7 triggers: PASS` and writes `spike/trigger_check.txt`. It covers: hard-only subgoal done with the advisory untouched; same target failed twice; 4-in-12 stall versus three repeats and twelve distinct decisions; whiteout versus a normal battle end and the voluntary-Centre exclusion; new badge, key item plus new map, journal instruction versus ordinary text/item; two stall replans without progress stalled and with progress not stalled; runner-level start, subgoal done, failed-twice, one-stall and two-stall cases; a normal recorded route window (steps 2 to 79) with no stall or repeated-target trigger; and the recorded forest retry segment (steps 1279 to 1311) firing `stall: signature 1dc03fdc... x4 in 12` with two repeated `walk_to_map@1,0:Route 2 Forest North Gate` failures.
+- The 18-step runner scenario replans at step 2 (`progress`, `new map: map 5,3`), step 9 (`subgoal done` `Get OAK'S PARCEL` plus `new key item: OAK'S PARCEL`) and step 17 (`progress`, `new map: Route 1`); 3 replans, replay and memory continuation identical, final hash `7eba6ee75c1bafc3...`.
+- The 1,394-call route: 192 action decisions plus 38 planner calls = 230 model calls needed, 0 made, 0 model tokens; 815 rendered prompts and 559,418 rendered prompt tokens; final Pewter Gym `(6, 6)` level 14 HP 38, RAM `8b6b57c1d727bc10...`, identical to the recorded end. Trigger reasons: 21 `subgoal done`, 12 `progress`, 3 `stall`, 1 `step failed twice`; no stall-to-stalled because progress intervened. The three stalls are at steps 1043, 1297 and 1332.
+- `spike/check_all.py --full` on 2026-11-16 at 12:25: `commit: a062efd`, `tree: 7c003ed18c9c10b104907a6d90d1d2c02e108475`, `code_clean: True`, every check PASS including `trigger_check: PASS  H7 triggers: PASS`, `route_feed: PASS` (detail in `spike/route_feed.txt`: 192 action decisions, 38 planner calls, 230 model calls needed, 0 made, 0 model tokens) and the route replay with map, position, flags, level, HP and RAM all True, `summary: PASS`.
+
+**What I guessed or did not verify:**
+- There is no saved state inside a Pokémon Center, so the whiteout case relabels a recorded healed state to the Viridian Centre map; the call-context exclusion is a heuristic. A whiteout inside a tool call is not a before/after battle transition; the call rule covers a Centre entry during a non-Centre call.
+- Stall and repeated-target history use model-tool decisions only, not auto text, raw waits or the executor `face`. This matches the model's decisions but is a definition choice.
+- The route feed summary reports 38 planner calls but 37 planner rows because the final pending trigger is consumed before the scripted policy exhausts; no step follows for the last planner row.
+- The progress rule is conservative: new badges, key items/TMs, first-visit maps and journal instructions only; ordinary items and text do not replan.
+- A stalled run continues until the budget; it is not stopped. No budget test exercises a stalled run.
+- The planner prompt gains a `progress` trigger value; the plan and prompt text are unchanged.
+- The trigger checks use recorded states and a recorded route segment; they are not a live model run.
+
+**Surprises:**
+- The first route feed reported ten false whiteouts: the Centre's map name is `Viridian Pokemon Center` while the heal call says `walk_to_map("Viridian City Pokemon Center")`. Resolving the target map through `maps.resolve` fixed it.
+- Counting raw waits and executor `face` as decisions made the grind look like a stall. Restricting the history to model-tool decisions removed the false positives and kept the real forest-retry stall.
+- The route has a real repeated-failure and stall sequence in the forest retry, so the negative and positive cases are both recorded evidence.
+
+**Decisions I need from the user:** none.
+
+**Files changed:**
+- Code: `src/pokellmon/triggers.py`, `src/pokellmon/progress.py`, `src/pokellmon/runner.py`, `src/pokellmon/policy.py`, `src/pokellmon/prompts.py`.
+- Checks/evidence: `spike/trigger_check.py`, `spike/trigger_check.txt`, `spike/runner_check.py`, `spike/runner_check.txt`, `spike/live_check.py`, `spike/live_check.txt`, `spike/route_feed.py`, `spike/route_feed.txt`, `spike/check_all.py`, `spike/check_results.txt`.
+- Docs: `spike/FINDINGS.md`, `docs/agent-log.md`.
+- `STATUS.md`, `CLAUDE.md`, `docs/milestones.md`, `docs/situation-spec.md`, `docs/handoff-roadmap.md`, `docs/harness-spec.md`, `docs/design/` and `docs/step2-memory-and-prompt-plan.md` were not edited.
+
+**Next, if told to continue:** Step 5, H6 oracle to Gate 1.
+
 ## 2026-11-16: Step 3b, live view with audio, panels and replay
 
 **Status:** done
