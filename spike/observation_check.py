@@ -153,6 +153,46 @@ def main() -> None:
     ok = ok and hint_ok and planner_ok and varied_ok and few_ok and cap_ok
     print(f"loop hint: repeated={hint_ok} planner_clean={planner_ok} "
           f"varied={varied_ok} few={few_ok} capped={cap_ok}")
+
+    # A1/A2: truthful exits and remembered edge facts.
+    from pokellmon.navigation import Navigator
+    emu.load_state("pallet_town")
+    emu.step(4)
+    nav = Navigator(emu)
+    nav.walk_to(7, 14)
+    state = read_state(emu)
+    world = WorldMemory()
+    world.update(state)
+    key = (3, 0)
+    world.seen.setdefault(key, set()).update({(x, 19) for x in range(7, 11)})
+    world.update(state)
+    water_obs = Observation.from_state(state, world, Journal(), 0)
+    water_ok = ("south edge: water (can't cross)" in water_obs.local_map
+                and "down ->" not in water_obs.local_map)
+    known_ok = "Pallet Town: south edge water" in water_obs.known
+    world.seen[key].update({(12, 0), (13, 0)})
+    world.update(state)
+    north_obs = Observation.from_state(state, world, Journal(), 0)
+    north_ok = "up -> unvisited exit" in north_obs.local_map
+    restored = WorldMemory.from_dict(world.to_dict())
+    restored_obs = Observation.from_state(state, restored, Journal(), 0)
+    roundtrip_ok = ("Pallet Town: south edge water" in restored_obs.known
+                    and "south edge: water (can't cross)"
+                    in restored_obs.local_map)
+    emu.load_state("route_06_viridian")
+    emu.step(4)
+    viridian_state = read_state(emu)
+    viridian_world = WorldMemory().update(viridian_state)
+    viridian_obs = Observation.from_state(
+        viridian_state, viridian_world, Journal(), 0)
+    exits_line = next((line for line in viridian_obs.local_map.splitlines()
+                       if line.startswith("exits:")), "")
+    viridian_ok = " -> " in exits_line
+    ok = (ok and water_ok and known_ok and north_ok and roundtrip_ok
+          and viridian_ok)
+    print(f"edge facts: water={water_ok} known={known_ok} "
+          f"north={north_ok} roundtrip={roundtrip_ok} "
+          f"viridian={viridian_ok} [{exits_line}]")
     print("H3 observation:", "PASS" if ok else "FAIL")
     if not ok:
         raise SystemExit(1)

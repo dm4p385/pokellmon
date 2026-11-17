@@ -2,6 +2,11 @@
 
 import re
 
+# Known map-edge connections whose destination is water and whose early map
+# data is not in MAPS. Pallet Town's south edge is Route 21 (the sea); the
+# game blocks it, so it is a fact, not an exit.
+WATER_CONNECTIONS = {((3, 0), "down"): "Route 21"}
+
 MAPS = {
     (1, 0): {
         'name': 'Viridian Forest',

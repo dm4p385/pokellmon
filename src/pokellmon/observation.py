@@ -134,6 +134,10 @@ class Observation:
         if plan_obj is not None:
             subgoals = [subgoal.text for subgoal in plan_obj.subgoals]
             plan = list(plan_obj.steps)
+        local_map = world.render(state)
+        known = [f"Visited: {', '.join(visited)}",
+                 "Tried and failed here: " + ("; ".join(tried) if tried else "none")]
+        known.extend(world.edge_fact_lines(state))
         return cls(
             goal=GOAL,
             subgoals=subgoals or [],
@@ -145,9 +149,8 @@ class Observation:
             party=party,
             bag=bag,
             badges=badges,
-            local_map=world.render(state),
-            known=[f"Visited: {', '.join(visited)}",
-                   "Tried and failed here: " + ("; ".join(tried) if tried else "none")],
+            local_map=local_map,
+            known=known,
             failures=tried,
             journal=text_read,
             recent=(recent or [])[-6:],

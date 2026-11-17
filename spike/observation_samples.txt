@@ -1,10 +1,10 @@
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 total cap 2150
 
 ### route_00_bedroom (free)
 tokens {'system': 299, 'goal': 33, 'situation': 24, 'local_map': 158, 'known': 16, 'journal': 3, 'recent': 37} total 576
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -69,7 +69,7 @@ advance() -> ok
 ### route_06_viridian (navigation)
 tokens {'system': 299, 'goal': 33, 'situation': 36, 'local_map': 158, 'known': 19, 'journal': 3, 'recent': 37} total 590
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -134,7 +134,7 @@ advance() -> ok
 ### debug_grind5 (forest)
 tokens {'system': 299, 'goal': 33, 'situation': 46, 'local_map': 155, 'known': 16, 'journal': 3, 'recent': 37} total 594
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -199,7 +199,7 @@ advance() -> ok
 ### debug_after_brock (gym)
 tokens {'system': 299, 'goal': 33, 'situation': 49, 'local_map': 151, 'known': 14, 'journal': 3, 'recent': 37} total 592
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -264,7 +264,7 @@ advance() -> ok
 ### wild_menu (battle menu)
 tokens {'system': 282, 'goal': 33, 'situation': 46, 'local_map': 156, 'known': 14, 'journal': 3, 'recent': 37} total 577
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -330,7 +330,7 @@ advance() -> ok
 ### battle_moves (move list)
 tokens {'system': 243, 'goal': 33, 'situation': 47, 'local_map': 172, 'known': 14, 'journal': 3, 'recent': 37} total 555
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -393,7 +393,7 @@ advance() -> ok
 ### battle_text (battle text)
 tokens {'system': 242, 'goal': 33, 'situation': 45, 'local_map': 172, 'known': 14, 'journal': 12, 'recent': 37} total 561
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -458,7 +458,7 @@ advance() -> ok
 ### sign_open (dialogue)
 tokens {'system': 242, 'goal': 33, 'situation': 24, 'local_map': 174, 'known': 15, 'journal': 17, 'recent': 37} total 548
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -522,7 +522,7 @@ advance() -> ok
 ### dialogue_yesno (choice)
 tokens {'system': 244, 'goal': 33, 'situation': 35, 'local_map': 152, 'known': 14, 'journal': 19, 'recent': 37} total 538
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -586,7 +586,7 @@ advance() -> ok
 ### menu_start (menu)
 tokens {'system': 234, 'goal': 33, 'situation': 165, 'local_map': 156, 'known': 18, 'journal': 3, 'recent': 37} total 651
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from .maps import MAPS
+from .maps import MAPS, WATER_CONNECTIONS
 
 WINDOW_LEFT = 7
 WINDOW_RIGHT = 7
@@ -18,6 +18,8 @@ WINDOW_WIDTH = WINDOW_LEFT + WINDOW_RIGHT + 1
 WINDOW_HEIGHT = WINDOW_UP + WINDOW_DOWN + 1
 DIRS = ((0, -1), (0, 1), (-1, 0), (1, 0))
 WALKABLE = {".", "G", "D", "I"}
+DIRECTION_WORDS = {"up": "north", "down": "south",
+                   "left": "west", "right": "east"}
 
 
 class WorldMemory:
@@ -26,6 +28,8 @@ class WorldMemory:
         self.objects: dict[tuple[int, int], dict[tuple[int, int], str]] = {}
         self.dynamic: dict[tuple[int, int], dict[tuple[int, int], str]] = {}
         self.visited: set[tuple[int, int]] = set()
+        # Seen map-edge facts: {map key: {"south": "water", ...}}.
+        self.edge_facts: dict[tuple[int, int], dict[str, str]] = {}
         self.last: dict | None = None
 
     @staticmethod
@@ -75,8 +79,42 @@ class WorldMemory:
             if tile in visible_set:
                 dynamic[tile] = "npc"
         self.dynamic[key] = dynamic
+        self._update_edge_facts(state, mapdata, seen)
         self.last = state
         return self
+
+    @staticmethod
+    def _usable_edge(mapdata: dict, tile: tuple[int, int]) -> bool:
+        x, y = tile
+        if mapdata["collision"][y][x] == "1":
+            return False
+        return mapdata["terrain"][y][x] in WALKABLE
+
+    def _update_edge_facts(self, state: dict, mapdata: dict,
+                           seen: set[tuple[int, int]]) -> None:
+        """Remember seen edges that cannot be crossed; drop the fact if usable."""
+        key = self.key(state)
+        facts = self.edge_facts.setdefault(key, {})
+        for connection in mapdata["connections"]:
+            tiles = self._connection_tiles(mapdata, connection)
+            seen_tiles = [tile for tile in tiles if tile in seen]
+            if not seen_tiles:
+                continue
+            word = DIRECTION_WORDS[connection["direction"]]
+            if (key, connection["direction"]) in WATER_CONNECTIONS:
+                facts[word] = "water"
+            elif any(self._usable_edge(mapdata, tile) for tile in seen_tiles):
+                facts.pop(word, None)
+            else:
+                water = any(mapdata["terrain"][y][x] == "W"
+                            for x, y in seen_tiles)
+                facts[word] = "water" if water else "blocked"
+
+    def edge_fact_lines(self, state: dict) -> list[str]:
+        key = self.key(state)
+        facts = self.edge_facts.get(key, {})
+        return [f"{state['map_name']}: {word} edge {kind}"
+                for word, kind in sorted(facts.items())]
 
     def is_seen(self, state: dict, x: int, y: int) -> bool:
         return (x, y) in self.seen.get(self.key(state), set())
@@ -112,6 +150,9 @@ class WorldMemory:
                                               for tile, kind in values.items()}
                         for key, values in self.dynamic.items()},
             "visited": [list(key) for key in sorted(self.visited)],
+            "edge_facts": {
+                self._key_text(key): dict(values)
+                for key, values in self.edge_facts.items()},
         }
 
     @classmethod
@@ -129,6 +170,9 @@ class WorldMemory:
                                   for tile, kind in values.items()}
             for key, values in data.get("dynamic", {}).items()}
         world.visited = {tuple(key) for key in data.get("visited", [])}
+        world.edge_facts = {
+            cls._key_tuple(key): dict(values)
+            for key, values in data.get("edge_facts", {}).items()}
         return world
 
     def percent(self, state: dict) -> float:
@@ -172,11 +216,21 @@ class WorldMemory:
             exits.append(f"warp {tile} -> {label}")
         for connection in mapdata["connections"]:
             tiles = self._connection_tiles(mapdata, connection)
-            if not any(tile in seen for tile in tiles):
+            seen_tiles = [tile for tile in tiles if tile in seen]
+            if not seen_tiles:
                 continue
-            target = connection["to"]
-            label = MAPS.get(target, {}).get("name") if target in self.visited else "unvisited exit"
-            exits.append(f"{connection['direction']} -> {label}")
+            word = DIRECTION_WORDS[connection["direction"]]
+            if (key, connection["direction"]) in WATER_CONNECTIONS:
+                exits.append(f"{word} edge: water (can't cross)")
+                continue
+            if any(self._usable_edge(mapdata, tile) for tile in seen_tiles):
+                target = connection["to"]
+                label = (MAPS.get(target, {}).get("name")
+                         if target in self.visited else "unvisited exit")
+                exits.append(f"{connection['direction']} -> {label}")
+                continue
+            kind = self.edge_facts.get(key, {}).get(word, "blocked")
+            exits.append(f"{word} edge: {kind} (can't cross)")
         return exits
 
     def frontier(self, state: dict, limit: int = 5) -> list[tuple[int, int, int]]:

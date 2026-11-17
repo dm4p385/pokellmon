@@ -24,7 +24,7 @@ from .observation import Observation, estimate_tokens
 from .plan import CheckContext, Plan, Subgoal
 from .policy import Policy
 from .progress import progress_events
-from .prompts import PROMPT_VERSION
+from .prompts import PROMPT_VERSION, TOOL_SETS
 from .state import read_state
 from .tools import Tools
 from .triggers import (StallGuard, Trigger, action_signature, choose_primary,
@@ -901,6 +901,7 @@ class Runner:
             "start_ram_hash": self.start_ram_hash,
             "harness_commit": self.harness_commit,
             "prompt_version": PROMPT_VERSION,
+            "tools": {label: list(names) for label, names in TOOL_SETS.items()},
             "model": self.config.model,
             "adapter_hash": self.config.adapter_hash,
             "seed": self.config.seed,

@@ -1,0 +1,4 @@
+qwen_long3_bedroom_t0: walk_to=223 frontier=0 (0.0%) recent=12 (5.4%) dist={'0': 1, '1': 121, '2': 98, '3+': 2}
+qwen_long3_rival_t0: walk_to=174 frontier=1 (0.6%) recent=152 (87.4%) dist={'1': 171, '2': 1, '3+': 1}
+qwen_long3_viridian_t0: walk_to=117 frontier=2 (1.7%) recent=114 (97.4%) dist={'3+': 1, '1': 115}
+qwen_long4_rival_t0: walk_to=163 frontier=1 (0.6%) recent=69 (42.3%) dist={'1': 136, '2': 18, '3+': 7, '0': 1}

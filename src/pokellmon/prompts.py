@@ -6,7 +6,7 @@ the Observation fields; it names no place, item or character from a walkthrough.
 
 from __future__ import annotations
 
-PROMPT_VERSION = "0.4-provisional"
+PROMPT_VERSION = "0.5-provisional"
 GOAL = "Earn your first gym badge."
 STRATEGY_MAX_CHARS = 400
 MAX_SUBGOALS = 5

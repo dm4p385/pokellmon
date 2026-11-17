@@ -1,4 +1,4 @@
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 total cap 2150
 
 executor and planner token counts per block (characters/4):
@@ -127,7 +127,7 @@ H4 prompts: PASS
 ### route_00_bedroom (free)
 tokens {'system': 299, 'goal': 91, 'situation': 24, 'local_map': 158, 'known': 16, 'journal': 3, 'recent': 37} total 634
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -195,7 +195,7 @@ advance() -> ok
 ### route_00_bedroom (free, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 45, 'known': 16, 'journal': 3, 'recent': 37} total 585
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -253,7 +253,7 @@ advance() -> ok
 ### route_06_viridian (navigation)
 tokens {'system': 299, 'goal': 91, 'situation': 36, 'local_map': 158, 'known': 19, 'journal': 3, 'recent': 37} total 648
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -321,7 +321,7 @@ advance() -> ok
 ### route_06_viridian (navigation, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 57, 'known': 19, 'journal': 3, 'recent': 37} total 600
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -379,7 +379,7 @@ advance() -> ok
 ### debug_grind5 (forest)
 tokens {'system': 299, 'goal': 91, 'situation': 46, 'local_map': 155, 'known': 16, 'journal': 3, 'recent': 37} total 652
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -447,7 +447,7 @@ advance() -> ok
 ### debug_grind5 (forest, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 67, 'known': 16, 'journal': 3, 'recent': 37} total 606
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -505,7 +505,7 @@ advance() -> ok
 ### debug_after_brock (gym)
 tokens {'system': 299, 'goal': 91, 'situation': 49, 'local_map': 151, 'known': 14, 'journal': 3, 'recent': 37} total 650
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -573,7 +573,7 @@ advance() -> ok
 ### debug_after_brock (gym, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 70, 'known': 14, 'journal': 3, 'recent': 37} total 608
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -631,7 +631,7 @@ advance() -> ok
 ### wild_menu (battle menu)
 tokens {'system': 282, 'goal': 91, 'situation': 46, 'local_map': 156, 'known': 14, 'journal': 3, 'recent': 37} total 635
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -700,7 +700,7 @@ advance() -> ok
 ### wild_menu (battle menu, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 65, 'known': 14, 'journal': 3, 'recent': 37} total 603
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -759,7 +759,7 @@ advance() -> ok
 ### battle_moves (move list)
 tokens {'system': 243, 'goal': 91, 'situation': 47, 'local_map': 172, 'known': 14, 'journal': 3, 'recent': 37} total 613
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -825,7 +825,7 @@ advance() -> ok
 ### battle_moves (move list, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 55, 'known': 14, 'journal': 3, 'recent': 37} total 593
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -884,7 +884,7 @@ advance() -> ok
 ### battle_text (battle text)
 tokens {'system': 242, 'goal': 91, 'situation': 45, 'local_map': 172, 'known': 14, 'journal': 12, 'recent': 37} total 619
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -952,7 +952,7 @@ advance() -> ok
 ### battle_text (battle text, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 53, 'known': 14, 'journal': 12, 'recent': 37} total 600
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -1013,7 +1013,7 @@ advance() -> ok
 ### sign_open (dialogue)
 tokens {'system': 242, 'goal': 91, 'situation': 24, 'local_map': 174, 'known': 15, 'journal': 17, 'recent': 37} total 606
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -1080,7 +1080,7 @@ advance() -> ok
 ### sign_open (dialogue, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 32, 'known': 15, 'journal': 17, 'recent': 37} total 585
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -1140,7 +1140,7 @@ advance() -> ok
 ### dialogue_yesno (choice)
 tokens {'system': 244, 'goal': 91, 'situation': 35, 'local_map': 152, 'known': 14, 'journal': 19, 'recent': 37} total 597
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -1207,7 +1207,7 @@ advance() -> ok
 ### dialogue_yesno (choice, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 44, 'known': 14, 'journal': 19, 'recent': 37} total 597
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -1267,7 +1267,7 @@ advance() -> ok
 ### menu_start (menu)
 tokens {'system': 234, 'goal': 91, 'situation': 165, 'local_map': 156, 'known': 18, 'journal': 3, 'recent': 37} total 709
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -1330,7 +1330,7 @@ advance() -> ok
 ### menu_start (menu, planner, trigger start)
 tokens {'system': 388, 'goal': 91, 'situation': 168, 'known': 18, 'journal': 3, 'recent': 37} total 710
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You plan for an agent playing Pokemon FireRed through tools. You do not press buttons; you write the plan the executor follows.
 Reply with one JSON object and nothing else: {"strategy": "...", "subgoals": [{"text": "...", "check": "reach_new_map"}], "plan": ["...", "..."]}
@@ -1385,7 +1385,7 @@ advance() -> ok
 ### lab_parcel_received (specific post-parcel plan)
 tokens {'system': 299, 'goal': 84, 'situation': 37, 'local_map': 165, 'known': 14, 'journal': 3, 'recent': 3} total 610
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
@@ -1448,7 +1448,7 @@ Tried and failed here: none
 ### debug_brock_done (advisory and hard subgoals)
 tokens {'system': 299, 'goal': 55, 'situation': 49, 'local_map': 152, 'known': 14, 'journal': 3, 'recent': 3} total 580
 
-prompt_version 0.4-provisional
+prompt_version 0.5-provisional
 
 You play Pokemon FireRed through tools, one decision at a time.
 Reply with exactly one tool call, for example walk_to(12, 27), and nothing else.
