@@ -132,8 +132,7 @@ def main() -> int:
            "--model", model_path, "--served-model-name", MODEL,
            "--host", "127.0.0.1", "--port", str(PORT),
            "--api-key", api_key, "--dtype", "float16",
-           "--max-model-len", "8192", "--gpu-memory-utilization", "0.90",
-           "--timeout-keep-alive", "75"]
+           "--max-model-len", "8192", "--gpu-memory-utilization", "0.90"]
     if gpu_count >= 2:
         cmd += ["--tensor-parallel-size", "2"]
     # Text-only inference: do not profile or cache the vision encoder.
