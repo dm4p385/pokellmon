@@ -33,6 +33,7 @@ import urllib.error
 import urllib.request
 
 MODEL = "Qwen/Qwen3.5-4B"
+LOCAL_MODEL = "/kaggle/input/pokellmon-qwen35-4b"
 PORT = 8000
 SERVE_SECONDS = 40 * 60
 # 0.34.0 failed engine init on T4 until flashinfer's JIT could link the
@@ -124,8 +125,11 @@ def main() -> int:
         capture_output=True)
 
     log("STAGE vllm")
+    model_path = (LOCAL_MODEL if os.path.exists(
+        os.path.join(LOCAL_MODEL, "config.json")) else MODEL)
+    log("model source:", model_path)
     cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server",
-           "--model", MODEL, "--served-model-name", MODEL,
+           "--model", model_path, "--served-model-name", MODEL,
            "--host", "127.0.0.1", "--port", str(PORT),
            "--api-key", api_key, "--dtype", "float16",
            "--max-model-len", "8192", "--gpu-memory-utilization", "0.90",
