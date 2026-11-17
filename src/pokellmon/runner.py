@@ -607,6 +607,7 @@ class Runner:
             "raw": getattr(self.policy, "last_raw", "")
                        or self.plan.to_dict().__repr__(),
             "rejected": getattr(self.policy, "rejected", ""),
+            "repaired": bool(getattr(self.policy, "last_repaired", False)),
             "plan": self.plan.to_dict(),
             "trigger": primary.planner_value,
             "reasons": reasons,
@@ -790,6 +791,7 @@ class Runner:
             row["planner_latency_ms"] = self.pending_planner["latency_ms"]
             row["planner_raw"] = self.pending_planner["raw"]
             row["planner_rejected"] = self.pending_planner.get("rejected", "")
+            row["planner_repaired"] = self.pending_planner.get("repaired", False)
             row["planner_idle_frames"] = planner_idle_frames
             row["planner_plan"] = self.pending_planner.get("plan")
         self.recent_calls.append({"step": step, "call": call,

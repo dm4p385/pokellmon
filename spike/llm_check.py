@@ -193,12 +193,20 @@ def policy_checks(server: FakeServer, check: Check) -> None:
                     subgoals=[], steps=[])
     obs_with_plan = fake_obs()
     obs_with_plan.plan_obj = previous
-    server.replies = ["not json"]
+    server.replies = ["not json", "still not json"]
     plan = policy.plan(obs_with_plan)
     check.add("invalid planner keeps the old plan",
               plan is previous and policy.rejected.startswith("error:")
-              and policy.last_raw == "not json",
+              and policy.last_raw == "still not json",
               f"same={plan is previous} rejected={policy.rejected!r}")
+
+    server.replies = ["not json", json.dumps(VALID_PLAN)]
+    repaired = policy.plan(fake_obs())
+    check.add("planner repair turn",
+              isinstance(repaired, Plan) and policy.rejected == ""
+              and getattr(policy, "last_repaired", False),
+              f"repaired={getattr(policy, 'last_repaired', False)} "
+              f"subgoals={[s.check for s in repaired.subgoals]}")
 
     bad = LLMPolicy("http://127.0.0.1:1/v1", KEY, "m", timeout=2)
     try:

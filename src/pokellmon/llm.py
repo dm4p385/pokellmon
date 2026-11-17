@@ -185,6 +185,7 @@ class LLMPolicy(Policy):
     def plan(self, obs: Observation) -> Plan:
         self.rejected = ""
         self.last_raw = ""
+        self.last_repaired = False
         self.last_tokens_in = 0
         self.last_tokens_out = 0
         prompt = self.planner_prompt or obs.render_planner("start").text
@@ -192,9 +193,23 @@ class LLMPolicy(Policy):
         self.last_raw = text
         labels = {item["label"]
                   for item in (getattr(obs, "point_items", None) or [])}
-        plan, error = validate_planner_output(
-            text, named=named_places(obs), labels=labels,
-            trigger=self.planner_trigger, previous=obs.plan_obj)
+
+        def parse(reply: str):
+            return validate_planner_output(
+                reply, named=named_places(obs), labels=labels,
+                trigger=self.planner_trigger, previous=obs.plan_obj)
+
+        plan, error = parse(text)
+        if error is not None:
+            # One repair turn: hand the rejection back, same rules.
+            repair = (f"{prompt}\n\n== REJECTED ==\n{error}\n"
+                      "Reply again with one JSON object. Fix only what the "
+                      "error names and change nothing else.")
+            reply = self._chat(repair,
+                               max_new_tokens=self.planner_max_new_tokens)
+            self.last_repaired = True
+            self.last_raw = reply
+            plan, error = parse(reply)
         if error is not None:
             self.rejected = error
             if obs.plan_obj is not None:
