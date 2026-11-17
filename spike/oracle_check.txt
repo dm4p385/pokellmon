@@ -12,10 +12,10 @@ field list: take_unvisited_exit    PASS fields=['known', 'local_map', 'location'
 field list: take_visited_exit      PASS fields=['known', 'local_map', 'location', 'position', 'situation'] accessed=['location', 'situation'] rendered=True markers=True
 field list: plan                   PASS accessed=['goal'] rendered=True
 scripted rule marks                PASS scripted=['grind_after_loss', 'raw_recovery_step']; D7 scripts are marked in the log
-Gate 1 Viridian through runner     PASS steps=103 final=Viridian City H3=True C8=True stalled=False hash=57e4e4ba23cae129
+Gate 1 Viridian through runner     PASS steps=104 final=Viridian City H3=True C8=True stalled=False hash=99831f686fa6515e
 D7 scripted steps marked           PASS scripted_rows=84 first=walk_to_map("Player's house 1F")
 no-cue steps marked                PASS no_cue_rows=2 examples=['walk_to_map("Route 1")', 'walk_to_map("Viridian City")']
-generic rule provenance            PASS generic_rows=19 rules=['explore_frontier', 'take_visited_exit']
-Gate 1 replay same RAM hash        PASS rows=103 hash=57e4e4ba23cae129 mismatches=[]
+generic rule provenance            PASS generic_rows=20 rules=['explore_frontier', 'take_visited_exit']
+Gate 1 replay same RAM hash        PASS rows=104 hash=99831f686fa6515e mismatches=[]
 
 H6 oracle: PASS

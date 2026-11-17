@@ -28,6 +28,39 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-18: Part A, truthful exits and remembered edge facts (0.5)
+
+**Status:** done
+
+**What I did:** A1: `WorldMemory.exits_seen` now lists a map-edge connection only when a seen edge tile is walkable/usable; otherwise it shows a fact (`south edge: water (can't cross)` / `blocked`) and keeps the fact in `edge_facts`. Pallet Town's down connection is Route 21 water (`(3,39)`, not in the early `MAPS` set) and the game blocks the step; it is encoded as a known water connection so the prompt no longer advertises a false exit. A2: `edge_facts` persist in `WorldMemory.to_dict`/`from_dict`, appear in `KNOWN` as `Pallet Town: south edge water`, and are removed when a usable edge tile is seen. A3: the live manifest records `sampling` with `thinking: false` and `chat_template_kwargs: {enable_thinking: false}`; 0 of 165 raw and 0 of 165 planner raw replies contain `<think`. A4: computed the frontier-vs-recent-target table from the four pilot logs. A5: removed the local secret paths from `docs/base-qwen-analysis.md` section 9. A6: added the harness rule to `docs/harness-spec.md` section 6, bumped `prompt_version` to `0.5-provisional`, and added the tool set to every run manifest.
+
+**What I verified:**
+- `spike/observation_check.py`: `H3 observation: PASS`; new checks print `edge facts: water=True known=True north=True roundtrip=True viridian=True [exits: down -> unvisited exit]`. Pallet Town at `(7,14)` has `south edge: water (can't cross)` and no `down -> unvisited exit`; the north edge still lists `up -> unvisited exit`; Viridian still lists a walkable `down -> unvisited exit`; `WorldMemory.to_dict`/`from_dict` keeps the water fact (save/load/revisit).
+- A1 source fact: from `states/pallet_town.state`, walking to `(6,19)` and stepping down returns `blocked`; the destination `(3,39)` is Route 21, absent from `MAPS`.
+- A3: `states/pilot/qwen_long4_rival_t0_manifest.json` sampling is `{"chat_template_kwargs": {"enable_thinking": false}, "max_new_tokens": 64, "planner_max_new_tokens": 400, "temperature": 0.0, "thinking": false, "top_p": 1.0}`; the 165 logged raw replies contain no `<think`; `spike/llm_check.txt` asserts the request body has `chat_template_kwargs {"enable_thinking": false}` and the ngrok header.
+- A4 (`spike/frontier_check.txt`):
+  - `qwen_long3_bedroom_t0`: 223 walk_to, 0 (0.0%) on a frontier tile, 12 (5.4%) on a last-two position; distance 1/2/3+ = 121/98/2.
+  - `qwen_long3_rival_t0`: 174, 1 (0.6%), 152 (87.4%); 171/1/1.
+  - `qwen_long3_viridian_t0`: 117, 2 (1.7%), 114 (97.4%); 115/0/1.
+  - `qwen_long4_rival_t0`: 163, 1 (0.6%), 69 (42.3%); 136/18/7.
+- `spike/check_all.py` (not `--full`) on 2026-11-18 at 01:59: `commit: 3468536`, `tree: 3c2ae02d4938a648aad756b15ecaf8ea2c01b6de`, `code_clean: True`, `full: False`, every check PASS including `observation_check: PASS H3 observation: PASS`, `runner_check: PASS H5 runner: PASS`, `llm_check: PASS H8 llm: PASS`, `summary: PASS`.
+
+**What I guessed or did not verify:**
+- Pallet's down connection is a known water connection (`WATER_CONNECTIONS` in `maps.py`) because `(3,39)` is not in `MAPS` and the game blocks the step. A future Surf state should let a usable edge override the fact; that is not built.
+- The A1 rule treats a connection as an exit when any seen edge tile is usable; the Pallet water special case overrides the land shore tiles, which are visible but not crossable.
+- A4 uses the log row's post-call position as the start for the next call and skips the first call's distance; the shares are over all executed `walk_to` calls.
+- A3 evidence is the fake-server request body plus the live manifest/raw log, not a packet capture of a live request.
+
+**Surprises:**
+- Pallet's south edge has walkable shore tiles at x=2-6 and 11-21; the game still blocks the step because Route 21 is water. The old `down -> unvisited exit` was not just a missing walkability check.
+- The two-tile loop is almost entirely a last-two-position return: 87–97% in the rival and Viridian runs, and 0–1.7% frontier targeting. The frontier line is not driving the choice.
+
+**Decisions I need from the user:** none for Part A. Part B sampling settings are already specified in the handoff; not started.
+
+**Files changed:** `src/pokellmon/maps.py`, `src/pokellmon/world.py`, `src/pokellmon/observation.py`, `src/pokellmon/prompts.py`, `src/pokellmon/runner.py`, `spike/observation_check.py`, `spike/observation_samples.txt`, `spike/prompt_samples.txt`, `spike/runner_check.txt`, `spike/frontier_check.txt`, `spike/check_results.txt`, `docs/harness-spec.md`, `docs/base-qwen-analysis.md`, `docs/agent-log.md`.
+
+**Next, if told to continue:** Part B, sampling at the Qwen model-card settings from `states/bedroom.state` (do not start here).
+
 ## 2026-11-17: Step 6, long base-Qwen runs and a working tunnel
 
 **Status:** done

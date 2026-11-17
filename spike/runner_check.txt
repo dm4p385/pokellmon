@@ -3,7 +3,7 @@ auto: steps=1 auto=1 model_calls=0 row=dialogue/advance()/'ok: advanced dialogue
 run: steps=18 auto=13 model_calls=0 needed=8 model_tokens=0/0 rendered_prompts=8 rendered_tokens=5141 replans=3 stalled=False map=Viridian City pos=[25, 39] hash=7eba6ee75c1bafc3
 run fields missing=[] progress=['map_change', 'new_item', 'new_journal', 'new_map', 'subgoal_done'] manifest=True events=True triggers=True ok=True
 replay: rows=18 hash=7eba6ee75c1bafc3 match=True mismatches=[] ok=True
-memory: saved=cc734765d548a9d3 step=6 continued=12 mismatches=[] hash=7eba6ee75c1bafc3 load=True ok=True
+memory: saved=d8b345fb90c20c1f step=6 continued=12 mismatches=[] hash=7eba6ee75c1bafc3 load=True ok=True
 memory status: hard done=True advisory done=False ok=True
 progress events (unit):
   new map          -> {'type': 'new_map', 'map': 'Viridian City', 'map_key': [2, 0]} ok=True
@@ -15,6 +15,6 @@ progress events (unit):
   hp change        -> {'type': 'hp_change', 'party': [{'slot': 1, 'name': 'BULBASAUR', 'before': 23, 'after': 15}]} ok=True
   level change     -> {'type': 'level_change', 'party': [{'slot': 1, 'name': 'BULBASAUR', 'before': 6, 'after': 7}]} ok=True
 frame hook: calls=12962 consecutive=True hash_match=True ok=True
-summary: {'steps': 18, 'model_calls': 0, 'model_calls_needed': 8, 'tokens_in': 0, 'tokens_out': 0, 'rendered_prompts': 8, 'rendered_prompt_tokens': 5141, 'auto_steps': 13, 'errors': 0, 'battles_won': 0, 'replans': 3, 'stall_replans': 0, 'whiteouts': 0, 'stalled': False, 'latency_ms': 0.023, 'avg_think_ms': 0, 'cost': 0.0, 'checkpoints': {'C0': False, 'C1': False, 'C2': False, 'C3': False, 'C4': True, 'C5': True, 'C6': False, 'C7': True, 'C8': True, 'C9': False, 'C10': False, 'C11': False, 'C12': False, 'C13': False, 'C14': False, 'H1': True, 'H2': True, 'H3': True, 'H4': False, 'H5': False, 'highest': 'C8'}, 'run_seconds': 4.8, 'stop_reason': 'policy exhausted', 'final_ram_hash': '7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b', 'final_map': 'Viridian City', 'final_position': [25, 39], 'final_level': 6, 'final_hp': 23, 'plan_hash': '03013d10404bcb486f6466367c1f118433613eccc1fede3588b9292a506a991b', 'log': '<repo>/states/runner_check/scenario.jsonl', 'manifest': '<repo>/states/runner_check/scenario_manifest.json'}
+summary: {'steps': 18, 'model_calls': 0, 'model_calls_needed': 8, 'tokens_in': 0, 'tokens_out': 0, 'rendered_prompts': 8, 'rendered_prompt_tokens': 5141, 'auto_steps': 13, 'errors': 0, 'battles_won': 0, 'replans': 3, 'stall_replans': 0, 'whiteouts': 0, 'stalled': False, 'latency_ms': 0.066, 'avg_think_ms': 0, 'cost': 0.0, 'checkpoints': {'C0': False, 'C1': False, 'C2': False, 'C3': False, 'C4': True, 'C5': True, 'C6': False, 'C7': True, 'C8': True, 'C9': False, 'C10': False, 'C11': False, 'C12': False, 'C13': False, 'C14': False, 'H1': True, 'H2': True, 'H3': True, 'H4': False, 'H5': False, 'highest': 'C8'}, 'run_seconds': 5.0, 'stop_reason': 'policy exhausted', 'final_ram_hash': '7eba6ee75c1bafc373f82c5688f0c3ec4e6a2c49b7231cdc394cc6257269536b', 'final_map': 'Viridian City', 'final_position': [25, 39], 'final_level': 6, 'final_hp': 23, 'plan_hash': '03013d10404bcb486f6466367c1f118433613eccc1fede3588b9292a506a991b', 'log': '<repo>/states/runner_check/scenario.jsonl', 'manifest': '<repo>/states/runner_check/scenario_manifest.json'}
 
 H5 runner: PASS
