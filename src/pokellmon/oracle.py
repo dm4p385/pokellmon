@@ -148,7 +148,7 @@ def parse_map(obs: Observation) -> MapView | None:
     exits: list[ExitView] = []
     frontier: list[tuple[int, int, int]] = []
     for line in lines[1:]:
-        row = re.match(r"^\s*(\d+)\s+((?:[.#?PGWIDNS]\s*)+)$", line)
+        row = re.match(r"^\s*(\d+)\s+((?:[.#?PGWIDNS*]\s*)+)$", line)
         if row:
             y = int(row.group(1))
             cells = row.group(2).split()
@@ -168,12 +168,14 @@ def parse_map(obs: Observation) -> MapView | None:
                 if connection:
                     exits.append(ExitView("connection", connection.group(2),
                                           direction=connection.group(1)))
-        elif line.startswith("frontier: "):
-            for item in line[len("frontier: "):].split("; "):
-                match = re.match(r"^\((\d+),(\d+)\) (\d+) steps$", item)
-                if match:
-                    frontier.append((int(match.group(1)), int(match.group(2)),
-                                     int(match.group(3))))
+    # Unexplored regions live in the POINTS block; one tile per direction.
+    for line in (obs.points or []):
+        match = re.match(
+            r"^E([NSEW])\s+unseen area (north|south|east|west)\s+"
+            r"(\d+) tiles\s+\((\d+), (\d+)\)$", line)
+        if match:
+            frontier.append((int(match.group(4)), int(match.group(5)),
+                             int(match.group(3))))
     return MapView(name, pos, seen, tiles, exits, frontier)
 
 
@@ -281,7 +283,7 @@ def rule_heal(policy: "OraclePolicy", obs: Observation) -> ToolCall | None:
                     continue
                 for dx, dy in ((0, 1), (0, -1), (-1, 0), (1, 0)):
                     tile = (x + dx, y + dy)
-                    if view.tiles.get(tile) in (".", "G", "I"):
+                    if view.tiles.get(tile) in (".", "G", "I", "*"):
                         target = (tile, (x, y), (dx, dy))
                         break
                 if target:
@@ -444,7 +446,7 @@ def rule_recover(policy: "OraclePolicy", obs: Observation) -> ToolCall | None:
     for direction, (dx, dy) in (("down", (0, 1)), ("up", (0, -1)),
                                 ("left", (-1, 0)), ("right", (1, 0))):
         tile = (obs.position[0] + dx, obs.position[1] + dy)
-        if view.tiles.get(tile) in (".", "G", "I", "D"):
+        if view.tiles.get(tile) in (".", "G", "I", "D", "*"):
             policy.last_scripted = True
             policy.last_no_cue = True
             return ToolCall("hold_step", [direction, 16])

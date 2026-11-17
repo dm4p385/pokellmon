@@ -35,8 +35,8 @@ from .world import WorldMemory
 
 ROOT = Path(__file__).resolve().parents[2]
 AUTO_SITUATIONS = {"dialogue", "battle"}
-MODEL_TOOLS = {"walk_to", "walk_to_map", "interact", "fight", "switch",
-               "use_item", "run", "choose"}
+MODEL_TOOLS = {"walk_to", "walk_to_map", "go_to", "talk_to", "explore",
+               "interact", "fight", "switch", "use_item", "run", "choose"}
 RAW_ACTIONS = {"wait", "hold_step", "press_a"}
 
 
@@ -127,8 +127,9 @@ class Runner:
         self.policy = policy
         self.config = config or RunConfig(policy_name=policy.name)
         self.tools = Tools(emu)
-        self.nav = Navigator(emu)
         self.world = WorldMemory()
+        self.nav = Navigator(emu, self.world,
+                             enforce_seen=policy.is_model)
         self.journal = Journal()
         self.initial_plan = (Plan.from_dict(initial_plan.to_dict())
                              if initial_plan is not None else None)
@@ -171,6 +172,7 @@ class Runner:
         self.replans = 0
         self.whiteouts = 0
         self.planner_suppressed = ""
+        self.new_tiles = 0
 
     # -- setup ------------------------------------------------------------
 
@@ -204,6 +206,7 @@ class Runner:
         data = json.loads(memory_path.read_text())
         self.emu.load_state_from(state_path)
         self.world = WorldMemory.from_dict(data["world"])
+        self.nav.world = self.world
         self.journal = Journal.from_dict(data["journal"])
         self.plan = Plan.from_dict(data["plan"]) if data.get("plan") else None
         self.initial_plan = (Plan.from_dict(data["plan"])
@@ -313,6 +316,7 @@ class Runner:
         self.pending_triggers = []
         self.pending_trigger_step = None
         self.planner_suppressed = ""
+        self.new_tiles = 0
 
     # -- loop -------------------------------------------------------------
 
@@ -443,7 +447,10 @@ class Runner:
         visited_before = set(self.world.visited)
         entry = self.journal.add(before, step)
         new_entries = [{"map": entry.map, "text": entry.text}] if entry else []
-        self.world.update(before)
+        seen_before = sum(len(tiles) for tiles in self.world.seen.values())
+        self.world.update(before, step)
+        self.new_tiles = (sum(len(tiles) for tiles in self.world.seen.values())
+                          - seen_before)
         situation = before["situation"]
 
         planner_called = False
@@ -562,9 +569,11 @@ class Runner:
         planner_obs = self._observation(state)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
+        self.policy.planner_trigger = primary.planner_value
         started = time.perf_counter()
         plan, idle = self._policy_call(self.policy.plan, planner_obs)
         latency = time.perf_counter() - started
+        self.policy.planner_trigger = ""
         self.counters.latency_ms += latency * 1000
         if plan is None:
             return False, 0
@@ -676,11 +685,19 @@ class Runner:
                            maps_at_plan=self.plan.maps_at_plan)
         return self.plan.refresh(ctx)
 
+    def _progress_line(self, state: dict) -> str:
+        key = (state["map_group"], state["map_num"])
+        first = self.world.first_visit.get(key, self.step)
+        badges = sum(1 for flag in state["badges"] if flag)
+        return (f"Progress: first visit {state['map_name']} (step {first}) · "
+                f"maps visited {len(self.world.visited)} · "
+                f"new tiles this step {self.new_tiles} · badges {badges}")
+
     def _observation(self, state: dict) -> Observation:
         return Observation.from_state(
             state, self.world, self.journal, self.step,
             recent=list(self.history), failures=self.failures,
-            plan_obj=self.plan)
+            plan_obj=self.plan, progress=self._progress_line(state))
 
     def _execute(self, call, situation: str) -> str:
         try:
@@ -700,7 +717,8 @@ class Runner:
                 self.emu.press("a")
                 self.emu.step(90)
                 return "ok: pressed A"
-            if call.name in ("walk_to", "walk_to_map", "interact", "face"):
+            if call.name in ("walk_to", "walk_to_map", "go_to", "talk_to",
+                             "explore", "interact", "face"):
                 return getattr(self.nav, call.name)(*call.args)
             if call.name in ("fight", "switch", "use_item", "run", "advance",
                              "choose"):

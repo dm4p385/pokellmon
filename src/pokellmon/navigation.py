@@ -9,10 +9,10 @@ from __future__ import annotations
 from collections import deque
 
 from .emu import Emu
-from .maps import MAPS, resolve
+from .maps import MAPS, WATER_CONNECTIONS, resolve
 from .state import read_state
 from .tools import Tools
-from .world import WorldMemory
+from .world import DIRECTION_WORDS, WorldMemory
 
 DIRS = {
     "up": (0, -1),
@@ -38,10 +38,14 @@ ENTRY_DIRECTION = {
 
 
 class Navigator:
-    def __init__(self, emu: Emu, world: WorldMemory | None = None) -> None:
+    def __init__(self, emu: Emu, world: WorldMemory | None = None,
+                 enforce_seen: bool = True) -> None:
         self.emu = emu
         self.tools = Tools(emu)
         self.world = world
+        # Model calls may only target seen tiles; recorded and oracle routes
+        # are walkthrough data and keep their scripted targets.
+        self.enforce_seen = enforce_seen
 
     def _state(self) -> dict:
         return read_state(self.emu)
@@ -216,7 +220,8 @@ class Navigator:
             return f"error: no map data for {state['map_name']}"
         if not (0 <= x < mapdata["width"] and 0 <= y < mapdata["height"]):
             return f"error: target ({x}, {y}) is outside the map"
-        if self.world is not None and not self.world.is_seen(state, x, y):
+        if (self.enforce_seen and self.world is not None
+                and not self.world.is_seen(state, x, y)):
             return f"error: target ({x}, {y}) has not been seen"
         warp = next((item for item in mapdata["warps"]
                      if (item["x"], item["y"]) == (x, y)), None)
@@ -409,6 +414,179 @@ class Navigator:
                 if step in ("battle", "choice"):
                     return f"error: movement interrupted by {step}"
         return f"error: no visible exit from {state['map_name']} to {name}"
+
+    # -- labelled verbs (D) ------------------------------------------------
+
+    def _point_list(self, state: dict) -> list[dict]:
+        if self.world is None:
+            self.world = WorldMemory().update(state)
+        return self.world.points(state)
+
+    @staticmethod
+    def _point_error(label: str, points: list[dict]) -> str:
+        valid = ", ".join(item["label"] for item in points) or "none"
+        return f"error: unknown label {label!r}; valid labels now: {valid}"
+
+    @staticmethod
+    def _wrong_kind(label: str, kind: str, wanted: str) -> str:
+        return (f"error: {label} is a {kind} point; {wanted} only takes "
+                f"{wanted.replace('_', ' ')} labels")
+
+    def _approach(self, point: dict) -> str:
+        """Walk to a walkable neighbour of the point, then face it."""
+        state = self._state()
+        mapdata = self._map(state)
+        if mapdata is None:
+            return f"error: no map data for {state['map_name']}"
+        tile = point["tile"]
+        extra = self._dynamic_objects(state)
+        warps = {(warp["x"], warp["y"]) for warp in mapdata["warps"]}
+        best = None
+        for direction, (dx, dy) in DIRS.items():
+            nx, ny = tile[0] - dx, tile[1] - dy
+            if not (0 <= nx < mapdata["width"] and 0 <= ny < mapdata["height"]):
+                continue
+            if mapdata["collision"][ny][nx] == "1":
+                continue
+            if (nx, ny) in mapdata["objects"] or (nx, ny) in extra:
+                continue
+            if (nx, ny) in warps:
+                continue
+            path = self._path(mapdata, (state["x"], state["y"]), (nx, ny), extra)
+            if path is None:
+                continue
+            key = (len(path), nx, ny)
+            if best is None or key < best[0]:
+                best = (key, direction, nx, ny)
+        if best is None:
+            return f"error: no way to stand next to {point['label']}"
+        _, direction, nx, ny = best
+        walked = self._walk_to_tile(mapdata, (nx, ny), extra)
+        if not walked.startswith("ok"):
+            return walked
+        faced = self.face(direction)
+        if not faced.startswith("ok"):
+            return faced
+        return f"ok: at ({nx}, {ny}) facing {direction}"
+
+    def _cross_exit(self, word: str) -> str:
+        """Walk across a named map-edge connection into the next map."""
+        state = self._state()
+        mapdata = self._map(state)
+        if mapdata is None:
+            return f"error: no map data for {state['map_name']}"
+        key = (state["map_group"], state["map_num"])
+        extra = self._dynamic_objects(state)
+        source = key
+        for connection in mapdata["connections"]:
+            if DIRECTION_WORDS[connection["direction"]] != word:
+                continue
+            if (key, connection["direction"]) in WATER_CONNECTIONS:
+                return f"error: the {word} edge is water (can't cross)"
+            tiles = [tile for tile in self._connection_tiles(mapdata, connection)
+                     if mapdata["collision"][tile[1]][tile[0]] != "1"]
+            tiles.sort(key=lambda tile: abs(tile[0] - state["x"])
+                       + abs(tile[1] - state["y"]))
+            for tile in tiles:
+                current = self._state()
+                if (current["map_group"], current["map_num"]) != source:
+                    return f"ok: entered {current['map_name']}"
+                path = self._path(mapdata, (current["x"], current["y"]),
+                                  tile, extra)
+                if path is None:
+                    continue
+                reached = self._walk_to_tile(mapdata, tile, extra)
+                if not reached.startswith("ok"):
+                    continue
+                step = self._step(connection["direction"])
+                current = self._state()
+                if (current["map_group"], current["map_num"]) != source:
+                    return f"ok: entered {current['map_name']}"
+                if step in ("battle", "choice"):
+                    return f"error: movement interrupted by {step}"
+            return f"error: could not cross the {word} edge"
+        return f"error: no {word} edge is known here"
+
+    def go_to(self, label: str) -> str:
+        state = self._state()
+        points = self._point_list(state)
+        point = next((item for item in points if item["label"] == label), None)
+        if point is None:
+            return self._point_error(label, points)
+        kind = point["kind"]
+        if kind in ("npc", "sign"):
+            return self._approach(point)
+        if kind == "door":
+            return self.walk_to(point["tile"][0], point["tile"][1])
+        if kind == "exit":
+            return self._cross_exit(point["direction"])
+        if kind == "region":
+            mapdata = self._map(state)
+            if mapdata is None:
+                return f"error: no map data for {state['map_name']}"
+            extra = self._dynamic_objects(state)
+            result = self._walk_to_tile(mapdata, point["tile"], extra)
+            if result.startswith("ok"):
+                return f"ok: reached the {point['text']}"
+            return result
+        return f"error: cannot go to {kind} label {label!r}"
+
+    def talk_to(self, label: str) -> str:
+        state = self._state()
+        points = self._point_list(state)
+        point = next((item for item in points if item["label"] == label), None)
+        if point is None:
+            return self._point_error(label, points)
+        if point["kind"] not in ("npc", "sign"):
+            return self._wrong_kind(label, point["kind"], "talk_to")
+        approached = self._approach(point)
+        if not approached.startswith("ok"):
+            return approached
+        return self.interact()
+
+    def explore(self, direction: str) -> str:
+        if direction not in DIRS:
+            return f"error: unknown direction {direction!r}"
+        state = self._state()
+        if state["situation"] != "free":
+            return (f"error: explore is only legal during free movement, "
+                    f"not {state['situation']}")
+        start = (state["map_group"], state["map_num"])
+        moved = 0
+        reason = "the 8-tile limit"
+        for _ in range(8):
+            current = self._state()
+            if current["in_battle"]:
+                reason = "a battle"
+                break
+            if (current["map_group"], current["map_num"]) != start:
+                reason = "a map change"
+                break
+            result = self._step(direction)
+            if result.startswith("error:"):
+                return result
+            if result == "ok":
+                moved += 1
+                continue
+            if result == "map":
+                reason = "a map change"
+                break
+            if result == "blocked":
+                reason = "a wall"
+                break
+            if result == "battle":
+                reason = "a battle"
+                break
+            if result == "choice":
+                reason = "a choice prompt"
+                break
+            reason = result
+            break
+        current = self._state()
+        if (current["map_group"], current["map_num"]) != start:
+            return (f"ok: explored {moved} tiles {direction}; map changed to "
+                    f"{current['map_name']}")
+        return f"ok: explored {moved} tiles {direction}; stopped at {reason}"
 
     def interact(self) -> str:
         before = self._state()

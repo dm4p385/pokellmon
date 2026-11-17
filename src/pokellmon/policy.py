@@ -31,6 +31,9 @@ class Policy(ABC):
     # The runner renders the planner prompt (it knows the trigger) and hands
     # the exact text to a model planner so the logged and sent prompts match.
     planner_prompt = ""
+    # Planner trigger for the current call; stall and failed-twice need a
+    # what_changed field. The runner sets it before plan().
+    planner_trigger = ""
 
     def peek(self) -> str | None:
         """Name of the next scripted call, or None for a model policy."""

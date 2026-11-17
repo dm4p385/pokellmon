@@ -20,6 +20,9 @@ DIRS = ((0, -1), (0, 1), (-1, 0), (1, 0))
 WALKABLE = {".", "G", "D", "I"}
 DIRECTION_WORDS = {"up": "north", "down": "south",
                    "left": "west", "right": "east"}
+DIRECTION_LETTERS = {"north": "N", "south": "S", "east": "E", "west": "W"}
+POINT_ORDER = {"region": 0, "exit": 1, "edge": 2, "door": 3, "npc": 4,
+               "sign": 5}
 
 
 class WorldMemory:
@@ -30,6 +33,13 @@ class WorldMemory:
         self.visited: set[tuple[int, int]] = set()
         # Seen map-edge facts: {map key: {"south": "water", ...}}.
         self.edge_facts: dict[tuple[int, int], dict[str, str]] = {}
+        # Stable point labels, keyed by map and object, assigned on first sight.
+        self.point_labels: dict[tuple[int, int], dict[str, str]] = {}
+        self.point_counters: dict[tuple[int, int], dict[str, int]] = {}
+        # How often the player stood on a tile, per map.
+        self.visits: dict[tuple[int, int], dict[tuple[int, int], int]] = {}
+        # Step when a map was first visited.
+        self.first_visit: dict[tuple[int, int], int] = {}
         self.last: dict | None = None
 
     @staticmethod
@@ -52,10 +62,19 @@ class WorldMemory:
             if 0 <= x < mapdata["width"] and 0 <= y < mapdata["height"]
         ]
 
-    def update(self, state: dict) -> "WorldMemory":
+    def update(self, state: dict, step: int | None = None) -> "WorldMemory":
         key = self.key(state)
         mapdata = self.mapdata(state)
         self.visited.add(key)
+        if step is not None and key not in self.first_visit:
+            self.first_visit[key] = step
+        tile = (state["x"], state["y"])
+        last_tile = None
+        if self.last is not None and self.key(self.last) == key:
+            last_tile = (self.last["x"], self.last["y"])
+        if tile != last_tile:
+            counts = self.visits.setdefault(key, {})
+            counts[tile] = counts.get(tile, 0) + 1
         if mapdata is None:
             self.last = state
             return self
@@ -110,6 +129,160 @@ class WorldMemory:
                             for x, y in seen_tiles)
                 facts[word] = "water" if water else "blocked"
 
+    def _label(self, key: tuple[int, int], token: str, prefix: str) -> str:
+        """Return a stable label for one point; assign it on first sight."""
+        labels = self.point_labels.setdefault(key, {})
+        if token not in labels:
+            counters = self.point_counters.setdefault(key, {})
+            number = counters.get(prefix, 0) + 1
+            counters[prefix] = number
+            labels[token] = f"{prefix}{number}"
+        return labels[token]
+
+    def _frontier_map(self, state: dict) -> dict[tuple[int, int], int]:
+        """Path distance to every reachable seen tile that touches the unseen."""
+        key = self.key(state)
+        mapdata = self.mapdata(state)
+        if mapdata is None:
+            return {}
+        seen = self.seen.get(key, set())
+        start = (state["x"], state["y"])
+        if start not in seen:
+            return {}
+        distance = {start: 0}
+        queue = deque([start])
+        while queue:
+            x, y = queue.popleft()
+            for dx, dy in DIRS:
+                nx, ny = x + dx, y + dy
+                if (nx, ny) in distance or (nx, ny) not in seen:
+                    continue
+                if mapdata["terrain"][ny][nx] not in WALKABLE:
+                    continue
+                distance[(nx, ny)] = distance[(x, y)] + 1
+                queue.append((nx, ny))
+        frontier = {}
+        for (x, y), steps in distance.items():
+            if mapdata["terrain"][y][x] not in WALKABLE:
+                continue
+            for dx, dy in DIRS:
+                nx, ny = x + dx, y + dy
+                if not (0 <= nx < mapdata["width"] and 0 <= ny < mapdata["height"]):
+                    continue
+                if (nx, ny) not in seen:
+                    frontier[(x, y)] = steps
+                    break
+        return frontier
+
+    @staticmethod
+    def _region_word(tile: tuple[int, int],
+                     start: tuple[int, int]) -> str:
+        """Player-relative compass word for a frontier tile."""
+        dx = tile[0] - start[0]
+        dy = tile[1] - start[1]
+        if abs(dx) > abs(dy):
+            return "east" if dx > 0 else "west"
+        if dy != 0:
+            return "south" if dy > 0 else "north"
+        return "east" if dx > 0 else "west"
+
+    def points(self, state: dict) -> list[dict]:
+        """Labelled points of interest: visible things and reachable regions.
+
+        Listing only. Order is fixed (kind, then position), never by usefulness.
+        """
+        key = self.key(state)
+        mapdata = self.mapdata(state)
+        if mapdata is None:
+            return []
+        seen = self.seen.get(key, set())
+        visible = set(self.visible_tiles(state))
+        objects = self.objects.get(key, {})
+        dynamic = self.dynamic.get(key, {})
+        items: list[dict] = []
+
+        # Unexplored regions, grouped by the direction of the unseen side.
+        groups: dict[str, tuple[int, int]] = {}
+        for tile, steps in self._frontier_map(state).items():
+            word = self._region_word(tile, (state["x"], state["y"]))
+            best = groups.get(word)
+            if best is None or steps < best[1]:
+                groups[word] = (tile, steps)
+        for word, (tile, steps) in sorted(groups.items()):
+            letter = DIRECTION_LETTERS[word]
+            items.append({"label": f"E{letter}", "kind": "region", "tile": tile,
+                          "text": f"unseen area {word}  {steps} tiles"})
+
+        for connection in mapdata["connections"]:
+            word = DIRECTION_WORDS[connection["direction"]]
+            tiles = self._connection_tiles(mapdata, connection)
+            seen_tiles = [tile for tile in tiles if tile in seen]
+            if not seen_tiles:
+                continue
+            if (key, connection["direction"]) in WATER_CONNECTIONS:
+                letter = DIRECTION_LETTERS[word]
+                items.append({"label": letter, "kind": "edge", "tile": None,
+                              "text": f"{word} edge: water (can't cross)"})
+                continue
+            if any(self._usable_edge(mapdata, tile) for tile in seen_tiles):
+                letter = DIRECTION_LETTERS[word]
+                target = connection["to"]
+                label = (MAPS.get(target, {}).get("name")
+                         if target in self.visited else None)
+                text = f"exit {word}" + (f" -> {label}" if label else "")
+                items.append({"label": f"X{letter}", "kind": "exit",
+                              "direction": word, "tile": None, "text": text})
+                continue
+            kind = self.edge_facts.get(key, {}).get(word, "blocked")
+            letter = DIRECTION_LETTERS[word]
+            items.append({"label": letter, "kind": "edge", "tile": None,
+                          "text": f"{word} edge: {kind} (can't cross)"})
+
+        for warp in mapdata["warps"]:
+            tile = (warp["x"], warp["y"])
+            if tile not in seen or tile not in visible:
+                continue
+            label = self._label(key, f"door:{tile[0]},{tile[1]}", "D")
+            target = warp["to"]
+            name = (MAPS.get(target, {}).get("name")
+                    if target in self.visited else None)
+            items.append({"label": label, "kind": "door", "tile": tile,
+                          "text": f"door -> {name or 'unvisited exit'}"})
+
+        for tile, kind in sorted(dynamic.items()):
+            if tile not in visible:
+                continue
+            label = self._label(key, f"npc:{tile[0]},{tile[1]}", "N")
+            items.append({"label": label, "kind": "npc", "tile": tile,
+                          "text": "NPC"})
+
+        for tile, kind in sorted(objects.items()):
+            if tile not in visible:
+                continue
+            if kind == "sign":
+                label = self._label(key, f"sign:{tile[0]},{tile[1]}", "S")
+                items.append({"label": label, "kind": "sign", "tile": tile,
+                              "text": "sign"})
+            elif tile not in dynamic:
+                label = self._label(key, f"npc:{tile[0]},{tile[1]}", "N")
+                items.append({"label": label, "kind": "npc", "tile": tile,
+                              "text": "NPC"})
+        items.sort(key=lambda item: (POINT_ORDER[item["kind"]],
+                                     item.get("tile") or (0, 0)))
+        return items
+
+    def point_lines(self, state: dict) -> list[str]:
+        lines = []
+        for item in self.points(state):
+            line = f"{item['label']:<3} {item['text']}"
+            tile = item.get("tile")
+            if tile is not None and item["kind"] in ("door", "npc", "sign"):
+                line += f"  ({tile[0]}, {tile[1]})"
+            elif tile is not None and item["kind"] == "region":
+                line += f"  ({tile[0]}, {tile[1]})"
+            lines.append(line)
+        return lines
+
     def edge_fact_lines(self, state: dict) -> list[str]:
         key = self.key(state)
         facts = self.edge_facts.get(key, {})
@@ -153,6 +326,18 @@ class WorldMemory:
             "edge_facts": {
                 self._key_text(key): dict(values)
                 for key, values in self.edge_facts.items()},
+            "point_labels": {
+                self._key_text(key): dict(values)
+                for key, values in self.point_labels.items()},
+            "point_counters": {
+                self._key_text(key): dict(values)
+                for key, values in self.point_counters.items()},
+            "visits": {
+                self._key_text(key): {self._tile_text(tile): count
+                                      for tile, count in values.items()}
+                for key, values in self.visits.items()},
+            "first_visit": {self._key_text(key): step
+                            for key, step in self.first_visit.items()},
         }
 
     @classmethod
@@ -173,6 +358,19 @@ class WorldMemory:
         world.edge_facts = {
             cls._key_tuple(key): dict(values)
             for key, values in data.get("edge_facts", {}).items()}
+        world.point_labels = {
+            cls._key_tuple(key): dict(values)
+            for key, values in data.get("point_labels", {}).items()}
+        world.point_counters = {
+            cls._key_tuple(key): dict(values)
+            for key, values in data.get("point_counters", {}).items()}
+        world.visits = {
+            cls._key_tuple(key): {cls._tile_tuple(tile): int(count)
+                                  for tile, count in values.items()}
+            for key, values in data.get("visits", {}).items()}
+        world.first_visit = {
+            cls._key_tuple(key): int(step)
+            for key, step in data.get("first_visit", {}).items()}
         return world
 
     def percent(self, state: dict) -> float:
@@ -276,6 +474,7 @@ class WorldMemory:
         seen = self.seen.get(key, set())
         objects = self.objects.get(key, {})
         dynamic = self.dynamic.get(key, {})
+        visits = self.visits.get(key, {})
         x0, y0 = state["x"] - WINDOW_LEFT, state["y"] - WINDOW_UP
         xs = list(range(x0, x0 + WINDOW_WIDTH))
         lines = [
@@ -292,6 +491,8 @@ class WorldMemory:
                     char = "?"
                 elif (x, y) not in seen:
                     char = "?"
+                elif visits.get((x, y), 0) >= 3:
+                    char = "*"
                 elif (x, y) in dynamic:
                     char = "N"
                 elif (x, y) in objects:
@@ -301,13 +502,7 @@ class WorldMemory:
                 chars.append(char)
             lines.append(f"{y:4d} " + " ".join(chars))
         lines.append("P you  . walk  # block  G grass  W water  I ice  "
-                     "D door/warp  N npc  S sign  ? unseen")
+                     "D door/warp  N npc  S sign  * stood 3+  ? unseen")
         exits = self.exits_seen(state)
         lines.append("exits: " + ("; ".join(exits) if exits else "none seen"))
-        frontier = self.frontier(state)
-        if frontier:
-            lines.append("frontier: " + "; ".join(
-                f"({x},{y}) {steps} steps" for x, y, steps in frontier))
-        else:
-            lines.append("frontier: none")
         return "\n".join(lines)

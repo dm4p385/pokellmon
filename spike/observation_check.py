@@ -193,6 +193,55 @@ def main() -> None:
     print(f"edge facts: water={water_ok} known={known_ok} "
           f"north={north_ok} roundtrip={roundtrip_ok} "
           f"viridian={viridian_ok} [{exits_line}]")
+
+    # C1/C2/C3/C5: POINTS, visit marks, planner parity, progress facts.
+    emu.load_state("bedroom")
+    emu.step(4)
+    bedroom = read_state(emu)
+    bedroom_world = WorldMemory().update(bedroom, 0)
+    first_points = Observation.from_state(
+        bedroom, bedroom_world, Journal(), 0,
+        progress="Progress: first visit Player's house 2F (step 0) · "
+                 "maps visited 1 · new tiles this step 0 · badges 0")
+    labels = {item["label"] for item in first_points.point_items}
+    kinds = {item["kind"] for item in first_points.point_items}
+    points_ok = ("== POINTS ==" in first_points.render().text
+                 and {"region", "door"} <= kinds
+                 and any(label.startswith("E") for label in labels)
+                 and any(label.startswith("D") for label in labels))
+    frontier_gone = "frontier:" not in first_points.local_map
+    # Stand on one tile three times, then check the glyph.
+    bedroom_world.visits.setdefault((3, 81), {})
+    key = (bedroom["map_group"], bedroom["map_num"])
+    tile = (bedroom["x"], bedroom["y"] + 1)
+    merged = dict(bedroom)
+    merged["y"] = tile[1]
+    for index in range(3):
+        merged["x"] = tile[0] + (index % 2)
+        bedroom_world.update(merged, index)
+    bedroom_world.visits.setdefault(key, {})[tile] = 3
+    bedroom_world.visits[key][(tile[0] + 1, tile[1])] = 1
+    visited_obs = Observation.from_state(bedroom, bedroom_world, Journal(), 3)
+    visited_ok = ("*" in visited_obs.local_map and
+                  "stood 3+" in visited_obs.local_map)
+    # Labels do not change when the same point is seen again, or after a
+    # memory round-trip.
+    again = Observation.from_state(bedroom, bedroom_world, Journal(), 4)
+    restored_world = WorldMemory.from_dict(bedroom_world.to_dict())
+    restored_points = Observation.from_state(bedroom, restored_world, Journal(), 4)
+    labels_ok = ({item["label"] for item in again.point_items} == labels
+                 and {item["label"] for item in restored_points.point_items}
+                 == labels)
+    # Planner sees the map, POINTS, KNOWN and the progress line.
+    planner = first_points.render_planner("start")
+    planner_ok = all(marker in planner.text for marker in (
+        "== POINTS ==", "== KNOWN ==", "map Player's house 2F",
+        "Trigger: start", "Progress: first visit"))
+    ok = ok and points_ok and frontier_gone and visited_ok and labels_ok \
+        and planner_ok
+    print(f"points: shown={points_ok} frontier_gone={frontier_gone} "
+          f"labels={sorted(labels)}")
+    print(f"visit marks: glyph={visited_ok} planner_parity={planner_ok}")
     print("H3 observation:", "PASS" if ok else "FAIL")
     if not ok:
         raise SystemExit(1)

@@ -24,10 +24,11 @@ from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS, PLANNER_TRIGGERS,
 from .world import WorldMemory
 
 CAPS = {
-    "system": 400,
+    "system": 540,
     "goal": 250,
-    "situation": 300,
+    "situation": 360,
     "local_map": 500,
+    "points": 260,
     "known": 150,
     "journal": 300,
     "recent": 250,
@@ -84,6 +85,9 @@ class Observation:
     bag: list[str]
     badges: int
     local_map: str
+    points: list[str]
+    point_items: list[dict]
+    progress: str
     known: list[str]
     failures: list[str]
     journal: list[str]
@@ -101,7 +105,8 @@ class Observation:
                    failures: dict[str, list[str]] | None = None,
                    subgoals: list[str] | None = None,
                    plan: list[str] | None = None,
-                   plan_obj: Plan | None = None) -> "Observation":
+                   plan_obj: Plan | None = None,
+                   progress: str = "") -> "Observation":
         situation = state["situation"]
         party = []
         for mon in state["party"]:
@@ -135,6 +140,8 @@ class Observation:
             subgoals = [subgoal.text for subgoal in plan_obj.subgoals]
             plan = list(plan_obj.steps)
         local_map = world.render(state)
+        point_items = world.points(state)
+        points = world.point_lines(state)
         known = [f"Visited: {', '.join(visited)}",
                  "Tried and failed here: " + ("; ".join(tried) if tried else "none")]
         known.extend(world.edge_fact_lines(state))
@@ -150,6 +157,9 @@ class Observation:
             bag=bag,
             badges=badges,
             local_map=local_map,
+            points=points,
+            point_items=point_items,
+            progress=progress,
             known=known,
             failures=tried,
             journal=text_read,
@@ -195,6 +205,8 @@ class Observation:
             lines.append("Tools: " + (
                 ", ".join(signature(name) for name in self.tools)
                 if self.tools else "none"))
+        if self.progress:
+            lines.append(self.progress)
         if self.enemy:
             lines.append(self.enemy)
         return lines
@@ -257,6 +269,7 @@ class Observation:
             ("goal", self._goal_lines()),
             ("situation", self._situation_lines()),
             ("local_map", self.local_map.splitlines()),
+            ("points", ["== POINTS ==", *self.points]),
             ("known", ["== KNOWN ==", *self.known]),
             ("journal", ["== TEXT READ ==", *self.journal]),
             ("recent", self._recent_lines(True)),
@@ -270,6 +283,8 @@ class Observation:
             ("goal", self._goal_lines()),
             ("situation", self._situation_lines(trigger=trigger,
                                                include_tools=True)),
+            ("local_map", self.local_map.splitlines()),
+            ("points", ["== POINTS ==", *self.points]),
             ("known", ["== KNOWN ==", *self.known]),
             ("journal", ["== TEXT READ ==", *self.journal]),
             ("recent", self._recent_lines(False)),

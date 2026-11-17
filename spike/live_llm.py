@@ -183,6 +183,11 @@ def main() -> None:
     parser.add_argument("--planner-max-new-tokens", type=int, default=400)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--top-p", type=float, default=1.0)
+    parser.add_argument("--top-k", type=int, default=0)
+    parser.add_argument("--min-p", type=float, default=0.0)
+    parser.add_argument("--presence-penalty", type=float, default=0.0)
+    parser.add_argument("--repetition-penalty", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--tag", default="qwen_base")
     args = parser.parse_args()
     if not args.url:
@@ -198,6 +203,11 @@ def main() -> None:
 
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
     policy = TunnelPolicy(args.url, args.key, args.model,
+                       temperature=args.temperature, top_p=args.top_p,
+                       top_k=args.top_k, min_p=args.min_p,
+                       presence_penalty=args.presence_penalty,
+                       repetition_penalty=args.repetition_penalty,
+                       seed=args.seed,
                        max_new_tokens=args.max_new_tokens,
                        planner_max_new_tokens=args.planner_max_new_tokens,
                        timeout=180)
@@ -208,6 +218,10 @@ def main() -> None:
     config = RunConfig(
         policy_name="llm", model=args.model,
         sampling={"temperature": args.temperature, "top_p": args.top_p,
+                  "top_k": args.top_k, "min_p": args.min_p,
+                  "presence_penalty": args.presence_penalty,
+                  "repetition_penalty": args.repetition_penalty,
+                  "seed": args.seed,
                   "max_new_tokens": args.max_new_tokens,
                   "planner_max_new_tokens": args.planner_max_new_tokens,
                   "thinking": False,

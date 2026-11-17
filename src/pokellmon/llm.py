@@ -73,6 +73,10 @@ class LLMPolicy(Policy):
 
     def __init__(self, base_url: str, api_key: str, model: str, *,
                  temperature: float = 0.0, top_p: float = 1.0,
+                 top_k: int | None = None, min_p: float | None = None,
+                 presence_penalty: float | None = None,
+                 repetition_penalty: float | None = None,
+                 seed: int | None = None,
                  max_new_tokens: int = 64, planner_max_new_tokens: int = 400,
                  timeout: float = 120.0, thinking: bool = False,
                  chat_template_kwargs: dict | None = None) -> None:
@@ -81,6 +85,11 @@ class LLMPolicy(Policy):
         self.model = model
         self.temperature = temperature
         self.top_p = top_p
+        self.top_k = top_k
+        self.min_p = min_p
+        self.presence_penalty = presence_penalty
+        self.repetition_penalty = repetition_penalty
+        self.seed = seed
         self.max_new_tokens = max_new_tokens
         self.planner_max_new_tokens = planner_max_new_tokens
         self.timeout = timeout
@@ -130,6 +139,11 @@ class LLMPolicy(Policy):
             "max_tokens": max_new_tokens or self.max_new_tokens,
             "stream": False,
         }
+        for name in ("top_k", "min_p", "presence_penalty",
+                     "repetition_penalty", "seed"):
+            value = getattr(self, name)
+            if value is not None:
+                body[name] = value
         if self.chat_template_kwargs:
             body["chat_template_kwargs"] = self.chat_template_kwargs
         self.requests_made += 1
@@ -176,7 +190,11 @@ class LLMPolicy(Policy):
         prompt = self.planner_prompt or obs.render_planner("start").text
         text = self._chat(prompt, max_new_tokens=self.planner_max_new_tokens)
         self.last_raw = text
-        plan, error = validate_planner_output(text, named=named_places(obs))
+        labels = {item["label"]
+                  for item in (getattr(obs, "point_items", None) or [])}
+        plan, error = validate_planner_output(
+            text, named=named_places(obs), labels=labels,
+            trigger=self.planner_trigger, previous=obs.plan_obj)
         if error is not None:
             self.rejected = error
             if obs.plan_obj is not None:

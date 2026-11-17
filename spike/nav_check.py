@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.navigation import Navigator  # noqa: E402
 from pokellmon.state import read_state  # noqa: E402
+from pokellmon.world import WorldMemory  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
@@ -26,6 +27,12 @@ def main() -> None:
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
     nav = Navigator(emu)
     ok = True
+
+    def sync() -> None:
+        emu.step(4)
+        if nav.world is None:
+            nav.world = WorldMemory()
+        nav.world.update(read_state(emu), 0)
 
     def check(label: str, result: str, expected_map: str | None = None) -> None:
         nonlocal ok
@@ -83,6 +90,87 @@ def main() -> None:
     ok = ok and interact_ok
     print(f"{'interact_sign':26} {interact_ok}  {result!r}")
     emu.screenshot("nav_interact_sign")
+
+    # D: labelled verbs and explore.
+    emu.load_state("bedroom")
+    nav.world = None
+    sync()
+    labels = [item["label"] for item in nav.world.points(read_state(emu))]
+    door = next((label for label in labels if label.startswith("D")), "")
+    region = next((label for label in labels if label.startswith("E")), "")
+    check("go_to_door", nav.go_to(door), "Player's house 1F")
+    sync()
+    unknown = nav.go_to("ZZ9")
+    unknown_ok = unknown.startswith("error:") and "valid labels now" in unknown
+    ok = ok and unknown_ok
+    print(f"{'go_to_unknown':26} {unknown_ok}  {unknown!r}")
+    emu.load_state("bedroom")
+    nav.world = None
+    sync()
+    wrong = nav.talk_to(door)
+    wrong_ok = wrong.startswith("error:") and "talk_to" in wrong
+    ok = ok and wrong_ok
+    print(f"{'talk_to_door':26} {wrong_ok}  {wrong!r}")
+    walked = nav.go_to(region)
+    region_ok = walked.startswith("ok:") and read_state(emu)["map_name"].startswith("Player's house")
+    ok = ok and region_ok
+    print(f"{'go_to_region':26} {region_ok}  {walked!r}")
+
+    emu.load_state("sign_before")
+    nav.world = None
+    sync()
+    signs = [item["label"] for item in nav.world.points(read_state(emu))
+             if item["kind"] == "sign"]
+    talked = nav.talk_to(signs[0]) if signs else "error: no sign label"
+    talked_ok = talked.startswith("ok:") and read_state(emu)["situation"] == "dialogue"
+    ok = ok and talked_ok
+    print(f"{'talk_to_sign':26} {talked_ok}  {talked!r} signs={signs}")
+
+    emu.load_state("world_oldman")
+    nav.world = None
+    sync()
+    npc = next(item["label"] for item in nav.world.points(read_state(emu))
+               if item["kind"] == "npc")
+    approached = nav.go_to(npc)
+    talked_npc = nav.talk_to(npc)
+    npc_ok = approached.startswith("ok:") and talked_npc.startswith("ok:")
+    ok = ok and npc_ok
+    print(f"{'go_to_talk_npc':26} {npc_ok}  {approached!r} / {talked_npc!r}")
+
+    emu.load_state("bedroom")
+    nav.world = None
+    sync()
+    wall = nav.explore("down")
+    wall_ok = (wall.startswith("ok:") and "stopped at a wall" in wall
+               and read_state(emu)["map_name"].startswith("Player's house"))
+    ok = ok and wall_ok
+    print(f"{'explore_wall':26} {wall_ok}  {wall!r}")
+
+    def route1_bottom() -> None:
+        emu.load_state("route1_entered2")
+        emu.step(30)
+        for _ in range(6):
+            if read_state(emu)["situation"] != "dialogue":
+                break
+            nav.tools.advance()
+        nav.world = None
+        sync()
+
+    route1_bottom()
+    exit_labels = [item["label"] for item in nav.world.points(read_state(emu))]
+    south = next((label for label in exit_labels if label.startswith("X")), "")
+    exit_crossed = nav.go_to(south) if south else "error: no exit label"
+    exit_ok = (exit_crossed.startswith("ok:")
+               and read_state(emu)["map_name"] == "Pallet Town")
+    ok = ok and exit_ok
+    print(f"{'go_to_exit':26} {exit_ok}  {exit_crossed!r} labels={exit_labels}")
+
+    route1_bottom()
+    crossed = nav.explore("down")
+    crossed_ok = (crossed.startswith("ok:") and "map changed" in crossed
+                  and read_state(emu)["map_name"] == "Pallet Town")
+    ok = ok and crossed_ok
+    print(f"{'explore_map_change':26} {crossed_ok}  {crossed!r} -> {read_state(emu)['map_name']}")
 
     print("T3 gate:", "PASS" if ok else "FAIL")
     if not ok:

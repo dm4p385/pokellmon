@@ -37,6 +37,7 @@ class Subgoal:
     text: str
     check: str
     arg: str | int | None = None
+    target: str | None = None
     done: bool = False
 
     @property
@@ -44,14 +45,17 @@ class Subgoal:
         return self.check == ADVISORY
 
     def render(self) -> str:
+        suffix = f" -> {self.target}" if self.target else ""
         if self.advisory:
-            return f"[advisory] {self.text}"
-        return f"[{'done' if self.done else 'open'}] {self.text}"
+            return f"[advisory] {self.text}{suffix}"
+        return f"[{'done' if self.done else 'open'}] {self.text}{suffix}"
 
     def to_dict(self) -> dict:
         out = {"text": self.text, "check": self.check}
         if self.arg is not None:
             out["arg"] = self.arg
+        if self.target is not None:
+            out["target"] = self.target
         if self.advisory:
             out["done"] = False
         else:
@@ -61,7 +65,8 @@ class Subgoal:
     @classmethod
     def from_dict(cls, data: dict) -> "Subgoal":
         return cls(text=data["text"], check=data["check"],
-                   arg=data.get("arg"), done=bool(data.get("done", False)))
+                   arg=data.get("arg"), target=data.get("target"),
+                   done=bool(data.get("done", False)))
 
 
 @dataclass
@@ -70,6 +75,7 @@ class Plan:
     strategy: str = ""
     subgoals: list[Subgoal] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
+    what_changed: str = ""
     # Map names visited when the plan was made; reach_new_map compares to this.
     maps_at_plan: set[str] = field(default_factory=set)
 
@@ -96,6 +102,7 @@ class Plan:
                 "strategy": self.strategy,
                 "subgoals": [subgoal.to_dict() for subgoal in self.subgoals],
                 "plan": list(self.steps),
+                "what_changed": self.what_changed,
                 "maps_at_plan": sorted(self.maps_at_plan)}
 
     @classmethod
@@ -103,6 +110,7 @@ class Plan:
         plan = cls(goal=data.get("goal", GOAL),
                    strategy=data.get("strategy", ""),
                    steps=list(data.get("plan", [])),
+                   what_changed=data.get("what_changed", ""),
                    maps_at_plan=set(data.get("maps_at_plan", [])))
         for item in data.get("subgoals", []):
             subgoal = Subgoal.from_dict(item)

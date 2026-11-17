@@ -135,6 +135,19 @@ def policy_checks(server: FakeServer, check: Check) -> None:
               and tunnel_ok,
               f"call={call.render()} body={body_ok} auth={auth_ok} "
               f"ngrok={tunnel_ok}")
+    sampler = LLMPolicy(server.base_url, KEY, "Qwen/Qwen3.5-4B",
+                        temperature=0.7, top_p=0.8, top_k=20, min_p=0.0,
+                        presence_penalty=1.5, repetition_penalty=1.0,
+                        seed=3, max_new_tokens=64)
+    server.replies = ["walk_to(12, 27)"]
+    sampler.act(obs)
+    sampler_body = server.requests[-1]
+    wanted = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0,
+              "presence_penalty": 1.5, "repetition_penalty": 1.0, "seed": 3}
+    sampler_ok = all(sampler_body.get(name) == value
+                     for name, value in wanted.items())
+    check.add("sampler params in body", sampler_ok,
+              f"body={ {name: sampler_body.get(name) for name in wanted} }")
     check.add("real usage tokens", policy.last_tokens_in == 1234
               and policy.last_tokens_out == 7,
               f"in={policy.last_tokens_in} out={policy.last_tokens_out}")

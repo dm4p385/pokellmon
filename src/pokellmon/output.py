@@ -213,18 +213,29 @@ def validate_tool_call(text: str, *, situation: str, offered: list[str],
     return call, None
 
 
-def _validate_subgoal(index: int, item, named: set[str] | None):
+def _validate_subgoal(index: int, item, named: set[str] | None,
+                      labels: set[str] | None = None):
     label = f"subgoal {index}"
     if not isinstance(item, dict):
         return None, (f"error: {label} must be an object with text, check and "
                       "optional arg")
-    unknown = sorted(set(item) - {"text", "check", "arg"})
+    unknown = sorted(set(item) - {"text", "check", "arg", "target"})
     if unknown:
         return None, (f"error: {label} has unknown key {unknown[0]!r}; allowed "
-                      "keys are text, check, arg")
+                      "keys are text, check, arg, target")
     text = item.get("text")
     if not isinstance(text, str) or not text.strip():
         return None, f"error: {label} text must be a non-empty string"
+    target = item.get("target")
+    if target is not None:
+        if not isinstance(target, str) or not target.strip():
+            return None, (f"error: {label} target must be a non-empty string, "
+                          f"got {target!r}")
+        target = target.strip()
+        if labels is not None and target not in labels:
+            valid = ", ".join(sorted(labels)) or "none"
+            return None, (f"error: {label} target {target!r} is not in POINTS; "
+                          f"valid labels now: {valid}")
     check = item.get("check")
     if not isinstance(check, str) or check not in ALL_CHECKS:
         allowed = ", ".join(ALL_CHECKS)
@@ -235,14 +246,14 @@ def _validate_subgoal(index: int, item, named: set[str] | None):
         if arg is not None:
             return None, (f"error: {label} check advisory takes no arg, got "
                           f"{arg!r}")
-        return Subgoal(text.strip(), check), None
+        return Subgoal(text.strip(), check, target=target), None
     spec = CHECK_MENU[check]
     arg = item.get("arg")
     if spec["arg"] is None:
         if arg is not None:
             return None, (f"error: {label} check {check} takes no arg, got "
                           f"{arg!r}")
-        return Subgoal(text.strip(), check), None
+        return Subgoal(text.strip(), check, target=target), None
     if arg is None:
         return None, f"error: {label} check {check} needs arg ({spec['arg']})"
     if check == "badge_count":
@@ -261,11 +272,26 @@ def _validate_subgoal(index: int, item, named: set[str] | None):
         if not any(arg.upper() == name.upper() for name in named):
             return None, (f"error: {label} check reach_map names {arg!r}, but "
                           "no in-game source has named it; use reach_new_map")
-    return Subgoal(text.strip(), check, arg), None
+    return Subgoal(text.strip(), check, arg, target=target), None
+
+
+def _plan_key(plan: Plan) -> tuple:
+    """Normalised subgoals and steps, for "is this the previous plan?"."""
+    def norm(value: str) -> str:
+        return " ".join(value.split()).lower()
+    subgoals = tuple(
+        (norm(subgoal.text), subgoal.check,
+         norm(str(subgoal.arg)) if subgoal.arg is not None else "",
+         norm(subgoal.target or ""))
+        for subgoal in plan.subgoals)
+    return subgoals, tuple(norm(step) for step in plan.steps)
 
 
 def validate_planner_output(text: str, *, named: set[str] | None = None,
-                            goal: str = GOAL):
+                            goal: str = GOAL,
+                            labels: set[str] | None = None,
+                            trigger: str = "",
+                            previous: Plan | None = None):
     """Return ``(Plan, None)`` or ``(None, 'error: ...')``."""
     try:
         data = json.loads(text.strip())
@@ -275,10 +301,20 @@ def validate_planner_output(text: str, *, named: set[str] | None = None,
     if not isinstance(data, dict):
         return None, ("error: planner reply must be a JSON object with "
                       "strategy, subgoals and plan")
-    unknown = sorted(set(data) - {"strategy", "subgoals", "plan"})
+    unknown = sorted(set(data) - {"strategy", "subgoals", "plan",
+                                  "what_changed"})
     if unknown:
         return None, (f"error: planner reply has unknown key {unknown[0]!r}; "
-                      "allowed keys are strategy, subgoals, plan")
+                      "allowed keys are strategy, subgoals, plan, "
+                      "what_changed")
+    what_changed = data.get("what_changed", "")
+    if not isinstance(what_changed, str):
+        return None, "error: what_changed must be a string"
+    what_changed = what_changed.strip()
+    revision = trigger in ("stall", "step failed twice")
+    if revision and not what_changed:
+        return None, (f"error: planner reply on a {trigger!r} trigger needs a "
+                      "non-empty 'what_changed': what failed and what is new")
     if "strategy" not in data:
         return None, "error: planner reply is missing 'strategy'"
     strategy = data["strategy"]
@@ -300,7 +336,7 @@ def validate_planner_output(text: str, *, named: set[str] | None = None,
                       f"got {len(subgoals)}")
     parsed = []
     for index, item in enumerate(subgoals, 1):
-        subgoal, error = _validate_subgoal(index, item, named)
+        subgoal, error = _validate_subgoal(index, item, named, labels)
         if error:
             return None, error
         parsed.append(subgoal)
@@ -313,5 +349,10 @@ def validate_planner_output(text: str, *, named: set[str] | None = None,
     for index, step in enumerate(steps, 1):
         if not isinstance(step, str) or not step.strip():
             return None, f"error: plan step {index} must be a non-empty string"
-    return Plan(goal=goal, strategy=strategy, subgoals=parsed,
-                steps=[step.strip() for step in steps]), None
+    plan = Plan(goal=goal, strategy=strategy, subgoals=parsed,
+                steps=[step.strip() for step in steps],
+                what_changed=what_changed)
+    if revision and previous is not None and _plan_key(plan) == _plan_key(previous):
+        return None, ("error: planner reply repeats the previous plan; change "
+                      "the subgoals or steps and say what changed")
+    return plan, None

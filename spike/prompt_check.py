@@ -144,7 +144,7 @@ MALFORMED_PLANS = [
     ("unknown top key",
      '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}],"plan":["a"],"note":"hi"}',
      {"Pallet Town"},
-     "error: planner reply has unknown key 'note'; allowed keys are strategy, subgoals, plan"),
+     "error: planner reply has unknown key 'note'; allowed keys are strategy, subgoals, plan, what_changed"),
     ("missing strategy",
      '{"subgoals":[{"text":"x","check":"reach_new_map"}],"plan":["a"]}',
      {"Pallet Town"}, "error: planner reply is missing 'strategy'"),
@@ -184,7 +184,7 @@ MALFORMED_PLANS = [
     ("note key in subgoal",
      '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map","note":"hi"}],"plan":["a"]}',
      {"Pallet Town"},
-     "error: subgoal 1 has unknown key 'note'; allowed keys are text, check, arg"),
+     "error: subgoal 1 has unknown key 'note'; allowed keys are text, check, arg, target"),
     ("missing arg",
      '{"strategy":"s","subgoals":[{"text":"x","check":"have_item"}],"plan":["a"]}',
      {"Pallet Town"}, "error: subgoal 1 check have_item needs arg (item name)"),
@@ -427,6 +427,57 @@ def check_plans() -> bool:
     return ok
 
 
+def check_revisions() -> bool:
+    """C3/C4: label targets and the stall revision fields."""
+    print("\nplan labels and revisions:")
+    labels = {"D1", "N1", "EN", "XS"}
+    base = plan_json("Reach the next area.",
+                     [{"text": "Explore the unseen north", "check": "reach_new_map",
+                       "target": "EN"}],
+                     ["go_to(EN)", "walk north"])
+    ok = True
+    plan, error = validate_planner_output(base, named={"Pallet Town"},
+                                          labels=labels)
+    good = error is None and plan is not None and plan.subgoals[0].target == "EN"
+    ok = ok and good
+    print(f"  {'label target ok':22} {good} error={error!r}")
+    bad = base.replace('"EN"', '"ZZ9"')
+    plan, error = validate_planner_output(bad, named={"Pallet Town"},
+                                          labels=labels)
+    good = (plan is None and "not in POINTS" in error
+            and "D1, EN, N1, XS" in error)
+    ok = ok and good
+    print(f"  {'unknown target':22} {good} {error!r}")
+    stall = plan_json("Reach the next area.",
+                      [{"text": "Explore the unseen north",
+                        "check": "reach_new_map"}],
+                      ["go_to(EN)", "walk north"])
+    plan, error = validate_planner_output(stall, named={"Pallet Town"},
+                                          trigger="stall")
+    good = plan is None and "what_changed" in error
+    ok = ok and good
+    print(f"  {'stall needs change':22} {good} {error!r}")
+    changed = json.loads(stall)
+    changed["what_changed"] = "go_to(EN) failed twice; walk north instead."
+    changed["plan"] = ["walk north", "interact"]
+    previous, _ = validate_planner_output(stall, named={"Pallet Town"})
+    plan, error = validate_planner_output(json.dumps(changed),
+                                          named={"Pallet Town"},
+                                          trigger="stall", previous=previous)
+    good = error is None and plan is not None and plan.what_changed
+    ok = ok and good
+    print(f"  {'stall with change':22} {good} error={error!r}")
+    same = json.loads(stall)
+    same["what_changed"] = "nothing really"
+    plan, error = validate_planner_output(json.dumps(same),
+                                          named={"Pallet Town"},
+                                          trigger="stall", previous=previous)
+    good = plan is None and "repeats the previous plan" in error
+    ok = ok and good
+    print(f"  {'stall unchanged':22} {good} {error!r}")
+    return ok
+
+
 def check_plan_shape(emu: Emu) -> tuple[bool, list[str]]:
     print("\nplan shape on real states:")
     ok = True
@@ -637,8 +688,9 @@ def main() -> None:
         plans_ok = check_plans()
         shape_ok, shape_chunks = check_plan_shape(emu)
         subgoals_ok = check_subgoals(emu)
+        revisions_ok = check_revisions()
         ok = (prompts_ok and schema_ok and calls_ok and plans_ok
-              and shape_ok and subgoals_ok)
+              and shape_ok and subgoals_ok and revisions_ok)
         print(f"\nH4 prompts: {'PASS' if ok else 'FAIL'}")
     text = (f"prompt_version {PROMPT_VERSION}\ntotal cap {TOTAL_CAP}\n\n"
             + buffer.getvalue() + "\n\n"
