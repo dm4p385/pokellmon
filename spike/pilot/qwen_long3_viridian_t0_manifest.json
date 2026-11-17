@@ -1,0 +1,101 @@
+{
+  "adapter_hash": null,
+  "auto": true,
+  "budget": {
+    "max_model_calls": 120,
+    "max_seconds": 250.0,
+    "max_steps": 400,
+    "max_tokens": 200000
+  },
+  "endpoint": "https://<ngrok-endpoint>/v1",
+  "fps": 60,
+  "game_clock": "run",
+  "harness_commit": "61fd190",
+  "initial_plan": {
+    "goal": "Earn your first gym badge.",
+    "maps_at_plan": [
+      "Viridian City"
+    ],
+    "plan": [],
+    "strategy": "",
+    "subgoals": []
+  },
+  "live": true,
+  "memory_sha256": "",
+  "model": "Qwen/Qwen3.5-4B",
+  "policy": "llm",
+  "price_in_per_million": 0.0,
+  "price_out_per_million": 0.0,
+  "prompt_version": "0.3-provisional",
+  "real_time": true,
+  "resumed_from": null,
+  "sampling": {
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    },
+    "max_new_tokens": 64,
+    "planner_max_new_tokens": 400,
+    "temperature": 0.0,
+    "thinking": false,
+    "top_p": 1.0
+  },
+  "seed": 0,
+  "start_ram_hash": "eed01f79eee86746da0d3ccc565789be69d93b53515f49cf0727aba0b7a6037e",
+  "start_state": "<repo>/states/route_06_viridian.state",
+  "start_state_sha256": "3ba78a154fc73093df1deb674701b3c5b628a9ad4cfd70bf651150070b0e03eb",
+  "summary": {
+    "auto_steps": 0,
+    "avg_think_ms": 814.525,
+    "battles_won": 0,
+    "checkpoints": {
+      "C0": false,
+      "C1": false,
+      "C10": false,
+      "C11": false,
+      "C12": false,
+      "C13": false,
+      "C14": false,
+      "C2": false,
+      "C3": false,
+      "C4": true,
+      "C5": true,
+      "C6": false,
+      "C7": false,
+      "C8": true,
+      "C9": false,
+      "H1": true,
+      "H2": true,
+      "H3": true,
+      "H4": false,
+      "H5": false,
+      "highest": "C8"
+    },
+    "cost": 0.0,
+    "errors": 0,
+    "final_hp": 23,
+    "final_level": 6,
+    "final_map": "Viridian City",
+    "final_position": [
+      25,
+      32
+    ],
+    "final_ram_hash": "b906bdb124e52d316230813a9f13b4523c26e0004f9b43398a3181029f5780ea",
+    "latency_ms": 97743.053,
+    "log": "<repo>/states/pilot/qwen_long3_viridian_t0.jsonl",
+    "manifest": "<repo>/states/pilot/qwen_long3_viridian_t0_manifest.json",
+    "model_calls": 120,
+    "model_calls_needed": 120,
+    "plan_hash": "89cb0b55122604879c8ee87aa39e4b449943a994deda8b5175f2f806801cd5f8",
+    "rendered_prompt_tokens": 67443,
+    "rendered_prompts": 120,
+    "replans": 3,
+    "run_seconds": 171.3,
+    "stall_replans": 2,
+    "stalled": true,
+    "steps": 117,
+    "stop_reason": "budget: model calls",
+    "tokens_in": 108127,
+    "tokens_out": 1744,
+    "whiteouts": 0
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "adapter_hash": null,
+  "auto": true,
+  "budget": {
+    "max_model_calls": 300,
+    "max_seconds": 560.0,
+    "max_steps": 900,
+    "max_tokens": 200000
+  },
+  "endpoint": "https://<ngrok-endpoint>/v1",
+  "fps": 60,
+  "game_clock": "run",
+  "harness_commit": "61fd190",
+  "initial_plan": {
+    "goal": "Earn your first gym badge.",
+    "maps_at_plan": [
+      "Player's house 2F"
+    ],
+    "plan": [],
+    "strategy": "",
+    "subgoals": []
+  },
+  "live": true,
+  "memory_sha256": "",
+  "model": "Qwen/Qwen3.5-4B",
+  "policy": "llm",
+  "price_in_per_million": 0.0,
+  "price_out_per_million": 0.0,
+  "prompt_version": "0.3-provisional",
+  "real_time": true,
+  "resumed_from": null,
+  "sampling": {
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    },
+    "max_new_tokens": 64,
+    "planner_max_new_tokens": 400,
+    "temperature": 0.0,
+    "thinking": false,
+    "top_p": 1.0
+  },
+  "seed": 0,
+  "start_ram_hash": "06d99d6a698c1ff43e76c3c62d62e16a599be849c73c9a0a10e30a6089cded32",
+  "start_state": "<repo>/states/bedroom.state",
+  "start_state_sha256": "0aabb45dbff4f2e4a43beada4caead090cb6e36d164aaea44703b06d50f00cfb",
+  "summary": {
+    "auto_steps": 0,
+    "avg_think_ms": 720.726,
+    "battles_won": 0,
+    "checkpoints": {
+      "C0": true,
+      "C1": false,
+      "C10": false,
+      "C11": false,
+      "C12": false,
+      "C13": false,
+      "C14": false,
+      "C2": false,
+      "C3": false,
+      "C4": false,
+      "C5": false,
+      "C6": false,
+      "C7": false,
+      "C8": false,
+      "C9": false,
+      "H1": false,
+      "H2": false,
+      "H3": false,
+      "H4": false,
+      "H5": false,
+      "highest": "C0"
+    },
+    "cost": 0.0,
+    "errors": 56,
+    "final_hp": null,
+    "final_level": null,
+    "final_map": "Player's house 2F",
+    "final_position": [
+      6,
+      7
+    ],
+    "final_ram_hash": "20cab329d17a26067fcce81690594c8a5ef69a68e369d8e83ec9cc0a78bfb1ce",
+    "latency_ms": 162884.031,
+    "log": "<repo>/states/pilot/qwen_long3_bedroom_t0.jsonl",
+    "manifest": "<repo>/states/pilot/qwen_long3_bedroom_t0_manifest.json",
+    "model_calls": 226,
+    "model_calls_needed": 226,
+    "plan_hash": "e299ca2bd905896d07a2c0bca373c3696e09d108deaee0b86e7f6bcb60825c63",
+    "rendered_prompt_tokens": 127799,
+    "rendered_prompts": 226,
+    "replans": 3,
+    "run_seconds": 291.3,
+    "stall_replans": 2,
+    "stalled": true,
+    "steps": 223,
+    "stop_reason": "budget: tokens",
+    "tokens_in": 198257,
+    "tokens_out": 2508,
+    "whiteouts": 0
+  }
+}

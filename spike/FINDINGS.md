@@ -1251,6 +1251,50 @@ the aborted attempt and the clean run used the same prompt, model and caps.
 The raw step log stays in gitignored `states/pilot/qwen_base.jsonl` because the
 prompts contain game text; only the stats and manifest are committed.
 
+**Long base-Qwen runs (2026-11-17 evening).** The next serving attempt ran on
+Kaggle T4 x2 with vLLM 0.34.0 and the same ephemeral ngrok path. Three changes
+made this run possible:
+
+- **Text-only serving.** `--limit-mm-per-prompt '{"image": 0, "video": 0}'`
+  stops vLLM from profiling or caching the vision encoder.
+- **A linker stub for flashinfer.** Its nvcc JIT links `-lcuda`, but the Kaggle
+  image only ships `libcuda.so.1`; a `cuda-stub/libcuda.so` symlink on
+  `LIBRARY_PATH`/`LD_LIBRARY_PATH` lets the JIT finish. Without it, engine
+  init died after the encoder/flashinfer stage on every attempt.
+- **One keep-alive connection.** `LLMPolicy` opened a fresh TLS connection per
+  request, and the proxy-mediated path reset the ngrok host after roughly
+  60-90 handshakes: all five `*.ngrok-free.app` edge IPs answered `000` and
+  recovered only after ~90 s idle. `spike/live_llm.py` now subclasses the
+  policy with a single `http.client.HTTPSConnection`, eight retries with
+  backoff, and `--timeout-keep-alive 75` on the server. The three runs below
+  made 516 executor calls (plus 10 planner requests) with **no transport
+  errors**.
+
+| Run | Start | Steps | Calls | Valid | Tool err | Latency mean | Highest | Final | Stop |
+|---|---|---:|---:|---:|---:|---:|---|---|---|
+| `qwen_long3_bedroom_t0` | bedroom | 223 | 223 (+3) | 1.000 | 0.251 | 669 ms | C0 | house 2F `(6, 7)` | tokens |
+| `qwen_long3_rival_t0` | route_05_rival | 178 | 176 (+4) | 1.000 | 0.023 | 716 ms | **C6** (new) | Pallet Town `(7, 14)` | calls |
+| `qwen_long3_viridian_t0` | route_06_viridian | 117 | 117 (+3) | 1.000 | 0.000 | 725 ms | C8 (already set) | Viridian City `(25, 32)` | calls |
+
+The bedroom start reproduced the pilot's mode collapse at larger scale: all
+223 calls were `walk_to`, with 59/56/52 calls pacing `(6, 7)`, `(6, 6)` and
+`(6, 8)` and 56 errors on blocked `(6, 5)` or outside `(6, 9)`. The rival
+start reached Pallet Town and earned C6 at step 28; the Viridian start walked
+52 tiles with zero errors but earned no new checkpoint and never used
+`interact`. All three ended in a two-tile loop. The base model can move when
+the observation already carries a party, a map and a goal, but it has no
+exploration or interaction strategy of its own.
+
+The first run stopped on the runner's default 200,000-token cap after 291 s,
+not on the wall-clock cap. The engine start to `SERVER_READY` took about 8
+minutes; the Qwen weights are downloaded on every fresh kernel because the
+Kaggle dataset upload of the model failed at 90% and left no dataset.
+
+The live view's "GAME RUNNING" counter used `performance.now()` against an
+epoch-seconds `thinking_since`, so it showed roughly `-1.79e9 s`; it now uses
+`Date.now()` and counts up from zero.
+
+
 
 ## Named exits and warp use (2026-11-17)
 

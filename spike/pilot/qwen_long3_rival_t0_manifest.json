@@ -1,0 +1,101 @@
+{
+  "adapter_hash": null,
+  "auto": true,
+  "budget": {
+    "max_model_calls": 180,
+    "max_seconds": 400.0,
+    "max_steps": 600,
+    "max_tokens": 200000
+  },
+  "endpoint": "https://<ngrok-endpoint>/v1",
+  "fps": 60,
+  "game_clock": "run",
+  "harness_commit": "61fd190",
+  "initial_plan": {
+    "goal": "Earn your first gym badge.",
+    "maps_at_plan": [
+      "Oak's lab"
+    ],
+    "plan": [],
+    "strategy": "",
+    "subgoals": []
+  },
+  "live": true,
+  "memory_sha256": "",
+  "model": "Qwen/Qwen3.5-4B",
+  "policy": "llm",
+  "price_in_per_million": 0.0,
+  "price_out_per_million": 0.0,
+  "prompt_version": "0.3-provisional",
+  "real_time": true,
+  "resumed_from": null,
+  "sampling": {
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    },
+    "max_new_tokens": 64,
+    "planner_max_new_tokens": 400,
+    "temperature": 0.0,
+    "thinking": false,
+    "top_p": 1.0
+  },
+  "seed": 0,
+  "start_ram_hash": "dd478ba199aca42eb17aba46371fe4af1cf27107cc1ecadffb4e562019edbc27",
+  "start_state": "<repo>/states/route_05_rival.state",
+  "start_state_sha256": "dfb997162218d76920cbbc34854499129385903b7103e14fc61df0cfe1bf8b01",
+  "summary": {
+    "auto_steps": 2,
+    "avg_think_ms": 835.749,
+    "battles_won": 0,
+    "checkpoints": {
+      "C0": false,
+      "C1": false,
+      "C10": false,
+      "C11": false,
+      "C12": false,
+      "C13": false,
+      "C14": false,
+      "C2": false,
+      "C3": true,
+      "C4": true,
+      "C5": true,
+      "C6": true,
+      "C7": false,
+      "C8": false,
+      "C9": false,
+      "H1": true,
+      "H2": true,
+      "H3": false,
+      "H4": false,
+      "H5": false,
+      "highest": "C6"
+    },
+    "cost": 0.0,
+    "errors": 4,
+    "final_hp": 23,
+    "final_level": 6,
+    "final_map": "Pallet Town",
+    "final_position": [
+      7,
+      14
+    ],
+    "final_ram_hash": "8fe9f2ca00c7bc4f28093c19d87632606011d09a1877c1b02a4f0a3ab7f91694",
+    "latency_ms": 150434.908,
+    "log": "<repo>/states/pilot/qwen_long3_rival_t0.jsonl",
+    "manifest": "<repo>/states/pilot/qwen_long3_rival_t0_manifest.json",
+    "model_calls": 180,
+    "model_calls_needed": 180,
+    "plan_hash": "2c1f0c32129d30e7331fada73b2a12e43dd799d06af749fa68b6a57876c5c749",
+    "rendered_prompt_tokens": 103996,
+    "rendered_prompts": 180,
+    "replans": 4,
+    "run_seconds": 273.1,
+    "stall_replans": 2,
+    "stalled": true,
+    "steps": 178,
+    "stop_reason": "budget: model calls",
+    "tokens_in": 163201,
+    "tokens_out": 2580,
+    "whiteouts": 0
+  }
+}

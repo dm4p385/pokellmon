@@ -28,6 +28,28 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-17: Step 6, long base-Qwen runs and a working tunnel
+
+**Status:** done
+
+**What I did:** Made the Kaggle T4 server usable and ran three long base-Qwen runs. The server now serves text only (`--limit-mm-per-prompt '{"image": 0, "video": 0}'`), links a `libcuda.so` stub so flashinfer's JIT can finish, keeps `--timeout-keep-alive 75`, redacts the ngrok token from its command log and stays on vLLM 0.34.0. `LLMPolicy` now separates transport into `_post`; `spike/live_llm.py` adds `TunnelPolicy` (one keep-alive `HTTPSConnection`, eight retries with backoff) plus `--temperature` and `--top-p`. Fixed the live-view "GAME RUNNING" clock, which compared `performance.now()` with epoch seconds. Ran from `bedroom`, `route_05_rival` and `route_06_viridian`, each with its own tag, stats and manifest.
+
+**What I verified:**
+- `spike/check_all.py` on `5705adc`, tree `5fc9348fba8ff9c2bd64a02b270bc3ff07626a81`, `code_clean: True`, `full: False`: `summary: PASS`, including `live_check: PASS  H5 live: PASS`, `llm_check: PASS  H8 llm: PASS` and `nav_check: PASS  T3 gate PASS, 13 checks`.
+- Three runs, all valid-call rate 1.000 and **no transport errors**: bedroom 223 steps/223 calls (25.1% tool errors, C0, `(6, 7)`); rival start 178/176 (2.3% errors, C6 newly earned, Pallet Town `(7, 14)`); Viridian start 117/117 (0% errors, C8 already set, Viridian City `(25, 32)`).
+- Live view in the browser: `QWEN/QWEN3.5-4B`, `LLM · L2`, frame counter, game clock counting up; screenshot and a short recording captured.
+- The pooled transport made three test calls on one connection (834 ms, then 400 ms, 394 ms) before the runs.
+
+**What I guessed or did not verify:** The TLS resets look like connection-rate limiting on the TLS-proxy/ngrok path; I did not prove which layer resets. The Viridian start already had C4/C5/C8/H1/H2/H3, so its run earned no new checkpoint. The Kaggle dataset upload of the Qwen weights failed at 90% and left no dataset, so every fresh kernel still downloads ~8 GB.
+
+**Surprises:** vLLM 0.34.0 was not the cause of the engine-init failures; the missing `-lcuda` link in flashinfer's JIT was. The bedroom start is pathological (a one-column loop), while a mid-game start with a party and a map moves normally for a while.
+
+**Decisions I need from the user:** none for this step. Ask before any paid GPU, model switch or Step 7.
+
+**Files changed:** `src/pokellmon/llm.py`, `src/pokellmon/liveview.py`, `spike/live_llm.py`, `spike/kaggle/serve_qwen.py`, `spike/FINDINGS.md`, `spike/pilot/qwen_long3_*.json`, `spike/check_results.txt`.
+
+**Next, if told to continue:** Step 7 only when asked.
+
 ## 2026-11-17: Step 6, H8 model client and base Qwen pilot
 
 **Status:** done, with a tunnel deviation recorded below

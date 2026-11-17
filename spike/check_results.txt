@@ -1,9 +1,9 @@
-timestamp: 2026-11-17T19:33:58
-commit: 898d893
-tree: b6e5b82b011ff531ced7ce436474c3de8b04649a
+timestamp: 2026-11-17T21:54:12
+commit: 5705adc
+tree: 5fc9348fba8ff9c2bd64a02b270bc3ff07626a81
 code_clean: True
 python: 3.15.0
-full: True
+full: False
 nav_check: PASS  T3 gate PASS, 13 checks
 tool_check: PASS  18 checks, no False
 eval_battle: PASS  policy first: legal 5/5, oracle agreement 3/5
@@ -19,6 +19,6 @@ trigger_check: PASS  H7 triggers: PASS
 oracle_check: PASS  H6 oracle: PASS
 llm_check: PASS  H8 llm: PASS
 route_breakdown: PASS  rows 1394
-route_feed: PASS  action decisions 192 planner calls 38 model calls needed 230
-route_replay: PASS  checks: {'map': True, 'position': True, 'flags': True, 'level': True, 'hp': True, 'ram': True}
+route_feed: SKIP (use --full)
+route_replay: SKIP (use --full)
 summary: PASS
