@@ -18,11 +18,13 @@ uses ``Emu(strict=True)``.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import statistics
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +32,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.liveview import LiveView  # noqa: E402
-from pokellmon.llm import LLMPolicy  # noqa: E402
+from pokellmon.llm import LLMPolicy, ModelRequestError  # noqa: E402
 from pokellmon.runner import Runner, RunConfig  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
@@ -43,7 +45,7 @@ def env(name: str, default: str = "") -> str:
 
 
 def smoke(url: str, key: str, model: str) -> dict:
-    policy = LLMPolicy(url, key, model, max_new_tokens=16, timeout=90)
+    policy = TunnelPolicy(url, key, model, max_new_tokens=16, timeout=90)
     started = time.perf_counter()
     reply = policy._chat("Reply with the single word: ready.")
     elapsed = time.perf_counter() - started
@@ -101,6 +103,68 @@ def stats(rows: list[dict], summary: dict) -> dict:
     }
 
 
+class TunnelPolicy(LLMPolicy):
+    """LLMPolicy with a pooled connection and retries for the free tunnel.
+
+    Each urllib request would open a new TLS connection; the proxy in front of
+    this network starts resetting that host after roughly a minute of that
+    churn. One keep-alive connection avoids it. Validation is unchanged.
+    """
+
+    attempts = 8
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        parts = urllib.parse.urlsplit(self.base_url)
+        self._host = parts.hostname or ""
+        self._port = parts.port or 443
+        self._path = (parts.path.rstrip("/") or "") + "/chat/completions"
+        self._conn: http.client.HTTPSConnection | None = None
+
+    def _close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except OSError:
+                pass
+            self._conn = None
+
+    def _post(self, body: dict) -> dict:
+        payload = json.dumps(body).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+            "ngrok-skip-browser-warning": "true",
+        }
+        last: Exception | None = None
+        for attempt in range(self.attempts):
+            try:
+                if self._conn is None:
+                    self._conn = http.client.HTTPSConnection(
+                        self._host, self._port, timeout=self.timeout)
+                self._conn.request("POST", self._path, body=payload,
+                                   headers=headers)
+                reply = self._conn.getresponse()
+                data = reply.read()
+                if reply.status >= 500:
+                    raise OSError(f"HTTP {reply.status}: {data[:200]!r}")
+                if reply.status != 200:
+                    raise ModelRequestError(
+                        f"HTTP {reply.status} from {self.base_url}: "
+                        f"{data.decode('utf-8', 'replace')[:400]}")
+                return json.loads(data.decode("utf-8"))
+            except ModelRequestError:
+                raise
+            except (OSError, http.client.HTTPException, ValueError) as exc:
+                last = exc
+                self._close()
+                if attempt == self.attempts - 1:
+                    break
+                time.sleep(min(2 ** attempt, 30))
+        raise ModelRequestError(
+            f"request to {self.base_url} failed: {last}") from last
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default=env("POKELLMON_LLM_URL"))
@@ -132,7 +196,7 @@ def main() -> None:
     stats_path = PILOT_DIR / f"{args.tag}_stats.json"
 
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
-    policy = LLMPolicy(args.url, args.key, args.model,
+    policy = TunnelPolicy(args.url, args.key, args.model,
                        max_new_tokens=args.max_new_tokens,
                        planner_max_new_tokens=args.planner_max_new_tokens,
                        timeout=180)

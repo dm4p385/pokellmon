@@ -216,7 +216,7 @@ function updateStatus(){
     if(status.playing!==undefined){playing=!!status.playing;$('playBtn').textContent=playing?'PAUSE':'PLAY';}
     if(status.error){txt.textContent='REPLAY ERROR';live.className='finished';}
   }
-  if(th)sub.textContent='GAME RUNNING · '+((performance.now()-status.thinking_since*1000)/1000).toFixed(1)+'s';
+  if(th)sub.textContent='GAME RUNNING · '+Math.max(0,(Date.now()-status.thinking_since*1000)/1000).toFixed(1)+'s';
   if(meta.model)$('chipModel').textContent=String(meta.model).toUpperCase();
   if(meta.policy)$('chipLevel').textContent=String(meta.policy).toUpperCase()+' · L2';
   if(meta.seed!=null)$('chipSeed').textContent='SEED '+meta.seed;

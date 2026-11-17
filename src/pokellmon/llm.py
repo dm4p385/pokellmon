@@ -97,6 +97,30 @@ class LLMPolicy(Policy):
 
     # -- transport -------------------------------------------------------
 
+    def _post(self, body: dict) -> dict:
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {self.api_key}",
+                     # ngrok's free static domain shows an interstitial page
+                     # to browsers; this header keeps the API JSON response.
+                     "ngrok-skip-browser-warning": "true"},
+            method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as reply:
+                return json.loads(reply.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+            raise ModelRequestError(
+                f"HTTP {exc.code} from {self.base_url}: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ModelRequestError(
+                f"request to {self.base_url} failed: {exc}") from exc
+        except ValueError as exc:
+            raise ModelRequestError(
+                f"reply from {self.base_url} is not JSON: {exc}") from exc
+
     def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
         body = {
             "model": self.model,
@@ -108,29 +132,8 @@ class LLMPolicy(Policy):
         }
         if self.chat_template_kwargs:
             body["chat_template_kwargs"] = self.chat_template_kwargs
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json",
-                     "Authorization": f"Bearer {self.api_key}",
-                     # ngrok's free static domain shows an interstitial page
-                     # to browsers; this header keeps the API JSON response.
-                     "ngrok-skip-browser-warning": "true"},
-            method="POST")
         self.requests_made += 1
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as reply:
-                payload = json.loads(reply.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:400]
-            raise ModelRequestError(
-                f"HTTP {exc.code} from {self.base_url}: {detail}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise ModelRequestError(
-                f"request to {self.base_url} failed: {exc}") from exc
-        except ValueError as exc:
-            raise ModelRequestError(
-                f"reply from {self.base_url} is not JSON: {exc}") from exc
+        payload = self._post(body)
         try:
             choice = payload["choices"][0]
             text = choice["message"].get("content") or ""

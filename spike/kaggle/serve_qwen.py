@@ -22,6 +22,7 @@ Markers in the kernel log: ``SERVER_READY``, ``TUNNEL_READY``, ``MODEL_URL=``,
 from __future__ import annotations
 
 import json
+import glob
 import os
 import secrets
 import shutil
@@ -34,9 +35,9 @@ import urllib.request
 MODEL = "Qwen/Qwen3.5-4B"
 PORT = 8000
 SERVE_SECONDS = 40 * 60
-# 0.34.0 broke engine init on T4 (sm75) for this model; 0.33.0 is the last
-# release that served the base pilot. Override with VLLM_VERSION to retry.
-VLLM_VERSION = os.environ.get("VLLM_VERSION", "0.33.0")
+# 0.34.0 failed engine init on T4 until flashinfer's JIT could link the
+# driver's libcuda.so (see the stub below). Keep the version configurable.
+VLLM_VERSION = os.environ.get("VLLM_VERSION", "0.34.0")
 PILOT_API_KEY = os.environ.get("PILOT_API_KEY", "REPLACE_WITH_PILOT_API_KEY")
 STATIC_DOMAIN = os.environ.get("NGROK_DOMAIN", "REPLACE_WITH_STATIC_DOMAIN")
 NGROK_AUTHTOKEN = os.environ.get("NGROK_AUTHTOKEN",
@@ -127,11 +128,37 @@ def main() -> int:
            "--model", MODEL, "--served-model-name", MODEL,
            "--host", "127.0.0.1", "--port", str(PORT),
            "--api-key", api_key, "--dtype", "float16",
-           "--max-model-len", "8192", "--gpu-memory-utilization", "0.90"]
+           "--max-model-len", "8192", "--gpu-memory-utilization", "0.90",
+           "--timeout-keep-alive", "75"]
     if gpu_count >= 2:
         cmd += ["--tensor-parallel-size", "2"]
+    # Text-only inference: do not profile or cache the vision encoder.
+    cmd += ["--limit-mm-per-prompt", '{"image": 0, "video": 0}']
+    vllm_env = dict(os.environ)
+    # flashinfer's nvcc JIT links -lcuda; the image only ships libcuda.so.1.
+    found = None
+    for candidate in (glob.glob("/usr/lib/x86_64-linux-gnu/libcuda.so*")
+                      + glob.glob("/usr/lib64/libcuda.so*")
+                      + glob.glob("/usr/local/nvidia/lib64/libcuda.so*")
+                      + glob.glob("/usr/local/cuda*/compat/libcuda.so*")):
+        if ".so" in candidate:
+            found = candidate
+            break
+    if found:
+        stub_dir = os.path.abspath("cuda-stub")
+        os.makedirs(stub_dir, exist_ok=True)
+        link = os.path.join(stub_dir, "libcuda.so")
+        if os.path.lexists(link):
+            os.unlink(link)
+        os.symlink(found, link)
+        vllm_env["LIBRARY_PATH"] = (stub_dir + ":"
+                                    + vllm_env.get("LIBRARY_PATH", ""))
+        vllm_env["LD_LIBRARY_PATH"] = (stub_dir + ":"
+                                       + vllm_env.get("LD_LIBRARY_PATH", ""))
+        log("cuda stub:", found)
     vllm_log = open("vllm.log", "w")
-    vllm = subprocess.Popen(cmd, stdout=vllm_log, stderr=subprocess.STDOUT)
+    vllm = subprocess.Popen(cmd, stdout=vllm_log, stderr=subprocess.STDOUT,
+                            env=vllm_env)
     models_url = f"http://127.0.0.1:{PORT}/v1/models"
 
     def models_ok() -> bool:
