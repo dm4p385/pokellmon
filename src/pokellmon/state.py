@@ -107,6 +107,7 @@ WINDOW_STRIDE = 12
 WINDOWS_MAX = 32
 CB2_PARTY_MENU = 0x0811EBA1       # gMain.callback2 while the party menu is open
 CB2_BAG_MENU = 0x08107EE1         # gMain.callback2 while the bag is open
+CB2_ITEM_PC = 0x0810D471          # gMain.callback2 while a storage PC menu is open
 TEXT_STATE = 0x02021849     # 0 no text; 2 field dialogue; 0x2A battle text
 
 # Bag pockets: (SaveBlock1 offset, name), each an array of {u16 itemId, u16 quantity}.
@@ -391,8 +392,10 @@ def classify(save1: bytes, emu: Emu) -> str:
         if battle_state == BATTLE_MOVE_MENU_STATE:
             return "battle_moves"
         return "battle"
+    callback = emu.read_u32(GMAIN_CALLBACK2)
+    if callback == CB2_ITEM_PC:
+        return "menu"
     if emu.read_u8(START_MENU_WINDOW) != 0xFF:
-        callback = emu.read_u32(GMAIN_CALLBACK2)
         if callback == CB2_PARTY_MENU:
             return "party_menu"
         if callback == CB2_BAG_MENU:

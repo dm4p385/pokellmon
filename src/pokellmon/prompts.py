@@ -113,6 +113,11 @@ TOOL_SPECS = {
         "params": [],
         "help": "Press A to advance text.",
     },
+    "close_menu": {
+        "sig": "close_menu()",
+        "params": [],
+        "help": "Press B to back out of an open menu.",
+    },
     "choose": {
         "sig": "choose(answer)",
         "params": [{"name": "answer", "type": "choice", "choices": ("yes", "no")}],
@@ -123,13 +128,13 @@ TOOL_SPECS = {
 # Tool names offered per situation label. Only names in TOOL_SPECS may appear.
 TOOL_SETS = {
     "free": ["walk_to", "walk_to_map", "go_to", "talk_to", "explore",
-             "interact", "face"],
+             "interact", "face", "close_menu"],
     "battle_menu": ["fight", "switch", "use_item", "run"],
     "battle_moves": ["fight"],
     "battle": ["advance"],
     "dialogue": ["advance"],
     "choice": ["choose"],
-    "menu": [],
+    "menu": ["close_menu"],
     "party_menu": [],
     "bag_menu": [],
 }

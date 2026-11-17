@@ -126,6 +126,23 @@ def main() -> None:
     ok = ok and talked_ok
     print(f"{'talk_to_sign':26} {talked_ok}  {talked!r} signs={signs}")
 
+    emu.load_state("bedroom")
+    nav.world = None
+    sync()
+    nav.walk_to(1, 2)
+    nav.face("up")
+    nav.interact()
+    for _ in range(8):
+        if read_state(emu)["situation"] != "dialogue":
+            break
+        nav.tools.advance()
+    closed = nav.tools.close_menu()
+    stepped = nav._step("down")
+    cleared = closed.startswith("ok:") and stepped in ("ok", "map")
+    ok = ok and cleared
+    print(f"{'pc_menu_close':26} {cleared}  {closed!r} step={stepped!r} "
+          f"at={(read_state(emu)['x'], read_state(emu)['y'])}")
+
     emu.load_state("world_oldman")
     nav.world = None
     sync()

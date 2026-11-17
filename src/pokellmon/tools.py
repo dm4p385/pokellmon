@@ -258,6 +258,22 @@ class Tools:
         after = self._state()["situation"]
         return f"ok: advanced {before} -> {after}"
 
+    def close_menu(self) -> str:
+        """Press B until an open menu is gone."""
+        state = self._state()
+        if state["situation"] not in ("menu", "free", "bag_menu",
+                                      "party_menu"):
+            return (f"error: close_menu is only for menus, not "
+                    f"{state['situation']}")
+        # A PC menu needs several backs (submenu, main menu, closing text).
+        for _ in range(6):
+            self._tap("b", 60)
+        state = self._state()
+        if state["situation"] in ("free", "dialogue", "battle"):
+            return f"ok: closed the menu; situation {state['situation']}"
+        return (f"error: the menu did not close (situation "
+                f"{state['situation']})")
+
     def choose(self, answer: str) -> str:
         state = self._state()
         if state["situation"] != "choice":

@@ -36,7 +36,8 @@ from .world import WorldMemory
 ROOT = Path(__file__).resolve().parents[2]
 AUTO_SITUATIONS = {"dialogue", "battle"}
 MODEL_TOOLS = {"walk_to", "walk_to_map", "go_to", "talk_to", "explore",
-               "interact", "fight", "switch", "use_item", "run", "choose"}
+               "interact", "fight", "switch", "use_item", "run", "choose",
+               "close_menu"}
 RAW_ACTIONS = {"wait", "hold_step", "press_a"}
 
 
@@ -721,7 +722,7 @@ class Runner:
                              "explore", "interact", "face"):
                 return getattr(self.nav, call.name)(*call.args)
             if call.name in ("fight", "switch", "use_item", "run", "advance",
-                             "choose"):
+                             "choose", "close_menu"):
                 return getattr(self.tools, call.name)(*call.args)
             return f"error: unknown tool {call.name}"
         except Exception as exc:  # a tool bug must not lose the log
