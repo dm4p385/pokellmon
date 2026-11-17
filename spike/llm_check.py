@@ -156,6 +156,19 @@ def policy_checks(server: FakeServer, check: Check) -> None:
               call.name == "invalid" and "not offered" in policy.rejected,
               f"rejected={policy.rejected!r}")
 
+    server.replies = ['walk_to_map("Player\'s house 1F")']
+    call = policy.act(obs)
+    hidden_ok = (call.name == "invalid"
+                 and "has not been named" in policy.rejected)
+    obs.known = ["Visited: Pallet Town, Player's house 1F"]
+    server.replies = ['walk_to_map("Player\'s house 1F")']
+    call = policy.act(obs)
+    named_ok = (call.render() == 'walk_to_map("Player\'s house 1F")'
+                and policy.rejected == "")
+    check.add("walk_to_map name gate", hidden_ok and named_ok,
+              f"hidden={hidden_ok} rejected={policy.rejected!r} "
+              f"named={named_ok} call={call.render()}")
+
     server.replies = [json.dumps(VALID_PLAN)]
     plan = policy.plan(fake_obs())
     check.add("valid planner reply",

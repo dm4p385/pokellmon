@@ -216,12 +216,26 @@ class Navigator:
             return f"error: no map data for {state['map_name']}"
         if not (0 <= x < mapdata["width"] and 0 <= y < mapdata["height"]):
             return f"error: target ({x}, {y}) is outside the map"
+        if self.world is not None and not self.world.is_seen(state, x, y):
+            return f"error: target ({x}, {y}) has not been seen"
+        warp = next((item for item in mapdata["warps"]
+                     if (item["x"], item["y"]) == (x, y)), None)
+        if warp is not None:
+            # A door is used from a walkable neighbour, never walked through:
+            # paths still avoid collision, objects and other warps.
+            result = self._try_warp(warp, warp["to"])
+            current = self._state()
+            if (current["map_group"], current["map_num"]) == warp["to"]:
+                return f"ok: entered {current['map_name']}"
+            if result == "ok":
+                return f"ok: reached ({x}, {y})"
+            if result and result.startswith("error:"):
+                return result
+            return f"error: the warp at ({x}, {y}) did not fire"
         if (x, y) in mapdata["objects"]:
             return f"error: target ({x}, {y}) is occupied"
         if mapdata["collision"][y][x] == "1":
             return f"error: target ({x}, {y}) is blocked"
-        if self.world is not None and not self.world.is_seen(state, x, y):
-            return f"error: target ({x}, {y}) has not been seen"
         extra = self._dynamic_objects(state)
         result = self._walk_to_tile(mapdata, (x, y), extra)
         if result.startswith("ok"):

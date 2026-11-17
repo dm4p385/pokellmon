@@ -18,7 +18,7 @@ import json
 import urllib.error
 import urllib.request
 
-from .maps import MAPS
+from .maps import MAPS, resolve
 from .observation import Observation
 from .output import ToolCall, validate_planner_output, validate_tool_call
 from .plan import Plan
@@ -29,6 +29,24 @@ MAP_NAMES = tuple({data["name"] for data in MAPS.values()})
 
 class ModelRequestError(RuntimeError):
     """A transport or HTTP failure. The run stops; nothing is retried."""
+
+
+def named_map(obs: Observation, name: str) -> tuple[bool, str]:
+    """Whether the observation has surfaced this destination name.
+
+    ``walk_to_map`` must not resolve a hidden map name from pretraining: the
+    exits line hides unvisited destinations as ``unvisited exit``. Visited
+    maps, the current location and places named in TEXT READ are allowed.
+    """
+    key = resolve(name)
+    if key is None:
+        return False, f"unknown map {name!r}"
+    canonical = MAPS.get(key, {}).get("name", "")
+    allowed = {item.upper() for item in named_places(obs)}
+    if canonical.upper() not in allowed:
+        return False, (f"walk_to_map target {name!r} has not been named; "
+                       "walk to the exit tile instead, or visit it first")
+    return True, ""
 
 
 def named_places(obs: Observation) -> set[str]:
@@ -140,6 +158,11 @@ class LLMPolicy(Policy):
         if error is not None:
             self.rejected = error
             return ToolCall("invalid", [])
+        if call.name == "walk_to_map":
+            allowed, reason = named_map(obs, call.args[0])
+            if not allowed:
+                self.rejected = f"error: {reason}"
+                return ToolCall("invalid", [])
         return call
 
     def plan(self, obs: Observation) -> Plan:

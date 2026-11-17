@@ -55,6 +55,15 @@ def main() -> None:
     ok = ok and unreachable
     print(f"{'unreachable':26} {unreachable}  {result!r}")
 
+    emu.load_state("bedroom")
+    check("bedroom_warp", nav.walk_to(10, 2), "Player's house 1F")
+
+    emu.load_state("bedroom")
+    wall = nav.walk_to(6, 5)
+    wall_ok = wall.startswith("error:")
+    ok = ok and wall_ok
+    print(f"{'bedroom_wall':26} {wall_ok}  {wall!r} -> {read_state(emu)['x']}, {read_state(emu)['y']}")
+
     before = read_state(emu)
     result = nav.face("up")
     after = read_state(emu)

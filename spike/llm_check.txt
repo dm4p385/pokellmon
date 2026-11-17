@@ -5,6 +5,7 @@ real usage tokens                  PASS in=1234 out=7
 one request per decision           PASS requests=1
 malformed reply rejected without retry PASS call=invalid() rejected="error: expected one tool call like walk_to(12, 27), got 'I will walk north to the exit.'" requests=2
 unoffered tool rejected            PASS rejected="error: fight is not offered in situation 'free'; offered now: walk_to, walk_to_map, interact, face"
+walk_to_map name gate              PASS hidden=True rejected='' named=True call=walk_to_map("Player's house 1F")
 valid planner reply                PASS subgoals=['reach_new_map']
 invalid planner keeps the old plan PASS same=True rejected='error: planner reply is not valid JSON (expected an object with strategy, subgoals and plan)'
 transport error is not retried     PASS requests=1
