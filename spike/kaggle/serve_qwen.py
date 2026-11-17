@@ -33,10 +33,6 @@ import urllib.error
 import urllib.request
 
 MODEL = "Qwen/Qwen3.5-4B"
-HF_MODEL = MODEL
-# The private dataset with the same weights avoids the ~9 GB HF download on
-# every fresh kernel; it mounts at the dataset root.
-LOCAL_MODEL = "/kaggle/input/pokellmon-qwen35-4b"
 PORT = 8000
 SERVE_SECONDS = 40 * 60
 # 0.34.0 failed engine init on T4 until flashinfer's JIT could link the
@@ -128,11 +124,8 @@ def main() -> int:
         capture_output=True)
 
     log("STAGE vllm")
-    model_path = (LOCAL_MODEL if os.path.exists(
-        os.path.join(LOCAL_MODEL, "config.json")) else HF_MODEL)
-    log("model source:", model_path)
     cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server",
-           "--model", model_path, "--served-model-name", HF_MODEL,
+           "--model", MODEL, "--served-model-name", MODEL,
            "--host", "127.0.0.1", "--port", str(PORT),
            "--api-key", api_key, "--dtype", "float16",
            "--max-model-len", "8192", "--gpu-memory-utilization", "0.90",
