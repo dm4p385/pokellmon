@@ -60,7 +60,7 @@ def main() -> None:
                 if tokens > CAPS[block]}
         good = (rendered.total_tokens <= TOTAL_CAP and not over
                 and obs.goal == "Earn your first gym badge."
-                and obs.prompt_version == "0.3-provisional")
+                and obs.prompt_version == PROMPT_VERSION)
         if state["in_battle"] and obs.enemy:
             good = good and "%" in obs.enemy and "TACKLE" not in obs.enemy
         ok = ok and good

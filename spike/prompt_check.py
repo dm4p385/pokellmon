@@ -173,6 +173,14 @@ MALFORMED_PLANS = [
      '{"strategy":"s","subgoals":[{"text":"x","check":"note"}],"plan":["a"]}',
      {"Pallet Town"},
      "error: subgoal 1 check 'note' is not one of the allowed checks: reach_map, reach_new_map, have_item, badge_count, talked_to, party_hp_full, battle_won, advisory"),
+    ("call in check",
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map()"}],"plan":["a"]}',
+     {"Pallet Town"},
+     "error: subgoal 1 check 'reach_new_map()' is not one of the allowed checks: reach_map, reach_new_map, have_item, badge_count, talked_to, party_hp_full, battle_won, advisory"),
+    ("arg inside check",
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_map(arg Viridian City)"}],"plan":["a"]}',
+     {"Pallet Town"},
+     "error: subgoal 1 check 'reach_map(arg Viridian City)' is not one of the allowed checks: reach_map, reach_new_map, have_item, badge_count, talked_to, party_hp_full, battle_won, advisory"),
     ("note key in subgoal",
      '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map","note":"hi"}],"plan":["a"]}',
      {"Pallet Town"},
@@ -302,7 +310,8 @@ def render_samples(emu: Emu) -> tuple[bool, list[str], list[str]]:
                 if tokens > CAPS[block]}
         good = (planner.total_tokens <= TOTAL_CAP and not over
                 and "Trigger: start" in planner.text
-                and "reach_new_map()" in planner.text
+                and '"check": "reach_new_map"' in planner.text
+                and '"check": "reach_map", "arg"' in planner.text
                 and "The strategy is advice too." in planner.text
                 and "advisory" in planner.text)
         ok = ok and good

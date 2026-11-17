@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.llm import LLMPolicy, ModelRequestError  # noqa: E402
 from pokellmon.plan import Plan  # noqa: E402
-from pokellmon.prompts import GOAL  # noqa: E402
+from pokellmon.prompts import GOAL, PROMPT_VERSION  # noqa: E402
 from pokellmon.runner import Runner, RunConfig  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
@@ -107,7 +107,7 @@ def fake_obs(situation: str = "free", tools=None):
         ["walk_to", "walk_to_map", "interact", "face"],
         render=lambda: SimpleNamespace(text="== GOAL ==\n" + GOAL),
         render_planner=lambda trigger="start": SimpleNamespace(
-            text=f"prompt_version 0.3-provisional\n\nTrigger: {trigger}"),
+            text=f"prompt_version {PROMPT_VERSION}\n\nTrigger: {trigger}"),
         known=["Visited: Pallet Town"], location="Pallet Town", journal=[],
         plan_obj=None)
 
@@ -232,7 +232,7 @@ def runner_check(server: FakeServer, check: Check) -> None:
               f"tokens_out={summary['tokens_out']}")
     check.add("runner replays the rendered planner prompt",
               bool(first.get("planner_prompt", "").startswith(
-                  "prompt_version 0.3-provisional"))
+                  "prompt_version " + PROMPT_VERSION))
               and "Trigger: start" in first.get("planner_prompt", "")
               and first.get("planner_tokens_in") == 1234,
               f"tokens_in={first.get('planner_tokens_in')}")
