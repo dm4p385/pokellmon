@@ -36,6 +36,9 @@ MODEL = "Qwen/Qwen3.5-4B"
 LOCAL_MODEL = "/kaggle/input/pokellmon-qwen35-4b"
 PORT = 8000
 SERVE_SECONDS = 3 * 60 * 60
+WORK = "/kaggle/working"
+VLLM_LOG = os.path.join(WORK, "vllm.log")
+NGROK_LOG = os.path.join(WORK, "ngrok.log")
 # 0.34.0 failed engine init on T4 until flashinfer's JIT could link the
 # driver's libcuda.so (see the stub below). Keep the version configurable.
 VLLM_VERSION = os.environ.get("VLLM_VERSION", "0.34.0")
@@ -99,8 +102,7 @@ def main() -> int:
     log("STAGE pip")
     # uv resolves and installs much faster than pip. A wheel cache built by the
     # pokellmon-vllm-wheels kernel (attached as a kernel source) is preferred.
-    run([sys.executable, "-m", "pip", "install", "-q", "uv"],
-        capture_output=True)
+    run([sys.executable, "-m", "pip", "install", "uv"])
     uv = shutil.which("uv") or "/usr/local/bin/uv"
     wheelhouse = ""
     for path in ("/kaggle/input/pokellmon-vllm-wheels",
@@ -120,11 +122,9 @@ def main() -> int:
                    f"vllm=={VLLM_VERSION}"]
         if wheelhouse:
             cmd_pip += ["--find-links", wheelhouse]
-    pip = run(cmd_pip, capture_output=True)
+    pip = run(cmd_pip)
     if pip.returncode != 0:
-        log("FATAL=pip vllm failed")
-        log(pip.stdout[-3000:])
-        log(pip.stderr[-3000:])
+        log("FATAL=uv/pip vllm failed; see the streamed output above")
         return 1
     log("STAGE ngrok")
     if not os.path.exists("ngrok"):
@@ -198,7 +198,7 @@ def main() -> int:
         vllm_env["LD_LIBRARY_PATH"] = (stub_dir + ":"
                                        + vllm_env.get("LD_LIBRARY_PATH", ""))
         log("cuda stub:", found)
-    vllm_log = open("vllm.log", "w")
+    vllm_log = open(VLLM_LOG, "w")
     vllm = subprocess.Popen(cmd, stdout=vllm_log, stderr=subprocess.STDOUT,
                             env=vllm_env)
     models_url = f"http://127.0.0.1:{PORT}/v1/models"
@@ -216,17 +216,17 @@ def main() -> int:
     while time.time() < deadline:
         if vllm.poll() is not None:
             log("FATAL=vllm exited", vllm.returncode)
-            log(open("vllm.log").read()[-4000:])
+            log(open(VLLM_LOG).read()[-4000:])
             return 1
         if models_ok():
             break
         time.sleep(15)
         if int(time.time()) % 60 < 15:
-            tail = open("vllm.log").read().splitlines()[-2:]
+            tail = open(VLLM_LOG).read().splitlines()[-2:]
             log("waiting:", " / ".join(tail)[-300:])
     else:
         log("FATAL=vllm did not become ready")
-        log(open("vllm.log").read()[-4000:])
+        log(open(VLLM_LOG).read()[-4000:])
         return 1
     log("SERVER_READY")
 
@@ -235,7 +235,7 @@ def main() -> int:
                   "--log-format=json"]
     if not STATIC_DOMAIN.startswith("REPLACE_WITH"):
         tunnel_cmd += ["--url", STATIC_DOMAIN]
-    tunnel_log = open("ngrok.log", "w")
+    tunnel_log = open(NGROK_LOG, "w")
     tunnel = subprocess.Popen(tunnel_cmd, stdout=tunnel_log,
                               stderr=subprocess.STDOUT)
     public = ""
@@ -243,7 +243,7 @@ def main() -> int:
     while time.time() < deadline and not public:
         if tunnel.poll() is not None:
             log("FATAL=ngrok exited", tunnel.returncode)
-            log(open("ngrok.log").read()[-3000:])
+            log(open(NGROK_LOG).read()[-3000:])
             return 1
         try:
             with urllib.request.urlopen(
@@ -257,7 +257,7 @@ def main() -> int:
         time.sleep(2)
     if not public:
         log("FATAL=no ngrok tunnel")
-        log(open("ngrok.log").read()[-3000:])
+        log(open(NGROK_LOG).read()[-3000:])
         return 1
     log("TUNNEL_READY")
     log("MODEL_URL=" + public.rstrip("/") + "/v1")
