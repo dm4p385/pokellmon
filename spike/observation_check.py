@@ -131,6 +131,28 @@ def main() -> None:
     unvisited = "unvisited exit" in obs.local_map
     ok = ok and unvisited
     print(f"unvisited exit label: {unvisited}")
+
+    # Loop hint: two repeated walk_to targets, executor only.
+    obs.recent = (["walk_to(11, 12) -> ok: reached (11, 12)"] * 4
+                  + ["walk_to(11, 11) -> ok: reached (11, 11)"] * 2)
+    hint = ("Pattern: (11, 12) x4, (11, 11) x2 in the last 6 moves - "
+            "change target, direction or interact.")
+    hint_ok = hint in obs.render().text
+    planner_ok = "Pattern:" not in obs.render_planner("start").text
+    obs.recent = [f"walk_to({index}, {index}) -> ok" for index in range(1, 7)]
+    varied_ok = "Pattern:" not in obs.render().text
+    obs.recent = (["walk_to(1, 1) -> ok"] * 3
+                  + ["interact() -> ok"] * 3)
+    few_ok = "Pattern:" not in obs.render().text
+    obs.recent = (["walk_to(11, 12) -> ok"] * 4
+                  + ["walk_to(11, 11) -> ok"] * 2)
+    obs.caps["recent"] = 40
+    capped = obs.render()
+    cap_ok = ("Pattern:" in capped.text
+              and capped.block_tokens["recent"] <= 40)
+    ok = ok and hint_ok and planner_ok and varied_ok and few_ok and cap_ok
+    print(f"loop hint: repeated={hint_ok} planner_clean={planner_ok} "
+          f"varied={varied_ok} few={few_ok} capped={cap_ok}")
     print("H3 observation:", "PASS" if ok else "FAIL")
     if not ok:
         raise SystemExit(1)

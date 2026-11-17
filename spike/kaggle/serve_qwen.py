@@ -35,7 +35,7 @@ import urllib.request
 MODEL = "Qwen/Qwen3.5-4B"
 LOCAL_MODEL = "/kaggle/input/pokellmon-qwen35-4b"
 PORT = 8000
-SERVE_SECONDS = 40 * 60
+SERVE_SECONDS = 3 * 60 * 60
 # 0.34.0 failed engine init on T4 until flashinfer's JIT could link the
 # driver's libcuda.so (see the stub below). Keep the version configurable.
 VLLM_VERSION = os.environ.get("VLLM_VERSION", "0.34.0")

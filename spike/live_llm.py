@@ -178,6 +178,7 @@ def main() -> None:
     parser.add_argument("--max-model-calls", type=int, default=120)
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--max-seconds", type=float, default=1200)
+    parser.add_argument("--max-tokens", type=int, default=200000)
     parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--planner-max-new-tokens", type=int, default=400)
     parser.add_argument("--temperature", type=float, default=0.0)
@@ -212,7 +213,8 @@ def main() -> None:
                   "thinking": False,
                   "chat_template_kwargs": {"enable_thinking": False}},
         max_model_calls=args.max_model_calls, max_steps=args.max_steps,
-        max_seconds=args.max_seconds, store_prompts=True,
+        max_seconds=args.max_seconds, max_tokens=args.max_tokens,
+        store_prompts=True,
         game_clock="run", fps=60, endpoint=args.url)
     runner = Runner(emu, policy, config, log_path=log_path,
                     manifest_path=manifest_path, live=live)
@@ -232,7 +234,8 @@ def main() -> None:
                     "game_clock": config.game_clock,
                     "budget": {"max_model_calls": config.max_model_calls,
                                "max_steps": config.max_steps,
-                               "max_seconds": config.max_seconds}})
+                               "max_seconds": config.max_seconds,
+                               "max_tokens": config.max_tokens}})
     report = stats(rows, summary)
     report["error"] = error
     report["log"] = str(log_path)

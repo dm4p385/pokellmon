@@ -11,6 +11,8 @@ is parked, so only the plan arm is built.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 from .journal import Journal
@@ -33,6 +35,7 @@ CAPS = {
 TOTAL_CAP = sum(CAPS.values())
 
 TOOLS = TOOL_SETS
+WALK_TO = re.compile(r"^walk_to\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)")
 
 
 def estimate_tokens(text: str) -> int:
@@ -212,6 +215,39 @@ class Observation:
                         total_tokens=estimate_tokens(text),
                         prompt_version=self.prompt_version)
 
+    def _loop_hint(self) -> str:
+        """One line when the recent window repeats two walk_to targets."""
+        window = self.recent[-6:]
+        if len(window) < 6:
+            return ""
+        targets = []
+        for entry in window:
+            match = WALK_TO.match(entry.strip())
+            if match:
+                targets.append((int(match.group(1)), int(match.group(2))))
+        if len(targets) < 4:
+            return ""
+        counts = Counter(targets)
+        top = counts.most_common(2)
+        if sum(count for _, count in top) < len(targets) - 1:
+            return ""
+        detail = ", ".join(f"({x}, {y}) x{count}" for (x, y), count in top)
+        return (f"Pattern: {detail} in the last {len(window)} moves - "
+                "change target, direction or interact.")
+
+    def _recent_lines(self, include_hint: bool) -> list[str]:
+        rows = list(self.recent)
+        hint = self._loop_hint() if include_hint else ""
+        if not hint:
+            return ["== RECENT ==", *rows]
+        cap = self.caps.get("recent", 10000)
+        while rows:
+            lines = ["== RECENT ==", *rows, hint]
+            if estimate_tokens("\n".join(lines)) <= cap:
+                return lines
+            rows = rows[1:]
+        return ["== RECENT ==", hint]
+
     def render(self) -> "Rendered":
         return self._render([
             ("system", executor_system(self.tools)),
@@ -220,7 +256,7 @@ class Observation:
             ("local_map", self.local_map.splitlines()),
             ("known", ["== KNOWN ==", *self.known]),
             ("journal", ["== TEXT READ ==", *self.journal]),
-            ("recent", ["== RECENT ==", *self.recent]),
+            ("recent", self._recent_lines(True)),
         ])
 
     def render_planner(self, trigger: str = "start") -> "Rendered":
@@ -233,7 +269,7 @@ class Observation:
                                                include_tools=True)),
             ("known", ["== KNOWN ==", *self.known]),
             ("journal", ["== TEXT READ ==", *self.journal]),
-            ("recent", ["== RECENT ==", *self.recent]),
+            ("recent", self._recent_lines(False)),
         ])
 
 
