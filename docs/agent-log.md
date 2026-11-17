@@ -73,7 +73,7 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 **What I verified:**
 - `spike/nav_check.py`: `T3 gate: PASS`; from `states/bedroom.state`, `walk_to(10, 2)` now returns `ok: entered Player's house 1F`, while `walk_to(6, 5)` still returns `error: target (6, 5) is blocked`.
 - `spike/llm_check.py`: `H8 llm: PASS`; `walk_to_map("Player's house 1F")` is rejected while only `Player's house 2F` is visited and accepted once it is in KNOWN.
-- `oracle_check` (Gate 1), `runner_check`, `trigger_check` and `live_check` stay green. The full suite on this commit is cited in `spike/check_results.txt` below.
+- `oracle_check` (Gate 1), `runner_check`, `trigger_check` and `live_check` stay green. The full suite on `898d893` (tree `b6e5b82b011ff531ced7ce436474c3de8b04649a`, `code_clean: True`, `summary: PASS`) includes `nav_check: PASS T3 gate PASS, 11 checks` and `llm_check: PASS H8 llm: PASS`; see `spike/check_results.txt`.
 - The Qwen bedroom prompt shows `exits: warp (10, 2) -> unvisited exit` and the local map’s `D` at that tile; its failed calls were all on the `x = 6` column: `(6, 5)` is the sign/blocked tile, `(6, 9)`/`(6, 10)` are past the 9-row map. It never tried `(10, 2)`.
 
 **What I guessed or did not verify:**
@@ -101,7 +101,7 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 **What I verified:**
 - `spike/live_check.py` prints `H5 live: PASS` and writes `spike/live_check.txt`: server/audio/view-pair/thinking checks unchanged; replay starts at index 0, ends at the scenario hash `7eba6ee75c1bafc3...`; the counter unit test gives 3 calls, 600/18 tokens, 2,000 ms average and one invalid call; the Qwen log gives 120 calls, 104,292/1,617 tokens, 29 tool errors, three rejected planners and the first proposal `Go to the Route 10 sign...`; the motion check moves from `(6, 6)` to `(6, 8)`, pushes frames and gets different PNGs; the Qwen replay reproduces `cb22a78dc5dff293...`. `spike/check_all.py --full` on the committed code is recorded below.
 - Browser (browse tool, fixed server at `http://127.0.0.1:8781/`, 2016x1212): bar visible without a query parameter, label `STEP 0 / 116`, stage `scale(1)` centered, bar rect inside the viewport; PLAY advanced to step 4 with changed canvas pixels; +1 and -1 moved the index/label; slider 40 showed 44 calls and 37.9K tokens; ERRORS jumped to step 0 with `walk_to(6, 5)` blocked; PROMPT showed a 1,981-character prompt, raw output and the rejected planner history; DEBUG toggled; chips read `QWEN/QWEN3.5-4B` and `LLM · L2`. Screenshot and a 19 s/283-frame WebM are in the agent temp folder, not the repo.
-- Full check: `spike/check_all.py --full` on `a608280`, tree and summary are in `spike/check_results.txt` below.
+- Full check on the final tree: `spike/check_all.py --full` on `898d893` (tree `b6e5b82b011ff531ced7ce436474c3de8b04649a`, `code_clean: True`, `summary: PASS`), including `live_check: PASS H5 live: PASS`.
 
 **What I guessed or did not verify:**
 - A large seek replays the exact idle frames of every earlier row: about 3 s to step 40 and 6 s to step 116; step ±1 about 1 s. Planner think frames are stepped without pacing on a seek (Play paces them).

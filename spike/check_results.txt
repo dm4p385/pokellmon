@@ -1,10 +1,10 @@
-timestamp: 2026-11-17T03:21:27
-commit: 58a20a6
-tree: 009bb98b076e17c14c467957d87bb2ca7c34d11d
+timestamp: 2026-11-17T19:33:58
+commit: 898d893
+tree: b6e5b82b011ff531ced7ce436474c3de8b04649a
 code_clean: True
 python: 3.15.0
 full: True
-nav_check: PASS  T3 gate PASS, 11 checks
+nav_check: PASS  T3 gate PASS, 13 checks
 tool_check: PASS  18 checks, no False
 eval_battle: PASS  policy first: legal 5/5, oracle agreement 3/5
 determinism: PASS  battle: 16 intervals, final frame 29909, situation free, identical True | intro: 11 intervals, final frame 12717, situation dialogue, identical True

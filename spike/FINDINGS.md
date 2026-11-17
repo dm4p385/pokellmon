@@ -1348,14 +1348,15 @@ runner and replays the continuous route. It refuses to start when `src/` or
 `observation_samples.txt`, `prompt_samples.txt`, `runner_check.txt`,
 `route_feed.txt`, `live_check.txt`, `trigger_check.txt`, `oracle_check.txt`
 and `llm_check.txt`), and records the tested commit and tree. The full run on
-2026-11-17 at 03:21 (commit `58a20a6`, tree
-`009bb98b076e17c14c467957d87bb2ca7c34d11d`, `code_clean: True`) wrote
+2026-11-17 at 19:33 (commit `898d893`, tree
+`b6e5b82b011ff531ced7ce436474c3de8b04649a`, `code_clean: True`) wrote
 `spike/check_results.txt` with every check PASS, including `runner_check: PASS
 H5 runner: PASS`, `live_check: PASS  H5 live: PASS`, `trigger_check: PASS  H7
 triggers: PASS`, `oracle_check: PASS  H6 oracle: PASS`, `llm_check: PASS  H8
-llm: PASS`, `route_feed: PASS  action decisions 192 planner calls 38 model
-calls needed 230` and `route_replay: checks: {'map': True, 'position': True,
-'flags': True, 'level': True, 'hp': True, 'ram': True}`. `spike/oracle_check.txt`
+llm: PASS`, `nav_check: PASS  T3 gate PASS, 11 checks`, `route_feed: PASS
+action decisions 192 planner calls 38 model calls needed 230` and
+`route_replay: checks: {'map': True, 'position': True, 'flags': True, 'level':
+True, 'hp': True, 'ram': True}`. `spike/oracle_check.txt`
 and `spike/llm_check.txt` record the Gate 1 and model-client detail. The
 checked code uses `Emu(strict=True)` in all emulator checks. If the
 memory-written tool fixtures are missing, `check_all` runs
