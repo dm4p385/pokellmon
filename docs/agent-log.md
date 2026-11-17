@@ -64,6 +64,34 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 **Next, if told to continue:** Step 7, the synthetic battle dataset.
 
+## 2026-11-17: Named exits and warp use
+
+**Status:** done
+
+**What I did:** Closed the `walk_to_map` hidden-name leak and gave the model an observation-only way to take a first exit. `Navigator.walk_to` now uses a warp tile it reaches (approach a walkable neighbour, then `_try_warp`), returning `ok: entered <map>`; collision, object and other-warp avoidance are unchanged. `LLMPolicy` gates `walk_to_map(name)` with `named_map()`/`named_places()`: only visited maps, the current location or a name read in TEXT READ are accepted; otherwise the reply is `invalid()` with “has not been named; walk to the exit tile instead”. The oracle keeps its marked static fallback.
+
+**What I verified:**
+- `spike/nav_check.py`: `T3 gate: PASS`; from `states/bedroom.state`, `walk_to(10, 2)` now returns `ok: entered Player's house 1F`, while `walk_to(6, 5)` still returns `error: target (6, 5) is blocked`.
+- `spike/llm_check.py`: `H8 llm: PASS`; `walk_to_map("Player's house 1F")` is rejected while only `Player's house 2F` is visited and accepted once it is in KNOWN.
+- `oracle_check` (Gate 1), `runner_check`, `trigger_check` and `live_check` stay green. The full suite on this commit is cited in `spike/check_results.txt` below.
+- The Qwen bedroom prompt shows `exits: warp (10, 2) -> unvisited exit` and the local map’s `D` at that tile; its failed calls were all on the `x = 6` column: `(6, 5)` is the sign/blocked tile, `(6, 9)`/`(6, 10)` are past the 9-row map. It never tried `(10, 2)`.
+
+**What I guessed or did not verify:**
+- The Qwen pilot predates this fix; its C0 baseline is unchanged and was not rerun.
+- The model can still name an in-map tile outside the rendered window if it guesses; `Navigator.walk_to` checks `world.is_seen` only when a world is attached, and the runner does not attach one. That is a separate information-boundary gap.
+- The prompt text is unchanged; only tool semantics are stricter. If tool semantics count as part of the frozen format, bump `prompt_version` before any SFT data.
+- `named_places` scans KNOWN, the current location and the journal for known map names; it does not infer a name from the exits line, because unvisited exits are intentionally unnamed.
+
+**Surprises:**
+- The bedroom warp tile is walkable (`collision 0`); `walk_to` reached it but standing on it did not fire the warp. The fix was to use the existing `_try_warp` neighbour-and-hold path, not to allow collision.
+- The model’s coordinate choices were a simple vertical sweep on its own column, not a map read: `(6, 5)` is the sign, and `(6, 9)`/`(6, 10)` are outside the map.
+
+**Decisions I need from the user:** none for the leak fix.
+
+**Files changed:** `src/pokellmon/navigation.py`, `src/pokellmon/llm.py`, `spike/nav_check.py`, `spike/llm_check.py`, `spike/llm_check.txt`, `spike/FINDINGS.md`, `docs/agent-log.md`, `spike/check_results.txt`. User-owned docs were not staged.
+
+**Next, if told to continue:** Step 7, the synthetic battle dataset.
+
 ## 2026-11-17: Step 3b replay view fixes
 
 **Status:** done

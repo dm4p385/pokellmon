@@ -1252,6 +1252,47 @@ The raw step log stays in gitignored `states/pilot/qwen_base.jsonl` because the
 prompts contain game text; only the stats and manifest are committed.
 
 
+## Named exits and warp use (2026-11-17)
+
+`walk_to_map(name)` used to resolve any map name in the static table, even when
+the observation had hidden the destination as `unvisited exit`. A model could
+therefore spend pretraining knowledge (“Player’s house 1F”, “Viridian City”)
+to take an exit with no in-game cue. At the same time `walk_to` refused warp
+tiles, so the bedroom offered only that hidden name or a blocked wall.
+
+Fixed without changing the prompt text or allowing collision traversal:
+
+- `Navigator.walk_to(x, y)` recognises a warp tile and **uses** it: it walks to
+  a walkable neighbour with the normal path search (collision, objects and
+  other warps still avoided) and holds into the door with `_try_warp`. It
+  returns `ok: entered <map>`. A non-warp blocked tile still returns
+  `error: target ... is blocked`; the path is unchanged.
+- `LLMPolicy.act` gates `walk_to_map(name)`: `named_map()` resolves the name and
+  accepts it only when it is in `named_places(obs)` (visited maps from KNOWN,
+  the current location, or a name in TEXT READ). Otherwise the reply is
+  `invalid()` with `walk_to_map target '...' has not been named; walk to the
+  exit tile instead, or visit it first`. The oracle arm keeps its marked
+  static fallback.
+
+Evidence:
+
+- `spike/nav_check.py`: from `states/bedroom.state`, `walk_to(10, 2)` returns
+  `ok: entered Player's house 1F` (the prompt’s `warp (10, 2) -> unvisited
+  exit`); `walk_to(6, 5)` (the sign/wall) still returns `error: ... is
+  blocked`. `T3 gate: PASS`.
+- `spike/llm_check.py`: `walk_to_map("Player's house 1F")` is rejected while
+  only `Player's house 2F` is visited, and accepted once the map is in KNOWN.
+  `H8 llm: PASS`.
+- `spike/oracle_check.py` (Gate 1), `runner_check.py`, `trigger_check.py` and
+  `live_check.py` remain green. The full suite is cited below.
+
+Caveats: the Qwen pilot log predates this fix, so its C0 result and the
+`walk_to(6, 5)` / `(6, 9)` / `(6, 10)` errors stand as a pre-fix baseline. The
+model still can target an in-map tile outside the rendered window if it
+guesses one: `Navigator.walk_to` only checks `world.is_seen` when a world is
+attached, and the runner constructs `Navigator(emu)` without one. That is a
+separate information-boundary gap, not the exit-name leak fixed here.
+
 ## World memory (H1)
 
 `src/pokellmon/world.py` keeps per-map seen tiles, seen objects and signs, and
