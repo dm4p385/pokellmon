@@ -43,6 +43,19 @@ NON_MODEL_POLICIES = {"", "scripted", "replay", "oracle", "exploding",
                       "random", "auto"}
 
 
+def planner_strategy(row: dict) -> str:
+    """The strategy text a planner proposed, even when its checks were rejected."""
+    raw = row.get("planner_raw", "") or ""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    text = data.get("strategy", "")
+    return text.strip() if isinstance(text, str) else ""
+
+
 def replay_counters(rows: list[dict], index: int,
                     manifest: dict | None = None) -> dict:
     """Counters up to ``index`` from the recorded rows, not from the live run.
@@ -269,6 +282,7 @@ class ReplayControl:
                 "trigger": item.get("planner_trigger", ""),
                 "reasons": list(item.get("planner_reasons") or []),
                 "rejected": item.get("planner_rejected", ""),
+                "strategy": planner_strategy(item),
                 "adopted": bool(item.get("planner_plan")
                                 and not item.get("planner_rejected")),
             })
@@ -294,6 +308,7 @@ class ReplayControl:
             "planner_trigger": planner_trigger,
             "planner_reasons": planner_reasons,
             "planner_rejected": planner_rejected,
+            "planner_strategy": planner_strategy(row),
             "planner_history": planner_history,
             "plan_note": plan_note, "playing": self.playing,
             "error": self.error,

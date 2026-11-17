@@ -241,7 +241,7 @@ function renderEvent(ev){
   $('runCall').textContent=ev.call||'-';$('runFrames').textContent=(ev.idle_frames||0)+' frames';
   $('runProgress').style.width=Math.min(100,((ev.step||0)%20)*5)+'%';
   $('goalText').textContent=ev.goal||'';
-  $('strategyText').textContent=ev.strategy||(ev.plan_note==='NO PLAN ADOPTED'?'No plan adopted — the planner reply was rejected. See PLANNER TRIGGERS.':(ev.plan_note==='NO PLAN'?'No plan adopted yet.':''));
+  $('strategyText').textContent=ev.strategy||(ev.planner_strategy?'PROPOSED (REJECTED): '+String(ev.planner_strategy).slice(0,240):(ev.plan_note==='NO PLAN ADOPTED'?'No plan adopted — the planner reply was rejected. See PLANNER TRIGGERS.':(ev.plan_note==='NO PLAN'?'No plan adopted yet.':'')));
   const pt=ev.planner_trigger?('PLANNER: '+String(ev.planner_trigger).toUpperCase()):'NO REPLAN';
   $('replan').textContent=pt+' · STEP '+(ev.step||0)+(ev.plan_note?' · '+ev.plan_note:'');
   renderSubgoals(ev.subgoals||[],ev.plan_note);renderSteps(ev.plan||[]);renderParty(ev.party||[]);renderText(ev);renderCalls(ev);
@@ -249,7 +249,7 @@ function renderEvent(ev){
   if(replayInfo&&ev.step!=null){const last=Math.max(0,(replayInfo.steps||1)-1);$('slider').max=last;$('slider').value=Math.min(ev.step,last);$('sliderLabel').textContent='STEP '+ev.step+' / '+last;}
   if(replayInfo&&ev.playing!==undefined){playing=!!ev.playing;$('playBtn').textContent=playing?'PAUSE':'PLAY';}
   $('promptText').textContent=ev.prompt||'';$('rawText').textContent=ev.raw||'';$('debugText').textContent=JSON.stringify(ev.debug||{},null,2);
-  const hist=(ev.planner_history||[]).map(h=>'STEP '+h.step+' · '+String(h.trigger||'').toUpperCase()+(h.rejected?' · REJECTED: '+h.rejected:' · ADOPTED')+(h.reasons&&h.reasons.length?' · '+h.reasons.join('; '):'')).join('\n');
+  const hist=(ev.planner_history||[]).map(h=>'STEP '+h.step+' · '+String(h.trigger||'').toUpperCase()+(h.strategy?' · PROPOSED: '+h.strategy:'')+(h.rejected?' · REJECTED: '+h.rejected:' · ADOPTED')+(h.reasons&&h.reasons.length?' · '+h.reasons.join('; '):'')).join('\n');
   $('triggerText').textContent=hist||'none';$('journalText').textContent=(ev.journal||[]).join('\n\n');
   updateStatus();
 }

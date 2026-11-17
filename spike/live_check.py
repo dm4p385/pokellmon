@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "spike"))
 
-from live_replay import ReplayControl, replay_counters  # noqa: E402
+from live_replay import (ReplayControl, planner_strategy,  # noqa: E402
+                         replay_counters)
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.liveview import LiveView  # noqa: E402
 from pokellmon.plan import Plan  # noqa: E402
@@ -75,6 +76,7 @@ def check_server() -> bool:
                and b"Math.min(1,window.innerWidth" in html
                and b"scale(" in html and b'id="replaybar"' in html
                and b"info.mode!=='replay'" in html
+               and b"PROPOSED (REJECTED)" in html
                and b"has('replay')" not in html)
     ok = (b"1920px" in html and b"poke" in html and page_ok
           and status["status"]["state"] == "starting"
@@ -269,7 +271,9 @@ def check_qwen_counters() -> bool:
     manifest = json.loads(QWEN_MANIFEST.read_text())
     counters = replay_counters(rows, len(rows) - 1, manifest)
     history = [row for row in rows if row.get("planner_called")]
-    ok = (counters["model_calls"] == 120 and counters["tokens_in"] == 104292
+    strategy = planner_strategy(history[0]) if history else ""
+    ok = (strategy.startswith("Go to the Route 10 sign")
+          and counters["model_calls"] == 120 and counters["tokens_in"] == 104292
           and counters["tokens_out"] == 1617
           and counters["invalid_calls"] == 0 and counters["errors"] == 29
           and len(history) == 3
@@ -279,7 +283,7 @@ def check_qwen_counters() -> bool:
           f"errors={counters['errors']} "
           f"planners={[(h['step'], h['planner_trigger']) for h in history]} "
           f"rejected={all(row.get('planner_rejected') for row in history)} "
-          f"ok={ok}")
+          f"strategy={strategy[:32]!r} ok={ok}")
     return ok
 
 
