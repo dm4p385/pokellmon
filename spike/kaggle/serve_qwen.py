@@ -80,8 +80,30 @@ def main() -> int:
     gpu_count = len([line for line in gpus.stdout.splitlines() if line.strip()])
 
     log("STAGE pip")
-    pip = run([sys.executable, "-m", "pip", "install", "-q", "--upgrade",
-               f"vllm=={VLLM_VERSION}"], capture_output=True)
+    # uv resolves and installs much faster than pip. A wheel cache built by the
+    # pokellmon-vllm-wheels kernel (attached as a kernel source) is preferred.
+    run([sys.executable, "-m", "pip", "install", "-q", "uv"],
+        capture_output=True)
+    uv = shutil.which("uv") or "/usr/local/bin/uv"
+    wheelhouse = ""
+    for path in ("/kaggle/input/pokellmon-vllm-wheels",
+                 "/kaggle/input/pokellmon-vllm-wheels/wheels",
+                 "/kaggle/input/pokellmon-vllm-wheels/vllm-wheels"):
+        if os.path.isdir(path) and glob.glob(os.path.join(path, "*.whl")):
+            wheelhouse = path
+            break
+    log("wheelhouse:", wheelhouse or "none")
+    if os.path.exists(uv):
+        cmd_pip = [uv, "pip", "install", "--system",
+                   f"vllm=={VLLM_VERSION}"]
+        if wheelhouse:
+            cmd_pip += ["--find-links", wheelhouse]
+    else:
+        cmd_pip = [sys.executable, "-m", "pip", "install", "-q",
+                   f"vllm=={VLLM_VERSION}"]
+        if wheelhouse:
+            cmd_pip += ["--find-links", wheelhouse]
+    pip = run(cmd_pip, capture_output=True)
     if pip.returncode != 0:
         log("FATAL=pip vllm failed")
         log(pip.stdout[-3000:])

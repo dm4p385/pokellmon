@@ -13,6 +13,8 @@
     "<kaggle-user>/pokellmon-qwen35-4b"
   ],
   "competition_sources": [],
-  "kernel_sources": [],
+  "kernel_sources": [
+    "<kaggle-user>/pokellmon-vllm-wheels"
+  ],
   "model_sources": []
 }
