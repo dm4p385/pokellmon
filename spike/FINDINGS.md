@@ -948,6 +948,76 @@ journal object. Replay seeking an arbitrary late step of the continuous route
 requires replaying from the start. `talked_to` is still empty. No new
 dependencies were added.
 
+### Replay controls, counters and scaling fix (2026-11-17)
+
+The replay page had four defects: the replay bar only appeared with
+`?replay=1`; the slider and label stayed at `STEP -`/0 while the server index
+advanced; the page was a fixed 1920x1080 box that clipped smaller viewports;
+and the replay engine hardcoded zero counters, a fake `start` trigger and no
+planner history. Playback also only showed the last frame of a seek and could
+wedge when a tool row raised.
+
+Fixed in `src/pokellmon/liveview.py` and `spike/live_replay.py`:
+
+- Replay mode is detected from `/replay/info` on every load; the bar is shown
+  without a query parameter and hidden on a live-only server.
+- `/replay/info` now carries `index`, `playing` and `error`; the page sets the
+  slider value and `STEP n / last` label from it and updates both from every
+  event. Play and failure state also sync from `/status`.
+- A `#stage` wrapper keeps the 1920x1080 layout and applies
+  `min(1, width/1920, height/1080)` with a centered transform, so it scales
+  down to the viewport, never up, and is scale 1 at 1920x1080 for OBS. The
+  replay bar is inside the stage, so it stays on screen.
+- `replay_counters(rows, index, manifest)` computes the real counters from the
+  log: model calls include executor and planner calls for a model policy,
+  tokens use the recorded server usage with the local estimate as fallback,
+  latency/cost come from the rows and manifest, and invalid calls, tool errors
+  and battles are separate. Scripted and oracle logs report zero model calls.
+- The event carries the recorded planner fields: `planner_called`,
+  `planner_trigger`, `planner_reasons`, `planner_rejected`, the adopted
+  `planner_plan`, a per-step `planner_history`, and `plan_note`. A rejected
+  plan is shown as `NO PLAN ADOPTED` in the replan label and the subgoal panel;
+  the strategy line shows the proposal as `PROPOSED (REJECTED): ...` and the
+  prompt overlay's planner history repeats the full proposal and error. The
+  Qwen start proposal was "Go to the Route 10 sign to find the starter. Choose
+  Bulbasaur...", which is pretraining knowledge, not observation. No start plan
+  is invented.
+- Replay order now matches the runner: planner think frames, then executor
+  think frames, then the tool call. The Qwen pilot replays to its exact final
+  RAM hash `cb22a78dc5dff293...`, with every row's frame and position matching.
+- A seek animates the target row (the hook is set before it runs) and steps
+  the planner's think frames without pacing them. The play loop is guarded and
+  clears `playing` with `error` on failure. A replay `RLock` serializes
+  seek/step/play, and the slider debounces requests, so concurrent seeks can no
+  longer interleave on the shared emulator.
+
+`spike/live_check.py` grew four checks: page-source/fit assertions, an event
+counter unit test, the Qwen counters (120 calls, 104,292/1,617 tokens, 29 tool
+errors, 3 rejected planners, and the first proposed strategy), and a motion check that seeks two positions
+(`(6, 6)` to `(6, 8)`) and gets different PNG frames and pushed frames. It
+still checks the scenario replay hash. `spike/live_check.txt` prints
+`H5 live: PASS`; the full-suite run is recorded below.
+
+Browser evidence (browse tool, fixed server at `http://127.0.0.1:8781/`,
+2016x1212 viewport): the bar is `display:flex` with no query parameter; the
+label is `STEP 0 / 116`; the stage transform is
+`translate(-50%, -50%) scale(1)` and the bar's rect is inside the viewport;
+PLAY advances the server to step 4 while the canvas pixels change; +1 and -1
+move the slider/label; the slider at 40 shows 44 calls and 37.9K tokens; the
+ERRORS filter jumps to step 0 (`walk_to(6, 5)` blocked); PROMPT shows the
+1,981-character prompt, raw `walk_to(6, 5)` and the rejected planner history;
+DEBUG toggles its overlay; the chips read `QWEN/QWEN3.5-4B` and `LLM · L2`.
+The screenshot and a 19 s/283-frame WebM are in the agent's private temp
+folder (`live_replay_8781_final.png`, `replay_8781.webm`), not in the repo
+because the game frame is ROM-derived.
+
+Caveats: a large slider jump replays the exact idle frames of every earlier
+row, so step 40 takes about 3 s and step 116 about 6 s; step ±1 is about 1 s.
+The planner think frames are stepped but not paced during a seek (Play does
+pace them). The Qwen counter check skips when the local pilot log is absent.
+The page was verified at 2016x1212; the scale math is
+`min(1, width/1920, height/1080)`, and the bar is inside the scaled stage.
+
 ## Planner triggers (H7)
 
 `src/pokellmon/triggers.py` holds the trigger rules as pure functions.

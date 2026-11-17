@@ -64,6 +64,34 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 **Next, if told to continue:** Step 7, the synthetic battle dataset.
 
+## 2026-11-17: Step 3b replay view fixes
+
+**Status:** done
+
+**What I did:** Fixed the replay page in `src/pokellmon/liveview.py`: replay mode is auto-detected from `/replay/info` (no `?replay=1` needed), the slider and `STEP n / last` label initialize from `info.index` and update on every event, and a `#stage` wrapper scales the 1920x1080 layout to `min(1, width/1920, height/1080)` and centers it. The header syncs the play button and failure from `/status`; the counters show real invalid calls; the plan panel says `NO PLAN ADOPTED` and shows the rejected proposal as `PROPOSED (REJECTED): ...`, and the trigger overlay lists each planner proposal and error. Fixed `spike/live_replay.py`: `replay_counters()` derives model calls, tokens, latency, cost, invalid calls, tool errors and battles from the rows/manifest; events carry `planner_called/trigger/reasons/rejected/history` and the adopted plan; replay steps planner think frames then executor think frames then the tool call, which reproduces the Qwen log's final RAM hash; a seek animates the target row, the play loop is exception-guarded, and a replay `RLock` plus slider debounce stop concurrent seeks from interleaving. Extended `spike/live_check.py` with page-source/fit, counter, Qwen-counter and motion checks.
+
+**What I verified:**
+- `spike/live_check.py` prints `H5 live: PASS` and writes `spike/live_check.txt`: server/audio/view-pair/thinking checks unchanged; replay starts at index 0, ends at the scenario hash `7eba6ee75c1bafc3...`; the counter unit test gives 3 calls, 600/18 tokens, 2,000 ms average and one invalid call; the Qwen log gives 120 calls, 104,292/1,617 tokens, 29 tool errors, three rejected planners and the first proposal `Go to the Route 10 sign...`; the motion check moves from `(6, 6)` to `(6, 8)`, pushes frames and gets different PNGs; the Qwen replay reproduces `cb22a78dc5dff293...`. `spike/check_all.py --full` on the committed code is recorded below.
+- Browser (browse tool, fixed server at `http://127.0.0.1:8781/`, 2016x1212): bar visible without a query parameter, label `STEP 0 / 116`, stage `scale(1)` centered, bar rect inside the viewport; PLAY advanced to step 4 with changed canvas pixels; +1 and -1 moved the index/label; slider 40 showed 44 calls and 37.9K tokens; ERRORS jumped to step 0 with `walk_to(6, 5)` blocked; PROMPT showed a 1,981-character prompt, raw output and the rejected planner history; DEBUG toggled; chips read `QWEN/QWEN3.5-4B` and `LLM · L2`. Screenshot and a 19 s/283-frame WebM are in the agent temp folder, not the repo.
+- Full check: `spike/check_all.py --full` on `a608280`, tree and summary are in `spike/check_results.txt` below.
+
+**What I guessed or did not verify:**
+- A large seek replays the exact idle frames of every earlier row: about 3 s to step 40 and 6 s to step 116; step ±1 about 1 s. Planner think frames are stepped without pacing on a seek (Play paces them).
+- The browser fit was measured at 2016x1212 (scale 1); smaller viewports rely on the `min(1, ...)` formula and the scaled stage, not a second screenshot.
+- The Qwen counter check uses the local pilot log and skips if it is absent. The screenshot/recording are not committed because the game frame is ROM-derived.
+- The old server at 8780 was left untouched; the fixed server runs at 8781.
+
+**Surprises:**
+- The Qwen replay's RAM hash only matched after replaying the planner's idle frames in addition to the executor's; the runner's own `ReplayPolicy` still skips planner idle frames, which is why its hash differed.
+- The first replay seek attempt was slow because it animated the start planner's 4.8 s of think frames at 1x.
+- Concurrent seeks (plus the play thread) share one emulator; without the lock, a +1 and -1 could land out of order.
+
+**Decisions I need from the user:** none for the fix.
+
+**Files changed:** `src/pokellmon/liveview.py`, `spike/live_replay.py`, `spike/live_check.py`, `spike/live_check.txt`, `spike/check_results.txt`, `spike/FINDINGS.md`, `docs/agent-log.md`. The user-owned `CLAUDE.md`, `docs/milestones.md` and `docs/situation-spec.md` were not staged.
+
+**Next, if told to continue:** Step 7, the synthetic battle dataset.
+
 ## 2026-11-16: Step 5, H6 oracle and Gate 1
 
 **Status:** done
