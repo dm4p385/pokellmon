@@ -23,7 +23,7 @@ INDEX = r"""<!doctype html>
 <style>
 :root{--bg:#1d1b2f;--cream:#fbf6e4;--ink:#2a2440;--muted:#6b6385;--red:#e0483e;--gold:#f2c14e;--green:#58b04a;--blue:#4aa3df;--lilac:#b79cf0;--ring:#e2d6b0;--dim:#b9b0d6}
 *{box-sizing:border-box}
-html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:radial-gradient(#2c2848 1.5px,transparent 2px) 0 0/16px 16px,#1d1b2f;color:var(--ink);font-family:'Pixelify Sans',system-ui,sans-serif}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:radial-gradient(#2c2848 1.5px,transparent 2px) 0 0/16px 16px,#1d1b2f;color:var(--ink);font-family:'Pixelify Sans',system-ui,sans-serif}
 @keyframes pkblink{0%,49%{opacity:1}50%,100%{opacity:0}}
 @keyframes pkbob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
 .pk-blink{animation:pkblink 1s steps(1) infinite}.pk-bob{animation:pkbob 1.2s ease-in-out infinite}
@@ -36,6 +36,7 @@ html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:radial-
 .btn:hover{background:#3b3660}
 pre{margin:0;white-space:pre-wrap;word-break:break-word}
 #app{position:relative;width:1920px;height:1080px;overflow:hidden}
+#stage{position:absolute;left:50%;top:50%;width:1920px;height:1080px;transform-origin:center center;transform:translate(-50%,-50%) scale(1)}
 /* top bar */
 #top{position:absolute;left:24px;top:0;width:1872px;height:64px;display:flex;align-items:center;gap:14px}
 #logo{font-weight:700;font-size:38px;color:var(--cream);letter-spacing:1px;text-shadow:3px 3px 0 #0a0914}
@@ -146,7 +147,7 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word}
 #replaybar input[type=range]{width:420px}
 #replaybar .lbl{font-family:Silkscreen,monospace;font-size:11px;color:var(--muted)}
 #filters{display:flex;gap:4px}
-</style></head><body><div id="app">
+</style></head><body><div id="stage"><div id="app">
 <div id="top"><div id="logo">poke<span>llm</span>on</div>
 <div id="live"><span class="dot pk-blink"></span><span id="liveText">LIVE</span></div>
 <div id="chips"><div class="c" id="chipModel">SCRIPTED</div><div class="c" id="chipLevel">HARNESS H5</div><div class="c" id="chipSeed">SEED 0</div><div class="c" id="chipPrompt">PROMPT 0.3-PROVISIONAL</div></div>
@@ -182,9 +183,11 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word}
 <div class="panel" id="promptOverlay"><div class="tab gold">PROMPT &amp; RAW</div><h3>PROMPT THE MODEL SAW</h3><pre id="promptText"></pre><h3>RAW OUTPUT</h3><pre id="rawText"></pre><h3>PLANNER TRIGGERS</h3><pre id="triggerText"></pre><h3>JOURNAL RETRIEVED</h3><pre id="journalText"></pre></div>
 <div class="panel" id="debugOverlay"><div class="tab red">DEBUG, NOT SHOWN TO THE MODEL</div><pre id="debugText"></pre></div>
 <pre id="telemetry" style="display:none"></pre>
-</div>
+</div></div>
 <script>
 const $=id=>document.getElementById(id);
+function fit(){const s=Math.min(1,window.innerWidth/1920,window.innerHeight/1080);$('stage').style.transform='translate(-50%,-50%) scale('+s+')';window.__fit={scale:s,width:window.innerWidth,height:window.innerHeight};}
+window.addEventListener('resize',fit);
 const canvas=$('screen'),ctx=canvas.getContext('2d');
 let latest=null,displayed=0,received=0,dropped=0,lastFrame=-1,busy=false,pending=null;
 let statAt=performance.now(),statDisplayed=0,fps=0;
@@ -209,6 +212,10 @@ function updateStatus(){
   txt.textContent=state==='finished'?'FINISHED':(replayInfo?'REPLAY':(state==='running'?'LIVE':'WAIT'));
   const th=status.thinking;const sub=$('thinkSub');
   $('thinkingOverlay').style.display=th?'flex':'none';$('runOverlay').style.display=(!th&&currentEvent&&!replayInfo)?'flex':'none';
+  if(replayInfo){
+    if(status.playing!==undefined){playing=!!status.playing;$('playBtn').textContent=playing?'PAUSE':'PLAY';}
+    if(status.error){txt.textContent='REPLAY ERROR';live.className='finished';}
+  }
   if(th)sub.textContent='GAME RUNNING · '+((performance.now()-status.thinking_since*1000)/1000).toFixed(1)+'s';
   if(meta.model)$('chipModel').textContent=String(meta.model).toUpperCase();
   if(meta.policy)$('chipLevel').textContent=String(meta.policy).toUpperCase()+' · L2';
@@ -222,7 +229,7 @@ function renderEvent(ev){
   $('cStep').textContent=(ev.step||0).toLocaleString();
   const c=ev.counters||{};
   $('cCalls').textContent=fmt(c.model_calls||0);$('cTokens').textContent=fmt((c.tokens_in||0)+(c.tokens_out||0));
-  $('cThink').textContent=((c.avg_think_ms||0)/1000).toFixed(1)+'s';$('cInvalid').textContent=c.errors||0;
+  $('cThink').textContent=((c.avg_think_ms||0)/1000).toFixed(1)+'s';$('cInvalid').textContent=(c.invalid_calls!=null?c.invalid_calls:(c.errors||0));
   $('cCost').textContent='$'+Number(c.cost||0).toFixed(2);$('cRuntime').textContent=timeStr(ev.run_seconds||0);
   $('feedInfo').textContent=(ev.map||'-')+' · ('+(ev.position||[]).join(', ')+') · '+String(ev.situation||'').toUpperCase();
   $('nowStep').textContent='STEP '+(ev.step||0).toLocaleString()+' · '+String(ev.situation||'').toUpperCase()+' · '+(ev.map||'');
@@ -233,17 +240,21 @@ function renderEvent(ev){
   $('nowResult').textContent=res+' · '+(ev.idle_frames?'game ran '+ev.idle_frames+' frames · ':'')+((ev.counters?.latency_ms||0).toFixed(0))+'ms total';
   $('runCall').textContent=ev.call||'-';$('runFrames').textContent=(ev.idle_frames||0)+' frames';
   $('runProgress').style.width=Math.min(100,((ev.step||0)%20)*5)+'%';
-  $('goalText').textContent=ev.goal||'';$('strategyText').textContent=ev.strategy||'';
-  $('replan').textContent=(ev.planner_trigger?('PLANNER: '+String(ev.planner_trigger).toUpperCase()):'NO REPLAN')+' · STEP '+(ev.step||0);
-  renderSubgoals(ev.subgoals||[]);renderSteps(ev.plan||[]);renderParty(ev.party||[]);renderText(ev);renderCalls(ev);
+  $('goalText').textContent=ev.goal||'';
+  $('strategyText').textContent=ev.strategy||(ev.plan_note==='NO PLAN ADOPTED'?'No plan adopted — the planner reply was rejected. See PLANNER TRIGGERS.':(ev.plan_note==='NO PLAN'?'No plan adopted yet.':''));
+  const pt=ev.planner_trigger?('PLANNER: '+String(ev.planner_trigger).toUpperCase()):'NO REPLAN';
+  $('replan').textContent=pt+' · STEP '+(ev.step||0)+(ev.plan_note?' · '+ev.plan_note:'');
+  renderSubgoals(ev.subgoals||[],ev.plan_note);renderSteps(ev.plan||[]);renderParty(ev.party||[]);renderText(ev);renderCalls(ev);
   renderCheckpoints(ev.checkpoints||{});renderMap(ev);renderNowIcon(ev);window.__lastEvent=ev;
-  if(replayInfo&&ev.step!=null){$('slider').value=ev.step;$('sliderLabel').textContent='STEP '+ev.step+' / '+(replayInfo.steps-1);}
+  if(replayInfo&&ev.step!=null){const last=Math.max(0,(replayInfo.steps||1)-1);$('slider').max=last;$('slider').value=Math.min(ev.step,last);$('sliderLabel').textContent='STEP '+ev.step+' / '+last;}
+  if(replayInfo&&ev.playing!==undefined){playing=!!ev.playing;$('playBtn').textContent=playing?'PAUSE':'PLAY';}
   $('promptText').textContent=ev.prompt||'';$('rawText').textContent=ev.raw||'';$('debugText').textContent=JSON.stringify(ev.debug||{},null,2);
-  $('triggerText').textContent=(ev.triggers||[]).join('\n')||'none';$('journalText').textContent=(ev.journal||[]).join('\n\n');
+  const hist=(ev.planner_history||[]).map(h=>'STEP '+h.step+' · '+String(h.trigger||'').toUpperCase()+(h.rejected?' · REJECTED: '+h.rejected:' · ADOPTED')+(h.reasons&&h.reasons.length?' · '+h.reasons.join('; '):'')).join('\n');
+  $('triggerText').textContent=hist||'none';$('journalText').textContent=(ev.journal||[]).join('\n\n');
   updateStatus();
 }
 function renderNowIcon(ev){const el=$('nowIcon');if(!el)return;el.innerHTML='';const text=String(ev.call||'')+String(ev.result||'');let seed=0;for(let i=0;i<text.length;i++)seed=(seed*31+text.charCodeAt(i))%997;const good=String(ev.result||'').startsWith('ok');for(let i=0;i<64;i++){const cell=document.createElement('i');const on=((i*7+seed)%9)<3;cell.style.background=on?(good?'var(--green)':'var(--gold)'):'#3b3660';el.appendChild(cell);}}
-function renderSubgoals(list){
+function renderSubgoals(list,note){
   const el=$('subgoals');el.innerHTML='';let current=false;
   list.forEach(s=>{let icon='',iconBg='var(--cream)',tag='',tagBg='var(--cream)',cls='';
     if(s.advisory){icon='◇';iconBg='#e9e0ff';tag='ADVISORY';tagBg='#e9e0ff';}
@@ -252,7 +263,7 @@ function renderSubgoals(list){
     const row=document.createElement('div');row.className='sg '+cls;
     row.innerHTML='<div class="ic" style="background:'+iconBg+'">'+icon+'</div><span class="ch">'+esc(s.check)+(s.arg!=null?'('+esc(s.arg)+')':'()')+'</span><span class="tx">'+esc(s.text)+'</span>'+(tag?'<span class="tg" style="background:'+tagBg+'">'+tag+'</span>':'');
     el.appendChild(row);});
-  if(!list.length)el.innerHTML='<div style="color:var(--muted)">no plan yet</div>';
+  if(!list.length)el.innerHTML='<div style="color:var(--muted)">'+(note==='NO PLAN ADOPTED'?'no plan adopted — the planner reply was rejected':(note==='NO PLAN'?'no plan adopted yet':'no plan yet'))+'</div>';
 }
 function renderSteps(steps){
   const el=$('stepChips');el.innerHTML='';const shown=Math.min(steps.length,10);
@@ -315,14 +326,24 @@ function startAudio(){try{
 $('audioChip').onclick=startAudio;
 $('promptBtn').onclick=()=>{$('promptOverlay').style.display=$('promptOverlay').style.display==='block'?'none':'block';$('debugOverlay').style.display='none';};
 $('debugBtn').onclick=()=>{$('debugOverlay').style.display=$('debugOverlay').style.display==='block'?'none':'block';$('promptOverlay').style.display='none';};
-if(new URLSearchParams(location.search).has('replay'))fetch('/replay/info').then(r=>r.ok?r.json():null).then(info=>{if(!info||info.live)return;replayInfo=info;$('replaybar').style.display='flex';$('slider').max=Math.max(0,info.steps-1);const f=$('filters');f.innerHTML='';
-  [['errors','ERRORS'],['battles','BATTLES'],['checkpoints','CHECKPOINTS']].forEach(([k,label])=>{const b=document.createElement('button');b.className='btn';b.textContent=label;b.onclick=()=>{const arr=info.filters[k]||[];if(arr.length)fetch('/replay/seek?step='+arr[0]).then(r=>r.json()).then(renderEvent);};f.appendChild(b);});
+fetch('/replay/info').then(r=>r.ok?r.json():null).then(info=>{
+  if(!info||info.live||info.mode!=='replay')return;
+  replayInfo=info;$('replaybar').style.display='flex';
+  const last=Math.max(0,(info.steps||1)-1);$('slider').max=last;
+  const idx=Math.min(last,Number.isFinite(info.index)?info.index:0);
+  $('slider').value=idx;$('sliderLabel').textContent='STEP '+idx+' / '+last;
+  const f=$('filters');f.innerHTML='';
+  [['errors','ERRORS'],['battles','BATTLES'],['checkpoints','CHECKPOINTS']].forEach(([k,label])=>{const b=document.createElement('button');b.className='btn';b.textContent=label;b.title='Jump to the first '+label.toLowerCase();b.onclick=()=>{const arr=info.filters[k]||[];if(arr.length)fetch('/replay/seek?step='+arr[0]).then(r=>r.json()).then(renderEvent);};f.appendChild(b);});
+  if(currentEvent&&currentEvent.step!=null){$('slider').value=Math.min(currentEvent.step,last);$('sliderLabel').textContent='STEP '+currentEvent.step+' / '+last;}
+  updateStatus();
 }).catch(()=>{});
-$('slider').oninput=e=>{fetch('/replay/seek?step='+e.target.value).then(r=>r.json()).then(renderEvent).catch(()=>{});};
-$('playBtn').onclick=()=>{playing=!playing;$('playBtn').textContent=playing?'PAUSE':'PLAY';fetch('/replay/play?on='+(playing?1:0));};
+let sliderTimer=0;
+$('slider').oninput=e=>{const v=e.target.value;const last=Math.max(0,(replayInfo.steps||1)-1);$('sliderLabel').textContent='STEP '+v+' / '+last;clearTimeout(sliderTimer);sliderTimer=setTimeout(()=>{fetch('/replay/seek?step='+v).then(r=>r.json()).then(renderEvent).catch(()=>{});},120);};
+$('playBtn').onclick=()=>{const on=!playing;fetch('/replay/play?on='+(on?1:0)).then(r=>r.json()).then(s=>{playing=!!s.playing;$('playBtn').textContent=playing?'PAUSE':'PLAY';if(s.error)$('liveText').textContent='REPLAY ERROR';}).catch(()=>{});};
 $('prevBtn').onclick=()=>{fetch('/replay/step?delta=-1').then(r=>r.json()).then(renderEvent).catch(()=>{});};
 $('nextBtn').onclick=()=>{fetch('/replay/step?delta=1').then(r=>r.json()).then(renderEvent).catch(()=>{});};
 $('legend').innerHTML=[['YOU','P'],['SEEN','.'],['WALL','#'],['GRASS','G'],['WATER','W'],['EXIT','D'],['NPC','N'],['UNSEEN','?']].map(([l,c])=>'<div><i style="background:'+MINI_C[c]+'"></i>'+l+'</div>').join('');
+fit();
 connect();
 </script></body></html>"""
 

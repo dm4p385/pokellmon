@@ -1,7 +1,10 @@
-server: html=32420B status=starting frames='id: 1\ndata: {"frame": 7,' events='data: {"type": "snapshot' audio='data: {"frame": 7, "rate' telemetry={'fps': 60, 'dropped': 2} ok=True
+server: html=34522B status=starting frames='id: 1\ndata: {"frame": 7,' events='data: {"type": "snapshot' audio='data: {"frame": 7, "rate' telemetry={'fps': 60, 'dropped': 2} page=True ok=True
 audio: frames=60 stereo_samples=48216 measured_rate=48216 requested=48000 nonzero=True wav=<repo>/states/live/audio_probe.wav bytes=192908 ok=True
 view pair: headless=3bb6a55a194f0d00 live=3bb6a55a194f0d00 frames=92 audio=92 ok=True
 thinking clock: {'run': {'idle': 13, 'frames': 13, 'audio': 13, 'thinking': False, 'model_calls': 1}, 'pause': {'idle': 0, 'frames': 0, 'audio': 0, 'thinking': False, 'model_calls': 1}} ok=True
 replay: steps=18 target=0 call=walk_to_map("Viridian City Mart") prompt=2165B raw='walk_to_map("Viridian City Mart")' final_hash=7eba6ee75c1bafc3 expected=7eba6ee75c1bafc3 filters={'errors': 0, 'battles': 0, 'checkpoints': 1} prompt_ok=True hash_ok=True ok=True
+replay fields: calls=3 tokens=600/18 avg=2000ms invalid=1 scripted_calls=0 ok=True
+qwen counters: calls=120 tokens=104292/1617 errors=29 planners=[(0, 'start'), (5, 'stall'), (13, 'stall')] rejected=True ok=True
+replay motion: steps=0/2 pos=[6, 6]->[6, 7] frames_pushed=157 images_differ=True ok=True
 
 H5 live: PASS

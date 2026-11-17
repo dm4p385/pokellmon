@@ -39,6 +39,69 @@ from pokellmon.tools import Tools  # noqa: E402
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
 BATTLE = {"battle", "battle_menu", "battle_moves"}
+NON_MODEL_POLICIES = {"", "scripted", "replay", "oracle", "exploding",
+                      "random", "auto"}
+
+
+def replay_counters(rows: list[dict], index: int,
+                    manifest: dict | None = None) -> dict:
+    """Counters up to ``index`` from the recorded rows, not from the live run.
+
+    A row is a model call when its policy is a model policy and it is not an
+    AUTO text row; a planner call on the same row adds one more call. Scripted
+    and oracle logs therefore report zero model calls, while the Qwen log
+    reports its real calls, tokens and latency. ``prompt_tokens`` is the local
+    estimate and is only a fallback when the server usage is absent.
+    """
+    manifest = manifest or {}
+    window = rows[:index + 1]
+    policy = manifest.get("policy") or (rows[0].get("policy") if rows else "")
+    model_calls = tokens_in = tokens_out = 0
+    latency = 0.0
+    invalid = errors = battles = 0
+    for row in window:
+        row_policy = row.get("policy", policy)
+        counted = row_policy not in NON_MODEL_POLICIES
+        auto = bool(row.get("auto"))
+        if row.get("call") == "invalid()":
+            invalid += 1
+        if str(row.get("result", "")).startswith("error:"):
+            errors += 1
+        for event in row.get("progress") or []:
+            if event.get("type") == "battle_result" \
+                    and event.get("result") == "won":
+                battles += 1
+        if counted and not auto:
+            model_calls += 1
+            tokens_in += int(row.get("tokens_in")
+                             or row.get("prompt_tokens") or 0)
+            tokens_out += int(row.get("tokens_out") or 0)
+            latency += float(row.get("latency_ms") or 0)
+        if counted and row.get("planner_called"):
+            model_calls += 1
+            tokens_in += int(row.get("planner_tokens_in")
+                             or row.get("planner_tokens") or 0)
+            tokens_out += int(row.get("planner_tokens_out") or 0)
+            latency += float(row.get("planner_latency_ms") or 0)
+    price_in = float(manifest.get("price_in_per_million") or 0)
+    price_out = float(manifest.get("price_out_per_million") or 0)
+    return {
+        "model_calls": model_calls,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "rendered_prompts": sum(1 for row in window if not row.get("auto")),
+        "rendered_prompt_tokens": sum(
+            int(row.get("prompt_tokens") or 0) for row in window),
+        "auto_steps": sum(1 for row in window if row.get("auto")),
+        "errors": errors,
+        "invalid_calls": invalid,
+        "battles_won": battles,
+        "latency_ms": latency,
+        "avg_think_ms": (latency / model_calls) if model_calls else 0.0,
+        "cost": (tokens_in / 1_000_000 * price_in
+                 + tokens_out / 1_000_000 * price_out),
+    }
+
 
 
 class ReplayControl:
@@ -54,6 +117,8 @@ class ReplayControl:
         self.tools = Tools(emu)
         self.index = 0
         self.playing = False
+        self.error = ""
+        self.lock = threading.RLock()
         self.thread = None
         self.pacer = Pacer(60)
         self.world = WorldMemory()
@@ -82,8 +147,10 @@ class ReplayControl:
                 "checkpoints": checkpoints[:50]}
 
     def info(self) -> dict:
-        return {"steps": len(self.rows), "filters": self.filters,
-                "mode": "replay"}
+        with self.lock:
+            return {"steps": len(self.rows), "filters": self.filters,
+                    "mode": "replay", "index": self.index,
+                    "playing": self.playing, "error": self.error}
 
     def _hook(self, frame: int) -> None:
         try:
@@ -103,7 +170,23 @@ class ReplayControl:
         self.world = WorldMemory().update(read_state(self.emu))
         self.journal = Journal()
 
-    def _execute(self, row: dict) -> None:
+    def _execute(self, row: dict, animate_all: bool = True) -> None:
+        # The runner renders the planner, thinks, then renders the executor
+        # and thinks again, all before running the tool. Replay both idle
+        # phases in the same order or the emulator state drifts from the log.
+        # A seek steps the planner's think frames without pacing them; they
+        # are several seconds of 1x play that a jump should not replay.
+        planner_idle = int(row.get("planner_idle_frames", 0) or 0)
+        if row.get("planner_called") and planner_idle:
+            hook = self.emu.frame_hook
+            if not animate_all:
+                self.emu.frame_hook = None
+            self.emu.step(planner_idle)
+            if not animate_all:
+                self.emu.frame_hook = hook
+        idle = int(row.get("idle_frames", 0) or 0)
+        if idle:
+            self.emu.step(idle)
         call = parse_tool_call(row["call"])
         name = call.name
         if name == "wait":
@@ -122,9 +205,14 @@ class ReplayControl:
         elif name in ("fight", "switch", "use_item", "run", "advance",
                       "choose"):
             getattr(self.tools, name)(*call.args)
-        idle = int(row.get("idle_frames", 0) or 0)
-        if idle:
-            self.emu.step(idle)
+
+    def _adopt_plan(self, row: dict) -> None:
+        """Adopt the plan recorded with a successful planner call."""
+        if not row.get("planner_called") or row.get("planner_rejected"):
+            return
+        data = row.get("planner_plan")
+        if data:
+            self.plan = Plan.from_dict(data)
 
     def _event(self, row: dict) -> dict:
         state = read_state(self.emu)
@@ -149,24 +237,41 @@ class ReplayControl:
              "result": item.get("result", ""), "auto": item.get("auto", False)}
             for item in self.rows[max(0, self.index - 9):self.index + 1]
         ]
-        counters = {
-            "model_calls": 0, "tokens_in": 0, "tokens_out": 0,
-            "rendered_prompts": sum(1 for item in self.rows[:self.index + 1]
-                                    if not item.get("auto")),
-            "rendered_prompt_tokens": sum(
-                item.get("prompt_tokens", 0)
-                for item in self.rows[:self.index + 1]),
-            "auto_steps": sum(1 for item in self.rows[:self.index + 1]
-                              if item.get("auto")),
-            "errors": sum(1 for item in self.rows[:self.index + 1]
-                          if item.get("result", "").startswith("error:")),
-            "battles_won": 0, "latency_ms": 0, "cost": 0, "avg_think_ms": 0,
-        }
+        counters = replay_counters(self.rows, self.index, self.manifest)
         checkpoints = row.get("checkpoints") or observe_checkpoints(
             state, self.checkpoint_hit)
         obs = Observation.from_state(state, self.world, self.journal,
                                      self.index, plan_obj=self.plan)
         latest = self.journal.entries[-1] if self.journal.entries else None
+        planner_called = bool(row.get("planner_called"))
+        planner_trigger = row.get("planner_trigger", "")
+        planner_reasons = list(row.get("planner_reasons") or [])
+        planner_rejected = row.get("planner_rejected", "") or ""
+        last_planner = next(
+            (item for item in reversed(self.rows[:self.index + 1])
+             if item.get("planner_called")), None)
+        if (planner_called and planner_rejected) or (
+                last_planner and last_planner.get("planner_rejected")):
+            plan_note = "NO PLAN ADOPTED"
+        elif (not self.plan.subgoals and not self.plan.steps
+              and not self.plan.strategy.strip()):
+            plan_note = "NO PLAN"
+        else:
+            plan_note = ""
+        triggers = planner_reasons or (
+            [planner_trigger] if planner_trigger else [])
+        planner_history = []
+        for item in self.rows[:self.index + 1]:
+            if not item.get("planner_called"):
+                continue
+            planner_history.append({
+                "step": item.get("step"),
+                "trigger": item.get("planner_trigger", ""),
+                "reasons": list(item.get("planner_reasons") or []),
+                "rejected": item.get("planner_rejected", ""),
+                "adopted": bool(item.get("planner_plan")
+                                and not item.get("planner_rejected")),
+            })
         return {
             "step": row["step"], "frame": row["frame"],
             "situation": row["situation"], "auto": row.get("auto", False),
@@ -184,8 +289,15 @@ class ReplayControl:
             "seen_percent": round(self.world.percent(state), 1),
             "party": party, "progress": row.get("progress", []),
             "counters": counters, "checkpoints": checkpoints,
-            "recent": recent, "triggers": ["start"], "planner_called": False,
-            "planner_trigger": "", "idle_frames": row.get("idle_frames", 0),
+            "recent": recent, "triggers": triggers,
+            "planner_called": planner_called,
+            "planner_trigger": planner_trigger,
+            "planner_reasons": planner_reasons,
+            "planner_rejected": planner_rejected,
+            "planner_history": planner_history,
+            "plan_note": plan_note, "playing": self.playing,
+            "error": self.error,
+            "idle_frames": row.get("idle_frames", 0),
             "debug": {"map_group": state["map_group"],
                       "map_num": state["map_num"],
                       "frame": self.emu.frame_counter,
@@ -201,14 +313,26 @@ class ReplayControl:
         }
 
     def seek(self, step: int, announce: bool = True) -> dict:
+        # One replay at a time: the HTTP server is threaded and the play
+        # thread shares the emulator, so concurrent seeks would interleave.
+        with self.lock:
+            return self._seek(step, announce)
+
+    def _seek(self, step: int, announce: bool = True) -> dict:
         self.playing = False
+        self.error = ""
         step = max(0, min(int(step), len(self.rows) - 1))
         self._load_start()
         for index, row in enumerate(self.rows):
             state = read_state(self.emu)
             self.journal.add(state, index)
             self.world.update(state)
-            self._execute(row)
+            if index == step:
+                # Animate the row being seeked to, not just its last frame.
+                self.pacer = Pacer(60)
+                self.emu.frame_hook = self._hook
+            self._execute(row, animate_all=False)
+            self._adopt_plan(row)
             state = read_state(self.emu)
             self.world.update(state)
             self.journal.add(state, index)
@@ -217,35 +341,61 @@ class ReplayControl:
         self.index = step
         event = self._event(self.rows[step])
         if announce:
-            self.emu.frame_hook = self._hook
             self.live.push_frame(self.emu.frame_counter, self.emu.png_bytes())
             self.live.push_event(event)
             self.live.set_status(state="replay", index=step,
-                                 thinking=False)
+                                 thinking=False, playing=False, error="")
         return event
 
     def _play_loop(self) -> None:
-        self.emu.frame_hook = self._hook
-        while self.playing and self.index < len(self.rows) - 1:
-            self.index += 1
-            row = self.rows[self.index]
-            self._execute(row)
-            self.live.push_event(self._event(row))
-            self.live.set_status(state="replay", index=self.index)
-        self.playing = False
-        self.emu.frame_hook = None
+        try:
+            while True:
+                with self.lock:
+                    if not self.playing or self.index >= len(self.rows) - 1:
+                        break
+                    self.pacer = Pacer(60)
+                    self.emu.frame_hook = self._hook
+                    index = self.index + 1
+                    row = self.rows[index]
+                    self._execute(row)
+                    self._adopt_plan(row)
+                    self.index = index
+                    self.live.push_event(self._event(row))
+                    self.live.set_status(state="replay", index=index,
+                                         playing=True, error="")
+        except Exception as exc:  # a failed tool must not wedge the thread
+            with self.lock:
+                self.error = f"{type(exc).__name__}: {exc}"
+                self.playing = False
+        finally:
+            with self.lock:
+                self.playing = False
+                self.emu.frame_hook = None
+                self.live.set_status(state="replay", index=self.index,
+                                     playing=False, error=self.error)
 
     def play(self, on: bool) -> dict:
-        if on and not self.playing:
-            self.playing = True
-            self.thread = threading.Thread(target=self._play_loop, daemon=True)
-            self.thread.start()
-        elif not on:
-            self.playing = False
-        return {"playing": self.playing, "index": self.index}
+        with self.lock:
+            if on and not self.playing:
+                if self.index >= len(self.rows) - 1:
+                    self._seek(0)
+                self.error = ""
+                self.playing = True
+                self.live.set_status(state="replay", index=self.index,
+                                     playing=True, error="")
+                self.thread = threading.Thread(target=self._play_loop,
+                                               daemon=True)
+                self.thread.start()
+            elif not on:
+                self.playing = False
+                self.live.set_status(state="replay", index=self.index,
+                                     playing=False, error=self.error)
+            return {"playing": self.playing, "index": self.index,
+                    "error": self.error}
 
     def step(self, delta: int) -> dict:
-        return self.seek(self.index + delta)
+        with self.lock:
+            return self._seek(self.index + delta)
 
 
 def main() -> None:
@@ -260,6 +410,13 @@ def main() -> None:
     manifest = json.loads(Path(args.manifest).read_text())
     live = LiveView(port=args.port).start()
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
+    live.set_meta({"model": manifest.get("model"),
+                   "policy": manifest.get("policy"),
+                   "adapter_hash": manifest.get("adapter_hash"),
+                   "seed": manifest.get("seed"),
+                   "prompt_version": manifest.get("prompt_version"),
+                   "game_clock": manifest.get("game_clock"),
+                   "fps": manifest.get("fps")})
     control = ReplayControl(emu, rows, manifest, live)
     live.control = control
     print(f"REPLAY http://127.0.0.1:{live.port}/", flush=True)

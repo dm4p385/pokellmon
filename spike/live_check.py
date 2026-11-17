@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "spike"))
 
-from live_replay import ReplayControl  # noqa: E402
+from live_replay import ReplayControl, replay_counters  # noqa: E402
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.liveview import LiveView  # noqa: E402
 from pokellmon.plan import Plan  # noqa: E402
@@ -36,6 +36,8 @@ LIVE_DIR = STATES / "live"
 OUT = ROOT / "spike/live_check.txt"
 SCENARIO = STATES / "runner_check/scenario.jsonl"
 MANIFEST = STATES / "runner_check/scenario_manifest.json"
+QWEN = STATES / "pilot/qwen_base.jsonl"
+QWEN_MANIFEST = STATES / "pilot/qwen_base_manifest.json"
 
 
 def sse_first(base: str, path: str, timeout: float = 5.0) -> str:
@@ -69,14 +71,19 @@ def check_server() -> bool:
     posted = urllib.request.urlopen(request, timeout=5).status
     telemetry = json.loads(
         urllib.request.urlopen(base + "/status", timeout=5).read())["telemetry"]
-    ok = (b"1920px" in html and b"poke" in html
+    page_ok = (b'id="stage"' in html and b"function fit()" in html
+               and b"Math.min(1,window.innerWidth" in html
+               and b"scale(" in html and b'id="replaybar"' in html
+               and b"info.mode!=='replay'" in html
+               and b"has('replay')" not in html)
+    ok = (b"1920px" in html and b"poke" in html and page_ok
           and status["status"]["state"] == "starting"
           and '"frame": 7' in frames and '"step": 1' in events
           and '"rate": 48000' in audio and posted == 204
           and telemetry.get("fps") == 60)
     print(f"server: html={len(html)}B status={status['status']['state']} "
           f"frames={frames[:24]!r} events={events[:24]!r} "
-          f"audio={audio[:24]!r} telemetry={telemetry} ok={ok}")
+          f"audio={audio[:24]!r} telemetry={telemetry} page={page_ok} ok={ok}")
     live.close()
     return ok
 
@@ -199,7 +206,11 @@ def check_replay() -> bool:
     control.seek(len(rows) - 1)
     final_hash = emu.ram_hash()
     expected = manifest.get("summary", {}).get("final_ram_hash")
-    info_ok = info["steps"] == len(rows) and "errors" in info["filters"]
+    info2 = control.info()
+    info_ok = (info["steps"] == len(rows) and "errors" in info["filters"]
+               and info["mode"] == "replay" and info["index"] == 0
+               and "playing" in info
+               and info2["index"] == len(rows) - 1)
     hash_ok = final_hash == expected
     ok = prompt_ok and info_ok and hash_ok
     print(f"replay: steps={info['steps']} target={target} "
@@ -208,6 +219,104 @@ def check_replay() -> bool:
           f"expected={str(expected)[:16]} filters="
           f"{ {k: len(v) for k, v in info['filters'].items()} } "
           f"prompt_ok={prompt_ok} hash_ok={hash_ok} ok={ok}")
+    live.close()
+    return ok
+
+
+def check_replay_fields() -> bool:
+    rows = [
+        {"step": 0, "call": "walk_to(1, 2)", "result": "ok", "auto": False,
+         "policy": "llm", "tokens_in": 100, "tokens_out": 5,
+         "latency_ms": 1000, "idle_frames": 30},
+        {"step": 1, "call": "walk_to(3, 4)", "result": "error: blocked",
+         "auto": False, "policy": "llm", "tokens_in": 200, "tokens_out": 6,
+         "latency_ms": 2000, "planner_called": True,
+         "planner_trigger": "stall", "planner_reasons": ["stall: same target"],
+         "planner_rejected": "error: bad plan", "planner_tokens_in": 300,
+         "planner_tokens_out": 7, "planner_latency_ms": 3000},
+        {"step": 2, "call": "advance()", "result": "ok", "auto": True,
+         "policy": "llm", "prompt_tokens": 500},
+    ]
+    counters = replay_counters(rows, 2, {"policy": "llm",
+                                         "price_in_per_million": 1.0,
+                                         "price_out_per_million": 0.0})
+    bad = replay_counters(
+        [{"step": 0, "call": "invalid()", "result": "error: bad",
+          "policy": "llm", "tokens_in": 10, "tokens_out": 1,
+          "latency_ms": 100}], 0, {"policy": "llm"})
+    scripted = replay_counters(
+        [{"step": 0, "call": "advance()", "result": "ok", "policy": "scripted",
+          "prompt_tokens": 500}], 0, {"policy": "scripted"})
+    ok = (counters["model_calls"] == 3 and counters["tokens_in"] == 600
+          and counters["tokens_out"] == 18 and counters["errors"] == 1
+          and counters["invalid_calls"] == 0
+          and abs(counters["avg_think_ms"] - 2000) < 1e-6
+          and bad["invalid_calls"] == 1 and bad["model_calls"] == 1
+          and scripted["model_calls"] == 0 and scripted["tokens_in"] == 0)
+    print(f"replay fields: calls={counters['model_calls']} "
+          f"tokens={counters['tokens_in']}/{counters['tokens_out']} "
+          f"avg={counters['avg_think_ms']:.0f}ms invalid={bad['invalid_calls']} "
+          f"scripted_calls={scripted['model_calls']} ok={ok}")
+    return ok
+
+
+def check_qwen_counters() -> bool:
+    if not QWEN.exists() or not QWEN_MANIFEST.exists():
+        print("qwen counters: skipped (no local pilot log)")
+        return True
+    rows = [json.loads(line) for line in QWEN.read_text().splitlines()
+            if line]
+    manifest = json.loads(QWEN_MANIFEST.read_text())
+    counters = replay_counters(rows, len(rows) - 1, manifest)
+    history = [row for row in rows if row.get("planner_called")]
+    ok = (counters["model_calls"] == 120 and counters["tokens_in"] == 104292
+          and counters["tokens_out"] == 1617
+          and counters["invalid_calls"] == 0 and counters["errors"] == 29
+          and len(history) == 3
+          and all(row.get("planner_rejected") for row in history))
+    print(f"qwen counters: calls={counters['model_calls']} "
+          f"tokens={counters['tokens_in']}/{counters['tokens_out']} "
+          f"errors={counters['errors']} "
+          f"planners={[(h['step'], h['planner_trigger']) for h in history]} "
+          f"rejected={all(row.get('planner_rejected') for row in history)} "
+          f"ok={ok}")
+    return ok
+
+
+def check_replay_motion() -> bool:
+    if QWEN.exists() and QWEN_MANIFEST.exists():
+        run, manifest_path = QWEN, QWEN_MANIFEST
+    elif SCENARIO.exists() and MANIFEST.exists():
+        run, manifest_path = SCENARIO, MANIFEST
+    else:
+        print("replay motion: skipped (no log)")
+        return True
+    rows = [json.loads(line) for line in run.read_text().splitlines() if line]
+    manifest = json.loads(manifest_path.read_text())
+    live = LiveView(port=0).start()
+    emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
+    control = ReplayControl(emu, rows, manifest, live)
+    live.control = control
+    first = rows[0].get("position") or [0, 0]
+    other = next((index for index, row in enumerate(rows)
+                  if row.get("position")
+                  and list(row["position"]) != list(first)), None)
+    if other is None:
+        print("replay motion: no second position")
+        live.close()
+        return False
+    before = live.stats["frames"]
+    event_a = control.seek(0)
+    frame_a = live.latest_frame[1] if live.latest_frame else b""
+    event_b = control.seek(other)
+    frame_b = live.latest_frame[1] if live.latest_frame else b""
+    ok = (tuple(event_a["position"]) != tuple(event_b["position"])
+          and frame_a != frame_b and frame_a.startswith(b"\x89PNG")
+          and live.stats["frames"] > before + 1)
+    print(f"replay motion: steps=0/{other} "
+          f"pos={event_a['position']}->{event_b['position']} "
+          f"frames_pushed={live.stats['frames'] - before} "
+          f"images_differ={frame_a != frame_b} ok={ok}")
     live.close()
     return ok
 
@@ -235,7 +344,11 @@ def main() -> None:
         pair_ok = check_view_pair()
         thinking_ok = check_thinking()
         replay_ok = check_replay()
-        ok = server_ok and audio_ok and pair_ok and thinking_ok and replay_ok
+        fields_ok = check_replay_fields()
+        qwen_ok = check_qwen_counters()
+        motion_ok = check_replay_motion()
+        ok = (server_ok and audio_ok and pair_ok and thinking_ok and replay_ok
+              and fields_ok and qwen_ok and motion_ok)
         print(f"\nH5 live: {'PASS' if ok else 'FAIL'}")
     OUT.write_text(buffer.getvalue())
     print(f"wrote {OUT}")
