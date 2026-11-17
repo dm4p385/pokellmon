@@ -58,6 +58,23 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, text=True, **kwargs)
 
 
+def find_local_model() -> str:
+    """Find the mounted model dataset even if Kaggle nests its path."""
+    for path in (LOCAL_MODEL, "/kaggle/input/<kaggle-user>/pokellmon-qwen35-4b"):
+        if os.path.exists(os.path.join(path, "config.json")):
+            return path
+    try:
+        for root, dirs, files in os.walk("/kaggle/input"):
+            if ("config.json" in files
+                    and "model.safetensors.index.json" in files):
+                return root
+            if root.count(os.sep) > 5:
+                dirs[:] = []
+    except OSError:
+        pass
+    return ""
+
+
 def secret_token() -> tuple[str, str]:
     try:
         from kaggle_secrets import UserSecretsClient  # type: ignore
@@ -147,9 +164,9 @@ def main() -> int:
         capture_output=True)
 
     log("STAGE vllm")
-    model_path = (LOCAL_MODEL if os.path.exists(
-        os.path.join(LOCAL_MODEL, "config.json")) else MODEL)
+    model_path = find_local_model() or MODEL
     log("model source:", model_path)
+    log("input dirs:", sorted(os.listdir("/kaggle/input"))[:20])
     cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server",
            "--model", model_path, "--served-model-name", MODEL,
            "--host", "127.0.0.1", "--port", str(PORT),
