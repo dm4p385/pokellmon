@@ -34,6 +34,9 @@ import urllib.request
 MODEL = "Qwen/Qwen3.5-4B"
 PORT = 8000
 SERVE_SECONDS = 40 * 60
+# 0.34.0 broke engine init on T4 (sm75) for this model; 0.33.0 is the last
+# release that served the base pilot. Override with VLLM_VERSION to retry.
+VLLM_VERSION = os.environ.get("VLLM_VERSION", "0.33.0")
 PILOT_API_KEY = os.environ.get("PILOT_API_KEY", "REPLACE_WITH_PILOT_API_KEY")
 STATIC_DOMAIN = os.environ.get("NGROK_DOMAIN", "REPLACE_WITH_STATIC_DOMAIN")
 NGROK_AUTHTOKEN = os.environ.get("NGROK_AUTHTOKEN",
@@ -45,7 +48,11 @@ def log(*parts) -> None:
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
-    log("RUN", " ".join(cmd[:6]), "...")
+    shown = [
+        "<redacted>" if part in (NGROK_AUTHTOKEN, PILOT_API_KEY) else part
+        for part in cmd[:6]
+    ]
+    log("RUN", " ".join(shown), "...")
     return subprocess.run(cmd, text=True, **kwargs)
 
 
@@ -72,7 +79,7 @@ def main() -> int:
 
     log("STAGE pip")
     pip = run([sys.executable, "-m", "pip", "install", "-q", "--upgrade",
-               "vllm"], capture_output=True)
+               f"vllm=={VLLM_VERSION}"], capture_output=True)
     if pip.returncode != 0:
         log("FATAL=pip vllm failed")
         log(pip.stdout[-3000:])
