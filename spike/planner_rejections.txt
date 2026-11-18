@@ -1,0 +1,20 @@
+planner rejections (0.7 seeds)
+
+qwen_cd_seed1c: calls=15 first_reply_ok=3 (20%) median_latency_ms=7785.02
+    8  missing what_changed
+    7  accepted
+
+qwen_cd_seed2: calls=35 first_reply_ok=15 (43%) median_latency_ms=7835.331
+   21  accepted
+   10  check arg problem
+    1  repeated target/plan
+    1  reach_map not named in game
+    1  not JSON
+    1  missing what_changed
+
+qwen_cd_seed3: calls=18 first_reply_ok=3 (17%) median_latency_ms=7516.6805
+   11  missing what_changed
+    6  accepted
+    1  repeated target/plan
+
+all: calls=68 first_reply_ok=21 (31%) median_latency_ms=7564.236999999999

@@ -1,0 +1,91 @@
+loop calibration (movement window / tile limit)
+
+window 15, tiles 2
+  qwen_cd_seed1c           fires=  5 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  2 false=  1 missed=  0 rows=176
+  qwen_cd_seed3            fires= 13 false=  0 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires=  0 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires=  9 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  7 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  7 false=  0 missed=  0 rows=164
+
+window 15, tiles 3
+  qwen_cd_seed1c           fires= 11 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  8 false=  0 missed=  0 rows=176
+  qwen_cd_seed3            fires= 16 false=  0 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires= 14 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires=  9 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  7 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  7 false=  0 missed=  0 rows=164
+
+window 15, tiles 4
+  qwen_cd_seed1c           fires= 12 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  8 false=  0 missed=  0 rows=176
+  qwen_cd_seed3            fires= 17 false=  0 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires= 14 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires= 10 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  7 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  8 false=  0 missed=  0 rows=164
+
+window 20, tiles 2
+  qwen_cd_seed1c           fires=  3 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  1 false=  0 missed=  0 rows=176
+  qwen_cd_seed3            fires= 10 false=  0 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires=  0 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires=  7 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  5 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  5 false=  0 missed=  0 rows=164
+
+window 20, tiles 3
+  qwen_cd_seed1c           fires=  5 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  5 false=  0 missed=  0 rows=176
+  qwen_cd_seed3            fires= 11 false=  0 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires= 11 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires=  7 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  5 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  5 false=  0 missed=  0 rows=164
+
+window 20, tiles 4
+  qwen_cd_seed1c           fires=  9 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  6 false=  1 missed=  0 rows=176
+  qwen_cd_seed3            fires= 12 false=  1 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires= 11 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires=  7 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  5 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  5 false=  0 missed=  0 rows=164
+
+window 30, tiles 2
+  qwen_cd_seed1c           fires=  2 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  1 false=  1 missed=  0 rows=176
+  qwen_cd_seed3            fires=  6 false=  0 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires=  0 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires=  4 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  3 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  3 false=  0 missed=  0 rows=164
+
+window 30, tiles 3
+  qwen_cd_seed1c           fires=  3 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  4 false=  0 missed=  0 rows=176
+  qwen_cd_seed3            fires=  7 false=  0 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires=  7 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires=  4 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  3 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  3 false=  0 missed=  0 rows=164
+
+window 30, tiles 4
+  qwen_cd_seed1c           fires=  3 false=  0 missed=  0 rows=255
+  qwen_cd_seed2            fires=  4 false=  0 missed=  0 rows=176
+  qwen_cd_seed3            fires=  7 false=  0 missed=  0 rows=270
+  qwen_long3_bedroom_t0    fires=  7 false=  0 missed=  0 rows=223
+  qwen_long3_rival_t0      fires=  4 false=  0 missed=  0 rows=176
+  qwen_long3_viridian_t0   fires=  3 false=  0 missed=  0 rows=117
+  qwen_long4_rival_t0      fires=  3 false=  0 missed=  0 rows=164
+
+talk repeat (3rd talk to one label, same last text)
+  qwen_cd_seed1c           talks= 24 fires=12 labels=['N1', 'N2', 'S1', 'S3']
+  qwen_cd_seed2            talks= 26 fires=20 labels=['N1', 'S1']
+  qwen_cd_seed3            talks= 63 fires=59 labels=['N1']
+  qwen_long3_bedroom_t0    talks=  0 fires= 0 labels=[]
+  qwen_long3_rival_t0      talks=  0 fires= 0 labels=[]
+  qwen_long3_viridian_t0   talks=  0 fires= 0 labels=[]
+  qwen_long4_rival_t0      talks=  0 fires= 0 labels=[]

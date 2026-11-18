@@ -23,7 +23,8 @@ ALLOWED_CHANGES = {"spike/check_results.txt", "spike/observation_samples.txt",
                    "spike/prompt_samples.txt", "spike/runner_check.txt",
                    "spike/route_feed.txt", "spike/live_check.txt",
                    "spike/trigger_check.txt", "spike/oracle_check.txt",
-                   "spike/llm_check.txt"}
+                   "spike/llm_check.txt", "spike/loop_calibration.txt",
+                   "spike/planner_rejections.txt"}
 
 
 def git(*args: str) -> str:
