@@ -28,6 +28,35 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-18: persistent run dashboard and in-page replay (H9)
+
+**Status:** done
+
+**What I did:** Added `spike/dashboard.py` (stdlib `http.server`, port 8790) as an independent process: `/` indexes every run in `states/pilot` that has both a `*.jsonl` and `_manifest.json` (tag, start map, prompt version, steps, calls, highest checkpoint, stop reason, date; newest first), with a LIVE section at the top; `/play/<tag>` spawns or reuses a `spike/live_replay.py` child on a free port from 8791 and embeds it in an iframe; `/live` embeds the registered live view or says "no live run"; `/api/state` exposes child pids/ports and live entries for checks. Children are cached by tag, respawned if dead, and terminated on SIGINT/SIGTERM. Index data prefers `_stats.json` and falls back to the log. `spike/live_llm.py` now writes `states/live/<tag>.json` (`tag`, `port`, `started`, `pid`, `endpoint`, `prompt_version`, no key) after `LiveView.start()` and removes it in `finally`; the dashboard hides entries whose pid is dead, so a hard kill cannot leave a stale LIVE row. Added `spike/dashboard_check.py` and wired it into `spike/check_all.py`.
+
+**What I verified:**
+- `spike/dashboard_check.py`: `H9 dashboard: PASS`; index up; index lists `qwen_live8b`; empty registry shows "no live run"; `/play/<tag>` returns 200 with `<iframe src="http://127.0.0.1:8791/">`; the child answers `/status` with a `status` object; `/api/state` reports the child pid and alive; a registered live entry makes `/live` embed that port; a dead pid is hidden; on SIGTERM the child pid is gone, the child port is closed and the dashboard port is closed.
+- Manual evidence with the real dashboard on 8790: index lists 18 runs (`qwen_cd_seed3` … `qwen_long3_rival_t0`); `/play/qwen_cd_seed3` shows `replay: qwen_cd_seed3` and `<iframe src="http://127.0.0.1:8791/">`; that child's `/status` returns `{"status": {"state": "replay", ...}}`; `/live` returns "no live run" when the registry is empty.
+- Live registry with a real `live_llm.py` process (harness probe, endpoint `http://127.0.0.1:15999/v1`, so zero model calls): while it ran, `/live` showed `live: dashboard_live_probe2` with `<iframe src="http://127.0.0.1:8784/">` and the index showed `LIVE dashboard_live_probe2 on port 8784`; after the request failed and the process exited, the registry file was gone and `/live` said "no live run".
+- `spike/check_all.py` (not `--full`) on 10:51: `commit: 42a1cf0`, `tree: 5ca904da8d2489a889eac5d5676536c23013f22d`, `code_clean: True`, `full: False`, `dashboard_check: PASS H9 dashboard: PASS`, every other check PASS, `summary: PASS`.
+
+**What I guessed or did not verify:**
+- The live entry is removed in `finally`; a SIGKILL leaves the file, but the dashboard hides it because the pid is dead. I did not add a TTL sweeper.
+- The dashboard is read-only for runs: it never deletes a log. Replay children write only `states/live/replay-<tag>.log`.
+- `/live` picks the newest live entry when several are registered; I did not test two simultaneous live runs.
+- The probe used `nc` as a local endpoint because the Kaggle tunnel was already down (`ERR_NGROK_3200`); no model calls were made.
+
+**Surprises:**
+- A run with a zero-row log (`qwen_long2_bedroom_t8`) makes `live_replay.py` raise `IndexError` at startup; the dashboard returns 404 for it, and the check now picks a run with at least 10 rows.
+- The live child can take several seconds to boot (emulator + log replay), so `/play` waits up to 25 s for `/status` before returning the iframe.
+- The 3-hour Kaggle serve window had expired before this task, so nothing touched the kernel.
+
+**Decisions I need from the user:** none.
+
+**Files changed:** `spike/dashboard.py`, `spike/dashboard_check.py`, `spike/live_llm.py`, `spike/check_all.py`, `spike/check_results.txt`, `docs/agent-log.md`.
+
+**Next, if told to continue:** restart the Kaggle kernel before any further model run; the dashboard can stay up on 8790 and will index the next run automatically.
+
 ## 2026-11-18: Part A, truthful exits and remembered edge facts (0.5)
 
 **Status:** done

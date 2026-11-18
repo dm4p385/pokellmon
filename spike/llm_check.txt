@@ -1,6 +1,7 @@
 H8 LLM check
 
 valid call and request body        PASS call=walk_to(12, 27) body=True auth=True ngrok=True
+sampler params in body             PASS body={'temperature': 0.7, 'top_p': 0.8, 'top_k': 20, 'min_p': 0.0, 'presence_penalty': 1.5, 'repetition_penalty': 1.0, 'seed': 3}
 real usage tokens                  PASS in=1234 out=7
 one request per decision           PASS requests=1
 malformed reply rejected without retry PASS call=invalid() rejected="error: expected one tool call like walk_to(12, 27), got 'I will walk north to the exit.'" requests=2
@@ -8,6 +9,7 @@ unoffered tool rejected            PASS rejected="error: fight is not offered in
 walk_to_map name gate              PASS hidden=True rejected='' named=True call=walk_to_map("Player's house 1F")
 valid planner reply                PASS subgoals=['reach_new_map']
 invalid planner keeps the old plan PASS same=True rejected='error: planner reply is not valid JSON (expected an object with strategy, subgoals and plan)'
+planner repair turn                PASS repaired=True subgoals=['reach_new_map']
 transport error is not retried     PASS requests=1
 runner logs a rejection as the result PASS call=invalid() result="error: expected one tool call like walk_to(12, 27), got 'definitely not a tool call'"
 runner uses server token usage     PASS tokens_in=3702 tokens_out=21
