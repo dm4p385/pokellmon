@@ -43,10 +43,10 @@ LOCAL_MODEL = "/kaggle/input/pokellmon-qwen35-4b"
 # than the hub download. Set POKELLMON_MODEL_SOURCE=dataset to go back.
 MODEL_SOURCE = os.environ.get("POKELLMON_MODEL_SOURCE", "hf").strip().lower()
 MODEL_PATH_OVERRIDE = os.environ.get("POKELLMON_MODEL_PATH", "").strip()
-HF_CACHE = os.path.join(WORK, "hf-cache")
 PORT = 8000
 SERVE_SECONDS = 3 * 60 * 60
 WORK = "/kaggle/working"
+HF_CACHE = os.path.join(WORK, "hf-cache")
 VLLM_LOG = os.path.join(WORK, "vllm.log")
 NGROK_LOG = os.path.join(WORK, "ngrok.log")
 # 0.34.0 failed engine init on T4 until flashinfer's JIT could link the
