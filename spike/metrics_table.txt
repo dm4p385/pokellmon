@@ -1,0 +1,16 @@
+run metrics (0.7 vs 0.8)
+
+run                    ver      steps     calls planner_calls  first_ok planner_ms unique_tiles      top2      auto checkpoint final_map stall_total recovered adherence steps_done calls_per_step   blocked    errors     drift interrupted whiteouts
+qwen_cd_seed1c         0.7        281       255        15       0.2    7785.0        29      48.2        26        C2 Pallet To         2       n/a       n/a       n/a       n/a         0         0       n/a       n/a         1
+qwen_cd_seed2          0.7        328       176        35     0.429    7835.3        13      55.1       152        C2 Player's          4       n/a       n/a       n/a       n/a         0         0       n/a       n/a        20
+qwen_cd_seed3          0.7        648       270        18     0.167    7516.7         8      94.1       378        C1 Player's          2       n/a       n/a       n/a       n/a         0         0       n/a       n/a         3
+qwen_steer_seed1       0.8         19         4         2       0.0   10284.6         1     100.0        15        C0 Player's          1       n/a       n/a       n/a       n/a         0         0       n/a       n/a         0
+qwen_steer_seed2       0.8          0         0         0      None      None         0       0.0         0                             0       n/a       n/a       n/a       n/a         0         0       n/a       n/a         0
+qwen_steer_seed3       0.8          0         0         0      None      None         0       0.0         0                             0       n/a       n/a       n/a       n/a         0         0       n/a       n/a         0
+
+qwen_cd_seed1c: stalls={'signature': 2}
+qwen_cd_seed2: stalls={'signature': 4}
+qwen_cd_seed3: stalls={'signature': 2}
+qwen_steer_seed1: stalls={'talk': 1}
+qwen_steer_seed2: stalls={}
+qwen_steer_seed3: stalls={}
