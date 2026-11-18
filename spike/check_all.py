@@ -124,6 +124,8 @@ def main() -> None:
             ("spike/prompt_check.py", "prompt_check", "H4 prompts: PASS"),
             ("spike/runner_check.py", "runner_check", "H5 runner: PASS"),
             ("spike/live_check.py", "live_check", "H5 live: PASS"),
+            ("spike/dashboard_check.py", "dashboard_check",
+             "H9 dashboard: PASS"),
             ("spike/trigger_check.py", "trigger_check", "H7 triggers: PASS"),
             ("spike/oracle_check.py", "oracle_check", "H6 oracle: PASS"),
             ("spike/llm_check.py", "llm_check", "H8 llm: PASS")]:

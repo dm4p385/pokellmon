@@ -33,11 +33,13 @@ sys.path.insert(0, str(ROOT / "src"))
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.liveview import LiveView  # noqa: E402
 from pokellmon.llm import LLMPolicy, ModelRequestError  # noqa: E402
+from pokellmon.prompts import PROMPT_VERSION  # noqa: E402
 from pokellmon.runner import Runner, RunConfig  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
 PILOT_DIR = STATES / "pilot"
+LIVE_DIR = STATES / "live"
 
 
 def env(name: str, default: str = "") -> str:
@@ -212,9 +214,18 @@ def main() -> None:
                        planner_max_new_tokens=args.planner_max_new_tokens,
                        timeout=180)
     live = None
+    live_file = LIVE_DIR / f"{args.tag}.json"
     if not args.no_live:
         live = LiveView(host="127.0.0.1", port=args.port).start()
         print(f"live view: http://127.0.0.1:{live.port}")
+        try:
+            LIVE_DIR.mkdir(parents=True, exist_ok=True)
+            live_file.write_text(json.dumps({
+                "tag": args.tag, "port": live.port, "started": time.time(),
+                "pid": os.getpid(), "endpoint": args.url,
+                "prompt_version": PROMPT_VERSION}))
+        except OSError:
+            live_file = None
     config = RunConfig(
         policy_name="llm", model=args.model,
         sampling={"temperature": args.temperature, "top_p": args.top_p,
@@ -240,6 +251,11 @@ def main() -> None:
         error = f"{type(exc).__name__}: {exc}"
         summary = runner.summary()
     finally:
+        if live_file is not None:
+            try:
+                live_file.unlink(missing_ok=True)
+            except OSError:
+                pass
         if live is not None:
             live.close()
     rows = [json.loads(line) for line in log_path.read_text().splitlines()
