@@ -22,6 +22,8 @@ ADVISORY = "advisory"
 # take no argument. Advisory is an allowed check value but not a hard check.
 CHECK_MENU = {
     "reach_map": {"arg": "place name", "help": "the current map is the named place"},
+    "at": {"arg": "POINTS label", "help": "standing on or next to the label"},
+    "explored": {"arg": "E label", "help": "reached a tile of that unseen area"},
     "reach_new_map": {"arg": None, "help": "a map not visited when the plan was made"},
     "have_item": {"arg": "item name", "help": "the bag holds at least one"},
     "badge_count": {"arg": "badge count", "help": "at least that many badges"},
@@ -132,6 +134,8 @@ class Plan:
     maps_at_plan: set[str] = field(default_factory=set)
     # Map keys visited when the plan was made (steps use the exact key).
     keys_at_plan: set[tuple[int, int]] = field(default_factory=set)
+    # Frontier tiles per explored label, from the plan that owns the check.
+    regions: dict[str, list[list[int]]] = field(default_factory=dict)
 
     def refresh(self, ctx: "CheckContext") -> list[Subgoal]:
         """Recompute hard statuses and return hard subgoals newly done.
@@ -164,6 +168,7 @@ class Plan:
     def refresh_steps(self, ctx: "CheckContext") -> list["Step"]:
         """Mark steps done and advance the current step; return newly done."""
         planned = self.maps_at_plan or ctx.maps_at_plan
+        ctx.regions = self.regions
         newly = []
         for step in self.steps:
             if step.done:
@@ -221,6 +226,8 @@ class CheckContext:
     maps_at_plan: set[str] = field(default_factory=set)
     # Map keys visited when the plan was made (steps use the exact key).
     keys_at_plan: set[tuple[int, int]] = field(default_factory=set)
+    # Frontier tiles per explored label, from the plan that owns the check.
+    regions: dict[str, list[list[int]]] = field(default_factory=dict)
 
 
 def _same(left: str, right: str) -> bool:
@@ -264,6 +271,17 @@ def check_subgoal(subgoal: Subgoal, ctx: CheckContext,
         return bool(party) and all(mon["hp"] == mon["max_hp"] for mon in party)
     if check == "battle_won":
         return ctx.battles_won >= 1
+    if check == "at":
+        if ctx.world is None or not isinstance(arg, str):
+            return False
+        for item in ctx.world.points(state):
+            if item["label"] != arg or not item.get("tile"):
+                continue
+            tx, ty = item["tile"]
+            return (abs(state["x"] - tx) + abs(state["y"] - ty)) <= 1
+        return False
+    if check == "explored":
+        return [state["x"], state["y"]] in (ctx.regions or {}).get(str(arg), [])
     return False
 
 

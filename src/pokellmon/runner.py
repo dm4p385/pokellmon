@@ -656,15 +656,19 @@ class Runner:
             item["label"]: [list(tile) for tile in
                             self._region_tiles(state, item)]
             for item in self.world.points(state) if item["kind"] == "region"}
-        plan.refresh_steps(CheckContext(
+        adopt_ctx = CheckContext(
             state, self.world, talked_to=self.talked_to,
             battles_won=self.counters.battles_won,
-            maps_at_plan=plan.maps_at_plan))
+            maps_at_plan=plan.maps_at_plan)
+        adopt_ctx.regions = plan.regions
+        plan.refresh_steps(adopt_ctx)
         # A plan adopted already complete does not fire plan done.
         self.plan_done_fired = plan.complete
-        plan.refresh(CheckContext(state, self.world, talked_to=self.talked_to,
-                                  battles_won=self.counters.battles_won,
-                                  maps_at_plan=plan.maps_at_plan))
+        plan_ctx = CheckContext(state, self.world, talked_to=self.talked_to,
+                                battles_won=self.counters.battles_won,
+                                maps_at_plan=plan.maps_at_plan)
+        plan_ctx.regions = plan.regions
+        plan.refresh(plan_ctx)
         self.plan = plan
         tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
         tokens_in = int(getattr(self.policy, "last_tokens_in", 0) or 0)

@@ -269,6 +269,15 @@ def _validate_subgoal(index: int, item, named: set[str] | None,
             return None, (f"error: {label} check {check} arg must be a "
                           f"non-empty string, got {arg!r}")
         arg = arg.strip()
+    if check in ("at", "explored"):
+        if labels is not None:
+            if arg not in labels:
+                valid = ", ".join(sorted(labels)) or "none"
+                return None, (f"error: {label} check {check} label {arg!r} is "
+                              f"not in POINTS; valid labels now: {valid}")
+            if check == "explored" and not arg.startswith("E"):
+                return None, (f"error: {label} check explored needs an E label, "
+                              f"got {arg!r}")
     if check == "reach_map" and named is not None:
         if not any(arg.upper() == name.upper() for name in named):
             return None, (f"error: {label} check reach_map names {arg!r}, but "
@@ -374,6 +383,8 @@ def planner_shape(trigger: str = "", labels: set[str] | None = None) -> str:
                       "arg": label}],
         "plan": [{"do": f"talk to {label}", "target": label,
                   "done": {"check": "talked_to", "arg": label}},
+                 {"do": "walk to a new area",
+                  "done": {"check": "reach_new_map"}},
                  {"do": f"explore {region}", "target": region,
                   "done": {"check": "explored", "arg": region}}],
     }
