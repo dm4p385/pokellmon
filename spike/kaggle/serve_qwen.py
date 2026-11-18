@@ -9,6 +9,11 @@ when it exists; otherwise this file expects the private kernel copy to fill the
 placeholder. The vLLM API key is the private kernel's ``PILOT_API_KEY``. Neither
 value is in the committed file or printed.
 
+The model source defaults to the Hugging Face hub (`Qwen/Qwen3.5-4B`): a hub
+download measured faster than reading the 9 GB dataset from the Kaggle input
+FUSE mount. `POKELLMON_MODEL_SOURCE=dataset` restores the mount path, and
+`POKELLMON_MODEL_PATH` overrides both.
+
 This script ran end to end on 2026-11-17 on T4 x2 with an **ephemeral**
 ``*.ngrok-free.app`` URL: the account's free static ``*.ngrok-free.dev`` host is
 blocked by TLS proxy from the pilot machine and the free plan cannot reserve or
@@ -34,6 +39,11 @@ import urllib.request
 
 MODEL = "Qwen/Qwen3.5-4B"
 LOCAL_MODEL = "/kaggle/input/pokellmon-qwen35-4b"
+# HF download is the measured default: the input FUSE mount read 9 GB slower
+# than the hub download. Set POKELLMON_MODEL_SOURCE=dataset to go back.
+MODEL_SOURCE = os.environ.get("POKELLMON_MODEL_SOURCE", "hf").strip().lower()
+MODEL_PATH_OVERRIDE = os.environ.get("POKELLMON_MODEL_PATH", "").strip()
+HF_CACHE = os.path.join(WORK, "hf-cache")
 PORT = 8000
 SERVE_SECONDS = 3 * 60 * 60
 WORK = "/kaggle/working"
@@ -164,8 +174,13 @@ def main() -> int:
         capture_output=True)
 
     log("STAGE vllm")
-    model_path = find_local_model() or MODEL
-    log("model source:", model_path)
+    if MODEL_PATH_OVERRIDE:
+        model_path = MODEL_PATH_OVERRIDE
+    elif MODEL_SOURCE == "dataset":
+        model_path = find_local_model() or MODEL
+    else:
+        model_path = MODEL
+    log("model source:", model_path, f"({MODEL_SOURCE})")
     log("input dirs:", sorted(os.listdir("/kaggle/input"))[:20])
     cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server",
            "--model", model_path, "--served-model-name", MODEL,
@@ -177,6 +192,10 @@ def main() -> int:
     # Text-only inference: do not profile or cache the vision encoder.
     cmd += ["--limit-mm-per-prompt", '{"image": 0, "video": 0}']
     vllm_env = dict(os.environ)
+    # Keep the downloaded weights on the working disk, not the tiny home disk.
+    os.makedirs(HF_CACHE, exist_ok=True)
+    vllm_env.setdefault("HF_HOME", HF_CACHE)
+    vllm_env.setdefault("HUGGINGFACE_HUB_CACHE", os.path.join(HF_CACHE, "hub"))
     # flashinfer's nvcc JIT links -lcuda; the image only ships libcuda.so.1.
     found = None
     for candidate in (glob.glob("/usr/lib/x86_64-linux-gnu/libcuda.so*")
