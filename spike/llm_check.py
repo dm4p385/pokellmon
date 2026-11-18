@@ -37,7 +37,9 @@ KEY = "test-key-not-a-secret"
 VALID_PLAN = {
     "strategy": "Explore the nearest unseen exit and fight only when needed.",
     "subgoals": [{"text": "Reach a new place", "check": "reach_new_map"}],
-    "plan": ["Leave the room.", "Take the nearest unseen exit."],
+    "plan": [{"do": "leave the room", "done": {"check": "reach_new_map"}},
+             {"do": "take the nearest unseen exit",
+              "done": {"check": "reach_new_map"}}],
 }
 
 

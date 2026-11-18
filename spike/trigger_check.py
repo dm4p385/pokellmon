@@ -29,7 +29,7 @@ from pokellmon.state import read_state  # noqa: E402
 from pokellmon.triggers import (StallGuard, action_signature,  # noqa: E402
                                 failed_twice, progress_triggers,
                                 stall_trigger, subgoal_triggers, target_key,
-                                whiteout_from_call, whiteout_trigger)
+                                whiteout_trigger)
 from pokellmon.world import WorldMemory  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
@@ -122,22 +122,16 @@ def pure_checks(emu: Emu, check: Check) -> None:
     after["map_name"] = "Viridian City Pokemon Center"
     after["map_group"] = 5
     after["map_num"] = 4
-    events = progress_events(before, after)
-    whiteout = whiteout_trigger(events)
-    normal_after = dict(before)
-    normal_after["in_battle"] = False
-    normal = whiteout_trigger(progress_events(before, normal_after))
     fight_call = ToolCall("fight", [1])
     centre_walk = ToolCall("walk_to_map", ["Viridian City Pokemon Center"])
-    call_positive = whiteout_from_call(before, after, fight_call)
-    call_negative = whiteout_from_call(before, after, centre_walk)
+    whiteout = whiteout_trigger(before, after, fight_call, True)
+    normal = whiteout_trigger(before, after, fight_call, False)
+    asked = whiteout_trigger(before, after, centre_walk, True)
     check.add("whiteout",
-              whiteout is not None and normal is None
-              and whiteout.reason == f"whiteout: {after['map_name']}"
-              and call_positive and not call_negative,
-              f"{whiteout.reason if whiteout else None}; "
-              f"normal={normal} call_positive={call_positive} "
-              f"call_negative={call_negative}")
+              whiteout is not None and normal is None and asked is None
+              and whiteout.reason == f"whiteout: {after['map_name']}",
+              f"{whiteout.reason if whiteout else None}; normal={normal} "
+              f"asked={asked}")
 
     badge_before = load(emu, "debug_before_brock")
     badge_after = load(emu, "debug_brock_done")

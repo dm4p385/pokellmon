@@ -31,6 +31,50 @@ CHECK_MENU = {
 }
 ALL_CHECKS = (*CHECK_MENU, ADVISORY)
 
+# Step checks: the subgoal checks plus two that read harness memory.
+STEP_CHECKS = {
+    "reach_map": "place name", "reach_new_map": None, "have_item": "item name",
+    "talked_to": "character name", "battle_won": None,
+    "at": "POINTS label", "explored": "E label"}
+MAX_STEP_CHARS = 120
+
+
+@dataclass
+class Step:
+    """One executable plan step. The executor carries out the current one."""
+
+    do: str
+    target: str | None = None
+    check: str = "reach_new_map"
+    arg: str | None = None
+    done: bool = False
+
+    def render(self, marker: str = "") -> str:
+        mark = f"[{marker}] " if marker else ""
+        tail = f" ({self.target})" if self.target else ""
+        return f"{mark}{self.do}{tail}"
+
+    def to_dict(self) -> dict:
+        done = {"check": self.check}
+        if self.arg is not None:
+            done["arg"] = self.arg
+        out = {"do": self.do, "done": done}
+        if self.target is not None:
+            out["target"] = self.target
+        return out
+
+    @classmethod
+    def from_dict(cls, data) -> "Step":
+        if isinstance(data, Step):
+            return data
+        if isinstance(data, str):
+            return cls(do=data, check="reach_new_map")
+        done = data.get("done") or {}
+        return cls(do=str(data.get("do", "")),
+                   target=data.get("target"),
+                   check=str(done.get("check", "reach_new_map")),
+                   arg=done.get("arg"))
+
 
 @dataclass
 class Subgoal:
@@ -74,10 +118,20 @@ class Plan:
     goal: str = GOAL
     strategy: str = ""
     subgoals: list[Subgoal] = field(default_factory=list)
-    steps: list[str] = field(default_factory=list)
+    steps: list[Step] = field(default_factory=list)
     what_changed: str = ""
+    # Frontier tiles for each explored label when the plan was made.
+    regions: dict[str, list[list[int]]] = field(default_factory=dict)
+    # Index of the step the executor is carrying out.
+    step_index: int = 0
+
+    def __post_init__(self) -> None:
+        # Old logs and scripted plans carry plain strings; accept them.
+        self.steps = [Step.from_dict(step) for step in self.steps]
     # Map names visited when the plan was made; reach_new_map compares to this.
     maps_at_plan: set[str] = field(default_factory=set)
+    # Map keys visited when the plan was made (steps use the exact key).
+    keys_at_plan: set[tuple[int, int]] = field(default_factory=set)
 
     def refresh(self, ctx: "CheckContext") -> list[Subgoal]:
         """Recompute hard statuses and return hard subgoals newly done.
@@ -97,21 +151,56 @@ class Plan:
                 newly_done.append(subgoal)
         return newly_done
 
+    @property
+    def current(self) -> "Step | None":
+        if 0 <= self.step_index < len(self.steps):
+            return self.steps[self.step_index]
+        return None
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.steps) and self.step_index >= len(self.steps)
+
+    def refresh_steps(self, ctx: "CheckContext") -> list["Step"]:
+        """Mark steps done and advance the current step; return newly done."""
+        planned = self.maps_at_plan or ctx.maps_at_plan
+        newly = []
+        for step in self.steps:
+            if step.done:
+                continue
+            if step_done(step, ctx, planned, self.regions,
+                         self.keys_at_plan):
+                step.done = True
+                newly.append(step)
+        while (self.step_index < len(self.steps)
+               and self.steps[self.step_index].done):
+            self.step_index += 1
+        return newly
+
     def to_dict(self) -> dict:
         return {"goal": self.goal,
                 "strategy": self.strategy,
                 "subgoals": [subgoal.to_dict() for subgoal in self.subgoals],
-                "plan": list(self.steps),
+                "plan": [step.to_dict() for step in self.steps],
                 "what_changed": self.what_changed,
-                "maps_at_plan": sorted(self.maps_at_plan)}
+                "maps_at_plan": sorted(self.maps_at_plan),
+                "keys_at_plan": [list(key) for key in sorted(self.keys_at_plan)],
+                "regions": self.regions,
+                "step_index": self.step_index}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Plan":
         plan = cls(goal=data.get("goal", GOAL),
                    strategy=data.get("strategy", ""),
-                   steps=list(data.get("plan", [])),
                    what_changed=data.get("what_changed", ""),
-                   maps_at_plan=set(data.get("maps_at_plan", [])))
+                   maps_at_plan=set(data.get("maps_at_plan", [])),
+                   keys_at_plan={tuple(key) for key in data.get("keys_at_plan", [])},
+                   regions={key: [list(tile) for tile in tiles]
+                            for key, tiles in
+                            (data.get("regions") or {}).items()},
+                   step_index=int(data.get("step_index", 0)))
+        plan.steps = [Step.from_dict(item)
+                      for item in data.get("plan", [])]
         for item in data.get("subgoals", []):
             subgoal = Subgoal.from_dict(item)
             if subgoal.advisory:
@@ -130,6 +219,8 @@ class CheckContext:
     talked_to: set[str] = field(default_factory=set)
     battles_won: int = 0
     maps_at_plan: set[str] = field(default_factory=set)
+    # Map keys visited when the plan was made (steps use the exact key).
+    keys_at_plan: set[tuple[int, int]] = field(default_factory=set)
 
 
 def _same(left: str, right: str) -> bool:
@@ -173,6 +264,35 @@ def check_subgoal(subgoal: Subgoal, ctx: CheckContext,
         return bool(party) and all(mon["hp"] == mon["max_hp"] for mon in party)
     if check == "battle_won":
         return ctx.battles_won >= 1
+    return False
+
+
+def step_done(step: "Step", ctx: "CheckContext",
+              maps_at_plan: set[str] | None,
+              regions: dict[str, list[list[int]]] | None = None,
+              ctx_keys: set[tuple[int, int]] | None = None) -> bool:
+    """Evaluate one step check. Unknown checks are false, not errors."""
+    check = step.check
+    arg = step.arg
+    if check == "reach_new_map" and ctx_keys is not None:
+        key = (ctx.state["map_group"], ctx.state["map_num"])
+        return key not in ctx_keys
+    if check in ("reach_map", "reach_new_map", "have_item", "talked_to",
+                 "battle_won"):
+        return check_subgoal(Subgoal(step.do, check, arg), ctx,
+                             maps_at_plan=maps_at_plan)
+    if check == "at":
+        if ctx.world is None or not isinstance(arg, str):
+            return False
+        for item in ctx.world.points(ctx.state):
+            if item["label"] != arg or not item.get("tile"):
+                continue
+            tx, ty = item["tile"]
+            return (abs(ctx.state["x"] - tx) + abs(ctx.state["y"] - ty)) <= 1
+        return False
+    if check == "explored":
+        tiles = (regions or {}).get(str(arg), [])
+        return [ctx.state["x"], ctx.state["y"]] in tiles
     return False
 
 

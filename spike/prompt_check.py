@@ -45,8 +45,16 @@ BLOCKS = ("system", "goal", "situation", "local_map", "known", "journal",
 
 
 def plan_json(strategy, subgoals, steps) -> str:
+    """Structured steps; plain strings get a harmless default done check."""
+    plan = []
+    for step in steps:
+        if isinstance(step, dict):
+            plan.append(step)
+        else:
+            plan.append({"do": step,
+                         "done": {"check": "reach_new_map"}})
     return json.dumps({"strategy": strategy, "subgoals": subgoals,
-                       "plan": steps})
+                       "plan": plan})
 
 
 SPECIFIC_PLAN = plan_json(
@@ -67,14 +75,14 @@ ADVISORY_PLAN = plan_json(
 TEN_STEPS = ["Go north.", "Cross the grass.", "Heal at the centre.",
              "Talk to the guide.", "Check the sign.", "Enter the building.",
              "Climb the stairs.", "Open the bag.", "Use a potion.",
-             "Follow the route."]
+             "Follow the route."][:4]
 TEN_STEP_PLAN = plan_json("Walk a long route and stay healthy.",
                           [{"text": "Reach a place you have not visited",
                             "check": "reach_new_map"}], TEN_STEPS)
 ELEVEN_STEP_PLAN = plan_json("Walk a long route.",
                              [{"text": "Reach a place you have not visited",
                                "check": "reach_new_map"}],
-                             TEN_STEPS + ["Rest."])
+                             TEN_STEPS + ["Rest.", "Wave."])
 
 # Malformed executor replies: (label, situation, offered, text, expected error).
 MALFORMED_CALLS = [
@@ -204,12 +212,23 @@ MALFORMED_PLANS = [
      "error: subgoal 1 check reach_map names 'Viridian City', but no in-game source has named it; use reach_new_map"),
     ("empty plan",
      '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}],"plan":[]}',
-     {"Pallet Town"}, "error: plan must have 1 to 10 entries, got 0"),
-    ("eleven steps", ELEVEN_STEP_PLAN, {"Pallet Town"},
-     "error: plan must have 1 to 10 entries, got 11"),
+     {"Pallet Town"}, "error: plan must have 1 to 5 entries, got 0"),
+    ("six steps", ELEVEN_STEP_PLAN, {"Pallet Town"},
+     "error: plan must have 1 to 5 entries, got 6"),
     ("bad plan step",
      '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}],"plan":[3]}',
-     {"Pallet Town"}, "error: plan step 1 must be a non-empty string"),
+     {"Pallet Town"},
+     "error: step 1 must be an object with do, optional target and done"),
+    ("missing done",
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}],'
+     '"plan":[{"do":"walk north"}]}',
+     {"Pallet Town"},
+     "error: step 1 needs a done object like {\"check\": \"talked_to\", \"arg\": \"N1\"}"),
+    ("bad step check",
+     '{"strategy":"s","subgoals":[{"text":"x","check":"reach_new_map"}],'
+     '"plan":[{"do":"walk north","done":{"check":"note"}}]}',
+     {"Pallet Town"},
+     "error: step 1 done check 'note' is not one of the allowed checks: reach_map, reach_new_map, have_item, talked_to, battle_won, at, explored"),
 ]
 
 VALID_CALLS = [
@@ -252,7 +271,7 @@ VALID_PLANS = [
     ("specific post-parcel", SPECIFIC_PLAN,
      {"Pallet Town", "Viridian City"}),
     ("advisory", ADVISORY_PLAN, {"Pallet Town"}),
-    ("ten steps", TEN_STEP_PLAN, {"Pallet Town"}),
+    ("four steps", TEN_STEP_PLAN, {"Pallet Town"}),
 ]
 
 
@@ -297,7 +316,7 @@ def render_samples(emu: Emu) -> tuple[bool, list[str], list[str]]:
                 and schema_ok and rendered.prompt_version == PROMPT_VERSION
                 and "== STRATEGY (advisory) ==" in rendered.text
                 and "== SUBGOALS ==" in rendered.text
-                and "== PLAN (advisory) ==" in rendered.text)
+                and "== PLAN" in rendered.text)
         ok = ok and good
         rows.append((name, rendered))
         chunks.append(
@@ -408,8 +427,8 @@ def check_plans() -> bool:
             elif label == "advisory":
                 good = any(subgoal.check == ADVISORY
                            for subgoal in plan.subgoals)
-            elif label == "ten steps":
-                good = len(plan.steps) == MAX_PLAN_STEPS
+            elif label == "four steps":
+                good = len(plan.steps) == 4
         ok = ok and good
         shown = (f"strategy={len(plan.strategy)}ch subgoals={len(plan.subgoals)} "
                  f"advisory={sum(1 for sg in plan.subgoals if sg.advisory)} "
@@ -431,10 +450,13 @@ def check_revisions() -> bool:
     """C3/C4: label targets and the stall revision fields."""
     print("\nplan labels and revisions:")
     labels = {"D1", "N1", "EN", "XS"}
-    base = plan_json("Reach the next area.",
-                     [{"text": "Explore the unseen north", "check": "reach_new_map",
-                       "target": "EN"}],
-                     ["go_to(EN)", "walk north"])
+    base = plan_json(
+        "Reach the next area.",
+        [{"text": "Explore the unseen north", "check": "reach_new_map",
+          "target": "EN"}],
+        [{"do": "go to the unseen north", "target": "EN",
+          "done": {"check": "explored", "arg": "EN"}},
+         {"do": "walk north", "done": {"check": "reach_new_map"}}])
     ok = True
     plan, error = validate_planner_output(base, named={"Pallet Town"},
                                           labels=labels)
@@ -448,10 +470,12 @@ def check_revisions() -> bool:
             and "D1, EN, N1, XS" in error)
     ok = ok and good
     print(f"  {'unknown target':22} {good} {error!r}")
-    stall = plan_json("Reach the next area.",
-                      [{"text": "Explore the unseen north",
-                        "check": "reach_new_map"}],
-                      ["go_to(EN)", "walk north"])
+    stall = plan_json(
+        "Reach the next area.",
+        [{"text": "Explore the unseen north", "check": "reach_new_map"}],
+        [{"do": "go to the unseen north", "target": "EN",
+          "done": {"check": "explored", "arg": "EN"}},
+         {"do": "walk north", "done": {"check": "reach_new_map"}}])
     plan, error = validate_planner_output(stall, named={"Pallet Town"},
                                           trigger="stall")
     good = plan is None and "what_changed" in error
@@ -459,7 +483,10 @@ def check_revisions() -> bool:
     print(f"  {'stall needs change':22} {good} {error!r}")
     changed = json.loads(stall)
     changed["what_changed"] = "go_to(EN) failed twice; walk north instead."
-    changed["plan"] = ["walk north", "interact"]
+    changed["plan"] = [
+        {"do": "talk to the person", "target": "N1",
+         "done": {"check": "talked_to", "arg": "N1"}},
+        {"do": "walk north", "done": {"check": "reach_new_map"}}]
     previous, _ = validate_planner_output(stall, named={"Pallet Town"})
     plan, error = validate_planner_output(json.dumps(changed),
                                           named={"Pallet Town"},
@@ -545,22 +572,23 @@ def check_plan_shape(emu: Emu) -> tuple[bool, list[str]]:
     emu.step(4)
     state = read_state(emu)
     world = WorldMemory().update(state)
-    plan10, error10 = validate_planner_output(TEN_STEP_PLAN, named={"Pallet Town"})
+    plan10, error10 = validate_planner_output(TEN_STEP_PLAN,
+                                              named={"Pallet Town"})
     plan10.maps_at_plan = {state["map_name"]}
     obs = Observation.from_state(state, world, Journal(), 0, plan_obj=plan10)
     text = obs.render().text
-    all_rendered = all(f" {index}. {step}" in text
-                       for index, step in enumerate(plan10.steps, 1))
-    ten_ok = (error10 is None and len(plan10.steps) == MAX_PLAN_STEPS
-              and all_rendered)
+    all_rendered = (all(step.do in text for step in plan10.steps)
+                    and "== CURRENT STEP 1/4 ==" in text)
+    ten_ok = (error10 is None and len(plan10.steps) == 4 and all_rendered)
     ok = ok and ten_ok
-    print(f"  ten steps                 steps={len(plan10.steps) if plan10 else 0} "
+    print(f"  four steps                steps="
+          f"{len(plan10.steps) if plan10 else 0} "
           f"all rendered={all_rendered} ok={ten_ok}")
 
     _, error11 = validate_planner_output(ELEVEN_STEP_PLAN, named={"Pallet Town"})
-    eleven_ok = error11 == "error: plan must have 1 to 10 entries, got 11"
+    eleven_ok = error11 == "error: plan must have 1 to 5 entries, got 6"
     ok = ok and eleven_ok
-    print(f"  eleven steps              rejected={eleven_ok} error={error11!r}")
+    print(f"  six steps                 rejected={eleven_ok} error={error11!r}")
     return ok, chunks
 
 

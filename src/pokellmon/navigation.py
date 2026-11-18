@@ -238,7 +238,11 @@ class Navigator:
                 return result
             return f"error: the warp at ({x}, {y}) did not fire"
         if (x, y) in mapdata["objects"]:
-            return f"error: target ({x}, {y}) is occupied"
+            occupant = (self.world.label_at(state, (x, y))
+                        if self.world is not None else None)
+            return (f"error: ({x}, {y}) is occupied by {occupant}"
+                    if occupant else
+                    f"error: target ({x}, {y}) is occupied")
         if mapdata["collision"][y][x] == "1":
             return f"error: target ({x}, {y}) is blocked"
         extra = self._dynamic_objects(state)
@@ -542,7 +546,12 @@ class Navigator:
         approached = self._approach(point)
         if not approached.startswith("ok"):
             return approached
-        return self.interact()
+        result = self.interact()
+        if result.startswith("ok:") and self.world is not None:
+            after = self._state()
+            text = after.get("text") or ""
+            self.world.record_talk(after, label, text)
+        return result
 
     def explore(self, direction: str) -> str:
         if direction not in DIRS:

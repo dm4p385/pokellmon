@@ -197,14 +197,18 @@ class LLMPolicy(Policy):
         def parse(reply: str):
             return validate_planner_output(
                 reply, named=named_places(obs), labels=labels,
-                trigger=self.planner_trigger, previous=obs.plan_obj)
+                trigger=self.planner_trigger, previous=obs.plan_obj,
+                previous_targets=getattr(self, "previous_targets", None))
 
         plan, error = parse(text)
         if error is not None:
             # One repair turn: hand the rejection back, same rules.
+            from .output import planner_shape
+            shape = planner_shape(self.planner_trigger, labels)
             repair = (f"{prompt}\n\n== REJECTED ==\n{error}\n"
-                      "Reply again with one JSON object. Fix only what the "
-                      "error names and change nothing else.")
+                      f"== EXPECTED SHAPE ==\n{shape}\n"
+                      "Reply again with one JSON object. Fix only the field "
+                      "the error names and change nothing else.")
             reply = self._chat(repair,
                                max_new_tokens=self.planner_max_new_tokens)
             self.last_repaired = True

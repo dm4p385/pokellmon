@@ -258,6 +258,10 @@ class Tools:
         after = self._state()["situation"]
         return f"ok: advanced {before} -> {after}"
 
+    def step_blocked(self, reason: str) -> str:
+        """The runner records the trigger; this keeps the tool callable."""
+        return f"ok: step blocked recorded: {reason}"
+
     def close_menu(self) -> str:
         """Press B until an open menu is gone."""
         state = self._state()

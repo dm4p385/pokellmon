@@ -11,7 +11,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .plan import ADVISORY, ALL_CHECKS, CHECK_MENU, Plan, Subgoal
+from .plan import (ADVISORY, ALL_CHECKS, CHECK_MENU, STEP_CHECKS, Plan,
+                   Step, Subgoal)
 from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS,
                       STRATEGY_MAX_CHARS, TOOL_SPECS)
 
@@ -278,20 +279,115 @@ def _validate_subgoal(index: int, item, named: set[str] | None,
 def _plan_key(plan: Plan) -> tuple:
     """Normalised subgoals and steps, for "is this the previous plan?"."""
     def norm(value: str) -> str:
-        return " ".join(value.split()).lower()
+        return " ".join(str(value).split()).lower()
     subgoals = tuple(
         (norm(subgoal.text), subgoal.check,
          norm(str(subgoal.arg)) if subgoal.arg is not None else "",
          norm(subgoal.target or ""))
         for subgoal in plan.subgoals)
-    return subgoals, tuple(norm(step) for step in plan.steps)
+    steps = tuple((norm(step.do), norm(step.check),
+                   norm(step.arg or ""), norm(step.target or ""))
+                  for step in plan.steps)
+    return subgoals, steps
+
+
+def _validate_step(index: int, item, labels: set[str] | None):
+    label = f"step {index}"
+    if isinstance(item, str):
+        return None, (f"error: {label} must be an object with do, optional "
+                      "target and done")
+    if not isinstance(item, dict):
+        return None, (f"error: {label} must be an object with do, optional "
+                      "target and done")
+    unknown = sorted(set(item) - {"do", "target", "done"})
+    if unknown:
+        return None, (f"error: {label} has unknown key {unknown[0]!r}; "
+                      "allowed keys are do, target, done")
+    do = item.get("do")
+    if not isinstance(do, str) or not do.strip():
+        return None, f"error: {label} do must be a non-empty string"
+    do = do.strip()
+    if len(do) > 120:
+        return None, (f"error: {label} do must be at most 120 characters, "
+                      f"got {len(do)}")
+    target = item.get("target")
+    if target is not None:
+        if not isinstance(target, str) or not target.strip():
+            return None, (f"error: {label} target must be a non-empty string, "
+                          f"got {target!r}")
+        target = target.strip()
+        if labels is not None and target not in labels:
+            valid = ", ".join(sorted(labels)) or "none"
+            return None, (f"error: {label} target {target!r} is not in POINTS; "
+                          f"valid labels now: {valid}")
+    elif labels:
+        named = [token for token in re.findall(r"[A-Za-z]+[0-9]*", do)
+                 if token in labels]
+        if named:
+            return None, (f"error: {label} names {named[0]} in do but has no "
+                          'target; add "target": '
+                          f'"{named[0]}"')
+    done = item.get("done")
+    if not isinstance(done, dict):
+        return None, (f"error: {label} needs a done object like "
+                      '{"check": "talked_to", "arg": "N1"}')
+    unknown = sorted(set(done) - {"check", "arg"})
+    if unknown:
+        return None, (f"error: {label} done has unknown key {unknown[0]!r}; "
+                      "allowed keys are check, arg")
+    check = done.get("check")
+    if not isinstance(check, str) or check not in STEP_CHECKS:
+        allowed = ", ".join(STEP_CHECKS)
+        return None, (f"error: {label} done check {check!r} is not one of the "
+                      f"allowed checks: {allowed}")
+    arg = done.get("arg")
+    needs = STEP_CHECKS[check]
+    if needs is None:
+        if arg is not None:
+            return None, (f"error: {label} done check {check} takes no arg, "
+                          f"got {arg!r}")
+    else:
+        if not isinstance(arg, str) or not arg.strip():
+            return None, (f"error: {label} done check {check} needs arg "
+                          f"({needs})")
+        arg = arg.strip()
+        if check in ("at", "explored") and labels is not None:
+            if arg not in labels:
+                valid = ", ".join(sorted(labels)) or "none"
+                return None, (f"error: {label} done {check} label {arg!r} is "
+                              f"not in POINTS; valid labels now: {valid}")
+            if check == "explored" and not arg.startswith("E"):
+                return None, (f"error: {label} done explored needs an E label "
+                              f"(an unexplored region), got {arg!r}")
+    return Step(do=do, target=target, check=check, arg=arg), None
+
+
+def planner_shape(trigger: str = "", labels: set[str] | None = None) -> str:
+    """The exact reply shape for the current trigger."""
+    labels = labels or set()
+    label = sorted(labels)[0] if labels else "N1"
+    region = next((item for item in sorted(labels) if item.startswith("E")),
+                  "EN")
+    shape = {
+        "strategy": "one short paragraph of at most 280 characters",
+        "subgoals": [{"text": "talk to the person", "check": "talked_to",
+                      "arg": label}],
+        "plan": [{"do": f"talk to {label}", "target": label,
+                  "done": {"check": "talked_to", "arg": label}},
+                 {"do": f"explore {region}", "target": region,
+                  "done": {"check": "explored", "arg": region}}],
+    }
+    if trigger in ("stall", "step failed twice", "step blocked"):
+        shape["what_changed"] = "what failed and what this plan does differently"
+    return json.dumps(shape)
 
 
 def validate_planner_output(text: str, *, named: set[str] | None = None,
                             goal: str = GOAL,
                             labels: set[str] | None = None,
                             trigger: str = "",
-                            previous: Plan | None = None):
+                            previous: Plan | None = None,
+                            previous_targets: set[str] | None = None):
     """Return ``(Plan, None)`` or ``(None, 'error: ...')``."""
     try:
         data = json.loads(text.strip())
@@ -311,10 +407,12 @@ def validate_planner_output(text: str, *, named: set[str] | None = None,
     if not isinstance(what_changed, str):
         return None, "error: what_changed must be a string"
     what_changed = what_changed.strip()
-    revision = trigger in ("stall", "step failed twice")
+    revision = trigger in ("stall", "step failed twice", "step blocked")
     if revision and not what_changed:
-        return None, (f"error: planner reply on a {trigger!r} trigger needs a "
-                      "non-empty 'what_changed': what failed and what is new")
+        return None, (f"error: planner reply on a {trigger!r} trigger is "
+                      "missing 'what_changed': say what failed and what this "
+                      'plan does differently, e.g. "what_changed": "go_to(EN) '
+                      'failed twice; walk north instead"')
     if "strategy" not in data:
         return None, "error: planner reply is missing 'strategy'"
     strategy = data["strategy"]
@@ -342,16 +440,27 @@ def validate_planner_output(text: str, *, named: set[str] | None = None,
         parsed.append(subgoal)
     steps = data["plan"]
     if not isinstance(steps, list):
-        return None, f"error: plan must be a list of 1 to {MAX_PLAN_STEPS} strings"
+        return None, (f"error: plan must be a list of 1 to {MAX_PLAN_STEPS} "
+                      "objects with do, optional target and done")
     if not 1 <= len(steps) <= MAX_PLAN_STEPS:
         return None, (f"error: plan must have 1 to {MAX_PLAN_STEPS} entries, "
                       f"got {len(steps)}")
-    for index, step in enumerate(steps, 1):
-        if not isinstance(step, str) or not step.strip():
-            return None, f"error: plan step {index} must be a non-empty string"
+    parsed_steps = []
+    for index, item in enumerate(steps, 1):
+        step, error = _validate_step(index, item, labels)
+        if error:
+            return None, error
+        parsed_steps.append(step)
+    targets = {step.target for step in parsed_steps if step.target}
+    if (revision and previous_targets and targets
+            and targets <= previous_targets):
+        named_targets = ", ".join(sorted(targets))
+        valid = ", ".join(sorted(labels or [])) or "none"
+        return None, (f"error: planner reply only targets {named_targets}, "
+                      "which the last two plans already tried; choose a "
+                      f"different target. Valid labels now: {valid}")
     plan = Plan(goal=goal, strategy=strategy, subgoals=parsed,
-                steps=[step.strip() for step in steps],
-                what_changed=what_changed)
+                steps=parsed_steps, what_changed=what_changed)
     if revision and previous is not None and _plan_key(plan) == _plan_key(previous):
         return None, ("error: planner reply repeats the previous plan; change "
                       "the subgoals or steps and say what changed")

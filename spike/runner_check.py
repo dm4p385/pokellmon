@@ -140,14 +140,16 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
     events_ok = bool(len(events) == len(rows) and events[-1]["world_grid"]
                      and events[-1]["journal"] and events[-1]["subgoals"])
     triggers_ok = (
-        planner_calls == summary["replans"] == 3
-        and set(trigger_rows) == {2, 9, 17}
+        planner_calls == summary["replans"] == 5
+        and set(trigger_rows) == {1, 2, 9, 16, 17}
+        and trigger_rows[1]["planner_trigger"] == "plan done"
         and trigger_rows[2]["planner_trigger"] == "progress"
         and any("new map" in reason
                 for reason in trigger_rows[2]["planner_reasons"])
         and trigger_rows[9]["planner_trigger"] == "subgoal done"
         and any("subgoal done" in reason
                 for reason in trigger_rows[9]["planner_reasons"])
+        and trigger_rows[16]["planner_trigger"] == "plan done"
         and trigger_rows[17]["planner_trigger"] == "progress"
         and not summary["stalled"])
     ok = (summary["steps"] == 18 and auto_rows == 13

@@ -34,6 +34,9 @@ class Policy(ABC):
     # Planner trigger for the current call; stall and failed-twice need a
     # what_changed field. The runner sets it before plan().
     planner_trigger = ""
+    # Targets the last two failed plans tried, for the stall refusal.
+    previous_targets: set[str] = set()
+    last_repaired = False
 
     def peek(self) -> str | None:
         """Name of the next scripted call, or None for a model policy."""

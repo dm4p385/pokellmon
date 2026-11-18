@@ -40,6 +40,8 @@ class WorldMemory:
         self.visits: dict[tuple[int, int], dict[tuple[int, int], int]] = {}
         # Step when a map was first visited.
         self.first_visit: dict[tuple[int, int], int] = {}
+        # Talks per map and label: {map key: {label: {"count", "last"}}}.
+        self.talks: dict[tuple[int, int], dict[str, dict]] = {}
         self.last: dict | None = None
 
     @staticmethod
@@ -271,6 +273,25 @@ class WorldMemory:
                                      item.get("tile") or (0, 0)))
         return items
 
+    def record_talk(self, state: dict, label: str, text: str) -> None:
+        """Remember one successful talk to a labelled point."""
+        key = self.key(state)
+        item = self.talks.setdefault(key, {}).setdefault(
+            label, {"count": 0, "last": ""})
+        item["count"] += 1
+        if text:
+            item["last"] = " ".join(text.split())[:120]
+
+    def talk_info(self, state: dict, label: str) -> dict:
+        return (self.talks.get(self.key(state), {}).get(label)
+                or {"count": 0, "last": ""})
+
+    def label_at(self, state: dict, tile: tuple[int, int]) -> str | None:
+        for item in self.points(state):
+            if item.get("tile") == tile:
+                return item["label"]
+        return None
+
     def point_lines(self, state: dict) -> list[str]:
         lines = []
         for item in self.points(state):
@@ -280,6 +301,12 @@ class WorldMemory:
                 line += f"  ({tile[0]}, {tile[1]})"
             elif tile is not None and item["kind"] == "region":
                 line += f"  ({tile[0]}, {tile[1]})"
+            if item["kind"] == "npc":
+                info = self.talk_info(state, item["label"])
+                if info["count"]:
+                    last = (info["last"][:60] + "..."
+                            if len(info["last"]) > 60 else info["last"])
+                    line += f'  talked {info["count"]}x \u00b7 last: "{last}"'
             lines.append(line)
         return lines
 
@@ -338,6 +365,8 @@ class WorldMemory:
                 for key, values in self.visits.items()},
             "first_visit": {self._key_text(key): step
                             for key, step in self.first_visit.items()},
+            "talks": {self._key_text(key): values
+                      for key, values in self.talks.items()},
         }
 
     @classmethod
@@ -371,6 +400,12 @@ class WorldMemory:
         world.first_visit = {
             cls._key_tuple(key): int(step)
             for key, step in data.get("first_visit", {}).items()}
+        world.talks = {
+            cls._key_tuple(key): {
+                label: {"count": int(value.get("count", 0)),
+                        "last": str(value.get("last", ""))}
+                for label, value in values.items()}
+            for key, values in data.get("talks", {}).items()}
         return world
 
     def percent(self, state: dict) -> float:

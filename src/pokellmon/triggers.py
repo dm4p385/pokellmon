@@ -17,8 +17,13 @@ from .output import ToolCall
 
 STALL_WINDOW = 12
 STALL_COUNT = 4
-PLANNER_PRIORITY = ("whiteout", "stall", "step failed twice", "subgoal done",
-                    "progress")
+# Frozen loop-check constants (calibrated on the 0.7 seed logs, see
+# spike/loop_calibration.txt).
+LOOP_WINDOW = 20
+LOOP_TILES = 3
+TALK_REPEAT = 3
+PLANNER_PRIORITY = ("whiteout", "step blocked", "stall", "step failed twice",
+                    "subgoal done", "plan done", "progress")
 
 
 @dataclass
@@ -85,6 +90,71 @@ def stall_trigger(decisions: list[dict], step: int) -> Trigger | None:
     )
 
 
+def loop_trigger(history: list[dict], step: int) -> Trigger | None:
+    """The 20-decision movement loop or the 3rd repeated talk."""
+    window = [item for item in history if item.get("overworld")][-LOOP_WINDOW:]
+    if len(window) == LOOP_WINDOW:
+        tiles = {(item["map_key"], item["x"], item["y"]) for item in window}
+        maps = {item["map_key"] for item in window}
+        stable = (len(tiles) <= LOOP_TILES and len(maps) == 1
+                  and len({item["seen"] for item in window}) == 1
+                  and len({item["visited"] for item in window}) == 1
+                  and len({item["flags"] for item in window}) == 1
+                  and len({item["bag"] for item in window}) == 1
+                  and len({item["party"] for item in window}) == 1)
+        if stable:
+            return Trigger(
+                "stall",
+                f"stall: movement loop, {len(tiles)} tiles in "
+                f"{LOOP_WINDOW} calls, 0 new",
+                "stall",
+                {"condition": "movement", "tiles": len(tiles),
+                 "window": LOOP_WINDOW, "step": step})
+    talks = [item for item in history if item.get("talk")]
+    if talks:
+        label, text = talks[-1]["talk"]
+        same = [item for item in talks if item["talk"][0] == label]
+        if len(same) >= TALK_REPEAT:
+            first, last = same[0], same[-1]
+            stable = (first["flags"] == last["flags"]
+                      and first["bag"] == last["bag"]
+                      and same[-2]["talk"][1] == text)
+            if stable and same[-3]["talk"][1] == text:
+                return Trigger(
+                    "stall",
+                    f"stall: talk repeat {label} x{len(same)}",
+                    "stall",
+                    {"condition": "talk", "label": label, "count": len(same),
+                     "step": step})
+    return None
+
+
+def party_wiped(state: dict) -> bool:
+    party = state.get("party") or []
+    return bool(party) and all(mon["hp"] <= 0 for mon in party)
+
+
+def whiteout_trigger(before: dict, after: dict, call: ToolCall | None,
+                     fainted: bool) -> Trigger | None:
+    """A forced return to a Centre or the player's house after a wipe."""
+    if not fainted:
+        return None
+    if after.get("map_name") == before.get("map_name"):
+        return None
+    if not any(place in after.get("map_name", "")
+               for place in ("Pokemon Center", "Player's house")):
+        return None
+    if call is not None and call.name == "walk_to_map" and call.args:
+        target = resolve(str(call.args[0]))
+        if target is not None and target == (after["map_group"],
+                                             after["map_num"]):
+            return None
+        if str(call.args[0]).strip().upper() == after.get("map_name", "").strip().upper():
+            return None
+    return Trigger("whiteout", f"whiteout: {after['map_name']}", "whiteout",
+                   {"map": after["map_name"]})
+
+
 def failed_twice(previous: dict | None, current: dict) -> Trigger | None:
     """The same target failed twice in a row."""
     if previous is None:
@@ -118,14 +188,6 @@ def whiteout_from_call(before: dict, after: dict, call: ToolCall) -> bool:
         if wanted == after.get("map_name", "").strip().upper():
             return False
     return True
-
-
-def whiteout_trigger(progress: list[dict]) -> Trigger | None:
-    for event in progress:
-        if event.get("type") == "whiteout":
-            return Trigger("whiteout", f"whiteout: {event['map']}", "whiteout",
-                           event)
-    return None
 
 
 def subgoal_triggers(newly_done: list) -> list[Trigger]:

@@ -292,7 +292,10 @@ class ReplayControl:
             "map": row.get("map", state["map_name"]),
             "position": row.get("position", [state["x"], state["y"]]),
             "goal": self.plan.goal, "strategy": self.plan.strategy,
-            "plan": list(self.plan.steps), "subgoals": subgoals,
+            "plan": [step.render("done" if step.done else
+                                 ("now" if index == self.plan.step_index else ""))
+                     for index, step in enumerate(self.plan.steps)],
+            "current_step": self.plan.step_index, "subgoals": subgoals,
             "tools": list(obs.tools), "call": row["call"], "result": row["result"],
             "prompt": row.get("prompt", ""), "raw": row.get("raw", ""),
             "journal": list(obs.journal),
