@@ -28,6 +28,45 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-11-20: single-target planner and status checklist (0.9)
+
+**Status:** done
+
+**What I did:** Replaced the 0.8 planner contract with one target per planner call. The planner now replies `set_target("<label or place>", "<intent>")`; the harness derives the done condition from the target's kind and owns the target lifecycle (open/done/expired/ended/blocked), a last-8 target history, and a per-map CHECKLIST that replaces POINTS in both views. Removed the strategy/subgoals/plan/step/`what_changed`/FAILED PLANS/repeated-target machinery from the live path; the 0.8 whiteouts, un-muted stalls, loop/talk-repeat check, talk counts, drift reporting and checkpoint scoring stay. Rewrote the executor and planner prompts, the live goal panel, and bumped `prompt_version` to `0.9-provisional`. Added `spike/target_check.py`, `spike/planner_bench.py` and wired both into `spike/check_all.py`.
+
+**What I verified:**
+- `spike/target_check.py`: `H11 target planner: PASS`; parsing and every refusal (unknown label, unknown place, blocked edge, twice-failed, placeholder brackets, empty/long intent, one arg, not a call); done per kind (person talked, sign read, door entered, edge crossed, area frontier, place arrival); expiry at 15 (40 for places); map change ends a label target as done through the door/edge or `ended: left map`; `target_blocked`; CHECKLIST talk/read/door/area facts survive save/load in fixed order; executor shows `TARGET:`/`INTENT:` and no plan blocks; planner prompt has `set_target(`, `== TARGET HISTORY ==` and no `FAILED PLANS`/`what_changed`/`REPLY SHAPE`; kind errors name both verbs; the stairs loop fires on a two-map window.
+- `spike/planner_bench.py --stub`: 3 replies, all valid, one case — runs inside `check_all` (`planner_bench: PASS`).
+- Real bench through the Kaggle endpoint (`live11`, HF path): 8 cases x 3 samples, `{"replies": 24, "valid": 24, "first_reply_valid_rate": 0.625, "retries": 9, "median_latency_ms": 1778.2, "targets_chosen": 24, "unchecked_share": 1.0, "repeat_old_share": 0.0}`. Report: `states/pilot/planner_bench_20261119T192433Z.txt` (gitignored).
+- `spike/check_all.py` on 2026-11-20: `commit: 48ec474`, `tree: ff67f9dd82cb39d9fb47131fbd67ed2006e34383`, `code_clean: True`, `full: False`, all suites PASS including `target_check`, `planner_bench`, `runner_check`, `live_check`, `oracle_check`, `dashboard_check`, `summary: PASS`.
+
+**Decisions on the ten ambiguous points (literal reading of the source handoff):**
+1. One commit for the change set, plus a small follow-up for an oracle replay comparison fix; one agent-log entry.
+2. Overworld decisions for expiry/target calls are non-auto rows with `situation == "free"`; battle, dialogue and menu rows do not count.
+3. A blocked map edge keeps a single direction letter in CHECKLIST as a fact; `set_target` refuses it by kind ("blocked edge"), and the refusal lists valid targets grouped by kind.
+4. Labels are matched case-insensitively first (they are 1-3 character codes); places come from `named_places` (visited maps plus names an in-game source printed). A place cannot collide with a label because labels are short codes.
+5. Failed/expired-twice is counted per (map key, label) and cleared whenever the map key changes, so each map visit starts clean.
+6. A map change is "through the target" only when the call named it (`go_to(label)` or `walk_to` to the target tile); any other map change ends the target as `ended: left map`.
+7. "Nothing new since" compares the flags dict, the bag item name/quantity multiset and the party (name, hp, level) with the snapshot taken at the previous talk.
+8. "Same reply last 2 times" is whitespace-collapsed, case-folded equality of the last two replies.
+9. A place target that names the current map is accepted and marked done immediately; the next planner call sees it in TARGET HISTORY as `done`.
+10. Old logs keep a read-only fallback: `Plan.from_dict` accepts old plan shapes and `Observation` renders strategy/subgoals/plan only when no target exists. Replay and the dashboard still open old runs.
+
+**What I guessed or did not verify:**
+- The bench's history for three cases is derived from 0.8/0.9 seed logs by replaying talk labels and planner targets; labels are map-specific, so a derived entry may not correspond to the exact live target.
+- `same reply` / `nothing new` were checked on the `world_oldman` state, not on every NPC script.
+- Old runner replays no longer reconstruct targets, so their prompt hashes differ from the 0.9 logs; only actions, results and the final RAM hash are compared.
+
+**Surprises:**
+- The 4B model kept replying `set_target` correctly after one retry once the prompt showed the call shape; the bench's first-reply rate is 62.5%, higher than the 0.8 JSON schema.
+- The bedroom CHECKLIST lists the sign before the door (fixed order by kind), so the model often picks D1; 100% of bench targets were unchecked.
+
+**Decisions I need from the user:** none for this task. Live seed runs are the user's next step.
+
+**Files changed:** `src/pokellmon/target.py` (new), `observation.py`, `output.py`, `prompts.py`, `runner.py`, `llm.py`, `navigation.py`, `world.py`, `triggers.py`, `tools.py`, `liveview.py`; `spike/target_check.py` (new), `spike/planner_bench.py` (new), `spike/check_all.py`, `spike/observation_check.py`, `spike/prompt_check.py`, `spike/llm_check.py`, `spike/runner_check.py`, `spike/trigger_check.py`, `spike/steering_check.py`, `spike/live_check.py`, `spike/oracle_check.py`.
+
+**Next, if told to continue:** live seed runs at 0.9 with the user's sampling settings.
+
 ## 2026-11-18: persistent run dashboard and in-page replay (H9)
 
 **Status:** done

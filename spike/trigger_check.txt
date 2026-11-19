@@ -7,8 +7,6 @@ progress: key item and map         PASS new key item: OAK'S PARCEL; new map: map
 progress: journal instruction      PASS new journal instruction: You must deliver this parcel.
 two stall replans without progress PASS first=False second=True stalled=True with_progress_stalled=False
 runner: start trigger              PASS step=0 trigger=start prompt_has_plan=True
-runner: subgoal done trigger       PASS step=1 reasons=["subgoal done: Get OAK'S PARCEL", 'plan done: all steps done']
-runner: step failed twice          PASS step=2 reasons=['same target failed twice: walk_to@4,1:0,0']
 runner: stall trigger              PASS step=4 reasons=['stall: signature 83ab5580b1e2131e x4 in 4 decisions'] stall_replans=1 stalled=False
 runner: stalled after two stall replans PASS replans=[1, 4, 8] stall_replans=2 stalled=True
 route: normal segment quiet        PASS window 2..79 decisions=192

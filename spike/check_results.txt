@@ -1,6 +1,6 @@
-timestamp: 2026-11-18T13:16:10
-commit: a82593d
-tree: a64ccbb70745cfdbb8a81d49fd699ec7b2edf2fc
+timestamp: 2026-11-20T01:00:29
+commit: 48ec474
+tree: ff67f9dd82cb39d9fb47131fbd67ed2006e34383
 code_clean: True
 python: 3.15.0
 full: False
@@ -17,9 +17,11 @@ runner_check: PASS  H5 runner: PASS
 live_check: PASS  H5 live: PASS
 dashboard_check: PASS  H9 dashboard: PASS
 steering_check: PASS  H10 steering: PASS
+target_check: PASS  H11 target planner: PASS
 trigger_check: PASS  H7 triggers: PASS
 oracle_check: PASS  H6 oracle: PASS
 llm_check: PASS  H8 llm: PASS
+planner_bench: PASS  overall: {"replies": 3, "valid": 3, "first_reply_valid_rate": 1.0, "retries": 0, "median_latency_ms": 0.0, "targets_chosen": 3, "unchecked_share": 1.0, "repeat_old_share": 0.0}
 route_breakdown: PASS  rows 1394
 route_feed: SKIP (use --full)
 route_replay: SKIP (use --full)
