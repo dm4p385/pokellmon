@@ -1,16 +1,16 @@
 subgoal done (hard only)           PASS newly=["Get OAK'S PARCEL"] advisory_done=False reasons=["subgoal done: Get OAK'S PARCEL"]
 same target failed twice           PASS same target failed twice: walk_to@4,1:0,0
 stall 4 in 12                      PASS stall: signature same x4 in 4 decisions
-whiteout                           PASS whiteout: Viridian City Pokemon Center; normal=None call_positive=True call_negative=False
+whiteout                           PASS whiteout: Viridian City Pokemon Center; normal=None asked=None
 progress: new badge                PASS new badge: 1
 progress: key item and map         PASS new key item: OAK'S PARCEL; new map: map 5,3
 progress: journal instruction      PASS new journal instruction: You must deliver this parcel.
 two stall replans without progress PASS first=False second=True stalled=True with_progress_stalled=False
 runner: start trigger              PASS step=0 trigger=start prompt_has_plan=True
-runner: subgoal done trigger       PASS step=1 reasons=["subgoal done: Get OAK'S PARCEL"]
+runner: subgoal done trigger       PASS step=1 reasons=["subgoal done: Get OAK'S PARCEL", 'plan done: all steps done']
 runner: step failed twice          PASS step=2 reasons=['same target failed twice: walk_to@4,1:0,0']
 runner: stall trigger              PASS step=4 reasons=['stall: signature 83ab5580b1e2131e x4 in 4 decisions'] stall_replans=1 stalled=False
-runner: stalled after two stall replans PASS replans=[4, 8] stall_replans=2 stalled=True
+runner: stalled after two stall replans PASS replans=[1, 4, 8] stall_replans=2 stalled=True
 route: normal segment quiet        PASS window 2..79 decisions=192
 route: recorded forest retry stalls PASS stall: signature 1dc03fdc4b78869d x4 in 12 decisions; failure_pairs=[(1304, 1306, 'walk_to_map@1,0:Route 2 Forest North Gate'), (1306, 1308, 'walk_to_map@1,0:Route 2 Forest North Gate')]
 
