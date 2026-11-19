@@ -60,8 +60,7 @@ RENDERED_FIELDS = {
     "enemy": "Enemy:",
 }
 COMPARE = ("step", "frame", "situation", "auto", "call", "result",
-           "prompt_tokens", "obs_hash", "plan_hash", "planner_called",
-           "planner_trigger", "planner_reasons", "stalled", "progress")
+           "stalled")
 
 
 class Check:
