@@ -6,6 +6,7 @@ The renderer shows that window, with `?` for unseen or out-of-map tiles.
 
 from __future__ import annotations
 
+import json
 from collections import deque
 
 from .maps import MAPS, WATER_CONNECTIONS
@@ -42,6 +43,13 @@ class WorldMemory:
         self.first_visit: dict[tuple[int, int], int] = {}
         # Talks per map and label: {map key: {label: {"count", "last"}}}.
         self.talks: dict[tuple[int, int], dict[str, dict]] = {}
+        # Checklist status per map: reads, entered doors, crossed edges,
+        # reached regions and the last points snapshot for each map.
+        self.reads: dict[tuple[int, int], dict[str, int]] = {}
+        self.entered_doors: dict[tuple[int, int], dict[str, bool]] = {}
+        self.crossed_exits: dict[tuple[int, int], dict[str, bool]] = {}
+        self.reached_regions: dict[tuple[int, int], dict[str, bool]] = {}
+        self.last_points: dict[tuple[int, int], list] = {}
         self.last: dict | None = None
 
     @staticmethod
@@ -101,6 +109,12 @@ class WorldMemory:
                 dynamic[tile] = "npc"
         self.dynamic[key] = dynamic
         self._update_edge_facts(state, mapdata, seen)
+        reached = self.reached_regions.setdefault(key, {})
+        for item in self.last_points.get(key, []):
+            if item.get("kind") != "region":
+                continue
+            if [state["x"], state["y"]] in item.get("frontier", []):
+                reached[item["label"]] = True
         self.last = state
         return self
 
@@ -204,15 +218,18 @@ class WorldMemory:
         items: list[dict] = []
 
         # Unexplored regions, grouped by the direction of the unseen side.
-        groups: dict[str, tuple[int, int]] = {}
+        groups: dict[str, list] = {}
         for tile, steps in self._frontier_map(state).items():
             word = self._region_word(tile, (state["x"], state["y"]))
-            best = groups.get(word)
-            if best is None or steps < best[1]:
-                groups[word] = (tile, steps)
-        for word, (tile, steps) in sorted(groups.items()):
+            entry = groups.setdefault(word, [[], steps])
+            entry[0].append(list(tile))
+            entry[1] = min(entry[1], steps)
+        for word, (tiles, steps) in sorted(groups.items()):
             letter = DIRECTION_LETTERS[word]
-            items.append({"label": f"E{letter}", "kind": "region", "tile": tile,
+            nearest = min(tiles, key=lambda tile: (abs(tile[0] - state["x"])
+                                                   + abs(tile[1] - state["y"])))
+            items.append({"label": f"E{letter}", "kind": "region",
+                          "tile": tuple(nearest), "frontier": tiles,
                           "text": f"unseen area {word}  {steps} tiles"})
 
         for connection in mapdata["connections"]:
@@ -271,16 +288,110 @@ class WorldMemory:
                               "text": "NPC"})
         items.sort(key=lambda item: (POINT_ORDER[item["kind"]],
                                      item.get("tile") or (0, 0)))
+        self.last_points[key] = [dict(item) for item in items]
         return items
 
+    @staticmethod
+    def _snapshot(state: dict) -> str:
+        items = sorted((slot["name"], slot["quantity"])
+                       for slots in state.get("bag", {}).values()
+                       for slot in slots if slot.get("quantity", 0) > 0)
+        party = [(mon["name"], mon["hp"], mon["level"])
+                 for mon in state.get("party", [])]
+        return json.dumps({"flags": state.get("flags", {}), "items": items,
+                           "party": party}, sort_keys=True)
+
+    @staticmethod
+    def _norm(text: str) -> str:
+        return " ".join((text or "").split()).lower()
+
     def record_talk(self, state: dict, label: str, text: str) -> None:
-        """Remember one successful talk to a labelled point."""
+        """Remember one successful talk and compare it with the previous one."""
         key = self.key(state)
         item = self.talks.setdefault(key, {}).setdefault(
-            label, {"count": 0, "last": ""})
+            label, {"count": 0, "last": "", "prev": "", "same2": False,
+                    "snapshot": "", "nothing_new": False})
+        previous = self._norm(item.get("last", ""))
+        item["prev"] = item.get("last", "")
+        item["same2"] = bool(previous) and previous == self._norm(text)
+        item["nothing_new"] = (bool(item.get("snapshot"))
+                               and item["snapshot"] == self._snapshot(state))
         item["count"] += 1
         if text:
             item["last"] = " ".join(text.split())[:120]
+        item["snapshot"] = self._snapshot(state)
+
+    def talk_count(self, key: tuple[int, int], label: str) -> int:
+        return int((self.talks.get(key, {}).get(label) or {}).get("count", 0))
+
+    def same_reply(self, state: dict, label: str) -> bool:
+        return bool((self.talks.get(self.key(state), {}).get(label)
+                     or {}).get("same2", False))
+
+    def nothing_new(self, state: dict, label: str) -> bool:
+        return bool((self.talks.get(self.key(state), {}).get(label)
+                     or {}).get("nothing_new", False))
+
+    def record_read(self, state: dict, label: str) -> None:
+        reads = self.reads.setdefault(self.key(state), {})
+        reads[label] = reads.get(label, 0) + 1
+
+    def read_count(self, state: dict, label: str) -> int:
+        return int(self.reads.get(self.key(state), {}).get(label, 0))
+
+    def read_count_key(self, key: tuple[int, int], label: str) -> int:
+        return int(self.reads.get(key, {}).get(label, 0))
+
+    def mark_entered(self, state: dict, label: str) -> None:
+        self.entered_doors.setdefault(self.key(state), {})[label] = True
+
+    def entered(self, state: dict, label: str) -> bool:
+        return bool(self.entered_doors.get(self.key(state), {}).get(label))
+
+    def entered_key(self, key: tuple[int, int], label: str) -> bool:
+        return bool(self.entered_doors.get(key, {}).get(label))
+
+    def mark_crossed(self, state: dict, label: str) -> None:
+        self.crossed_exits.setdefault(self.key(state), {})[label] = True
+
+    def crossed(self, state: dict, label: str) -> bool:
+        return bool(self.crossed_exits.get(self.key(state), {}).get(label))
+
+    def crossed_key(self, key: tuple[int, int], label: str) -> bool:
+        return bool(self.crossed_exits.get(key, {}).get(label))
+
+    def reached(self, state: dict, label: str) -> bool:
+        return bool(self.reached_regions.get(self.key(state), {}).get(label))
+
+    def reached_key(self, key: tuple[int, int], label: str) -> bool:
+        return bool(self.reached_regions.get(key, {}).get(label))
+
+    def points_for_map(self, key: tuple[int, int]) -> list[dict]:
+        return list(self.last_points.get(key, []))
+
+    def warp_for(self, state: dict, label: str) -> dict | None:
+        mapdata = self.mapdata(state)
+        if mapdata is None:
+            return None
+        for warp in mapdata["warps"]:
+            cached = self.point_labels.get(self.key(state), {})
+            token = f"door:{warp['x']},{warp['y']}"
+            if cached.get(token) == label:
+                return warp
+        return None
+
+    def warp_destination_name(self, state: dict, label: str) -> str:
+        warp = self.warp_for(state, label)
+        if warp is None:
+            return ""
+        target = warp["to"]
+        if target in self.visited or target in MAPS:
+            return MAPS.get(target, {}).get("name", "")
+        return ""
+
+    def warp_destination_key(self, state: dict, label: str):
+        warp = self.warp_for(state, label)
+        return warp["to"] if warp else None
 
     def talk_info(self, state: dict, label: str) -> dict:
         return (self.talks.get(self.key(state), {}).get(label)
@@ -367,6 +478,16 @@ class WorldMemory:
                             for key, step in self.first_visit.items()},
             "talks": {self._key_text(key): values
                       for key, values in self.talks.items()},
+            "reads": {self._key_text(key): values
+                      for key, values in self.reads.items()},
+            "entered_doors": {self._key_text(key): values
+                              for key, values in self.entered_doors.items()},
+            "crossed_exits": {self._key_text(key): values
+                              for key, values in self.crossed_exits.items()},
+            "reached_regions": {self._key_text(key): values
+                                for key, values in self.reached_regions.items()},
+            "last_points": {self._key_text(key): values
+                            for key, values in self.last_points.items()},
         }
 
     @classmethod
@@ -403,9 +524,31 @@ class WorldMemory:
         world.talks = {
             cls._key_tuple(key): {
                 label: {"count": int(value.get("count", 0)),
-                        "last": str(value.get("last", ""))}
+                        "last": str(value.get("last", "")),
+                        "prev": str(value.get("prev", "")),
+                        "same2": bool(value.get("same2", False)),
+                        "snapshot": str(value.get("snapshot", "")),
+                        "nothing_new": bool(value.get("nothing_new", False))}
                 for label, value in values.items()}
             for key, values in data.get("talks", {}).items()}
+        world.reads = {cls._key_tuple(key): {label: int(count)
+                                             for label, count in values.items()}
+                       for key, values in data.get("reads", {}).items()}
+        world.entered_doors = {
+            cls._key_tuple(key): {label: bool(value)
+                                  for label, value in values.items()}
+            for key, values in data.get("entered_doors", {}).items()}
+        world.crossed_exits = {
+            cls._key_tuple(key): {label: bool(value)
+                                  for label, value in values.items()}
+            for key, values in data.get("crossed_exits", {}).items()}
+        world.reached_regions = {
+            cls._key_tuple(key): {label: bool(value)
+                                  for label, value in values.items()}
+            for key, values in data.get("reached_regions", {}).items()}
+        world.last_points = {
+            cls._key_tuple(key): list(values)
+            for key, values in data.get("last_points", {}).items()}
         return world
 
     def percent(self, state: dict) -> float:

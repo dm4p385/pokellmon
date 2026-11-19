@@ -76,7 +76,7 @@ def check_server() -> bool:
                and b"Math.min(1,window.innerWidth" in html
                and b"scale(" in html and b'id="replaybar"' in html
                and b"info.mode!=='replay'" in html
-               and b"PROPOSED (REJECTED)" in html
+               and b"GOAL &amp; TARGET" in html
                and b"has('replay')" not in html)
     ok = (b"1920px" in html and b"poke" in html and page_ok
           and status["status"]["state"] == "starting"

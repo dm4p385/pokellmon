@@ -17,11 +17,11 @@ from dataclasses import dataclass, field
 
 from .journal import Journal
 from .maps import MAPS
-from .plan import Plan
+from .plan import Plan, named_places
 from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS, PLANNER_TRIGGERS,
                       PROMPT_VERSION, TOOL_SETS, executor_system,
                       planner_system, signature)
-from .output import planner_shape
+from .target import KIND_WORDS, checklist_lines
 from .world import WorldMemory
 
 CAPS = {
@@ -29,9 +29,8 @@ CAPS = {
     "goal": 250,
     "situation": 360,
     "local_map": 500,
-    "points": 280,
-    "failed": 220,
-    "shape": 170,
+    "points": 320,
+    "history": 160,
     "known": 150,
     "journal": 300,
     "recent": 250,
@@ -89,7 +88,11 @@ class Observation:
     badges: int
     local_map: str
     points: list[str]
-    failed_plans: list[str]
+    checklist: list[str]
+    target_line: str
+    intent: str
+    history: list[str]
+    named: list[str]
     loop_line: str
     point_items: list[dict]
     progress: str
@@ -112,7 +115,9 @@ class Observation:
                    plan: list[str] | None = None,
                    plan_obj: Plan | None = None,
                    progress: str = "",
-                   failed_plans: list[str] | None = None,
+                   target: dict | None = None,
+                   intent: str = "",
+                   history: list[str] | None = None,
                    loop_line: str = "") -> "Observation":
         situation = state["situation"]
         party = []
@@ -149,6 +154,14 @@ class Observation:
         local_map = world.render(state)
         point_items = world.points(state)
         points = world.point_lines(state)
+        target_line = ""
+        if target is not None:
+            kind = KIND_WORDS.get(target.get("kind", ""), target.get("kind", ""))
+            tile = target.get("tile")
+            pos = f" ({tile[0]},{tile[1]})" if tile else ""
+            status = target.get("status", "open")
+            target_line = (f"TARGET: {target.get('label', '')} · {kind}{pos} · "
+                           f"{status} · done when: {target.get('done', '')}")
         known = [f"Visited: {', '.join(visited)}",
                  "Tried and failed here: " + ("; ".join(tried) if tried else "none")]
         known.extend(world.edge_fact_lines(state))
@@ -165,7 +178,11 @@ class Observation:
             badges=badges,
             local_map=local_map,
             points=points,
-            failed_plans=failed_plans or [],
+            checklist=checklist_lines(state, world),
+            target_line=target_line,
+            intent=intent,
+            history=history or [],
+            named=sorted(named_places(world, journal)),
             loop_line=loop_line,
             point_items=point_items,
             progress=progress,
@@ -181,50 +198,23 @@ class Observation:
 
     def _goal_lines(self) -> list[str]:
         lines = ["== GOAL ==", self.goal]
-        lines.append("== STRATEGY (advisory) ==")
-        strategy = self.strategy.strip()
-        lines += strategy.splitlines() if strategy else ["- none yet"]
-        subgoals: list[str] = []
-        if self.plan_obj is not None:
-            subgoals = [subgoal.render() for subgoal in self.plan_obj.subgoals]
-        if not subgoals:
-            subgoals = ["- " + item for item in self.subgoals]
-        steps = ([step.do for step in self.plan_obj.steps]
-                 if self.plan_obj is not None else self.plan)
-        lines.append("== SUBGOALS ==")
-        lines += subgoals[:MAX_SUBGOALS] or ["- none yet"]
-        if self.plan_obj is not None and self.plan_obj.steps:
-            current = self.plan_obj.current
-            total = len(self.plan_obj.steps)
-            lines.append("== CURRENT STEP "
-                         f"{min(self.plan_obj.step_index + 1, total)}/{total} ==")
-            if current is None:
-                lines.append("all steps done")
-            else:
-                target = ""
-                if current.target:
-                    visible = any(item["label"] == current.target
-                                  for item in self.point_items)
-                    target = (f" \u00b7 target {current.target}"
-                              if visible else
-                              f" \u00b7 target {current.target} not visible")
-                arg = f" {current.arg}" if current.arg is not None else ""
-                lines.append(f"{current.do}{target} \u00b7 done when: "
-                             f"{current.check}{arg}")
-            lines.append("== PLAN ==")
-            for index, step in enumerate(self.plan_obj.steps[:MAX_PLAN_STEPS], 1):
-                if step.done:
-                    marker = "done"
-                elif index - 1 == self.plan_obj.step_index:
-                    marker = "now"
-                else:
-                    marker = ""
-                lines.append(f" {index}. {step.render(marker)}")
-        else:
-            lines.append("== PLAN (advisory) ==")
-            lines += [f" {index}. {step}"
-                      for index, step in enumerate(steps[:MAX_PLAN_STEPS], 1)
-                      ] or ["- none yet"]
+        if self.target_line:
+            lines.append(self.target_line)
+        if self.intent:
+            lines.append(f"INTENT: {self.intent}")
+        # Read-only fallback for logs recorded before 0.9.
+        if not self.target_line and self.plan_obj is not None:
+            if self.plan_obj.strategy:
+                lines.append("== STRATEGY (advisory) ==")
+                lines.append(self.plan_obj.strategy.strip())
+            if self.plan_obj.subgoals:
+                lines.append("== SUBGOALS ==")
+                lines += [subgoal.render() for subgoal in self.plan_obj.subgoals]
+            if self.plan_obj.steps:
+                lines.append("== PLAN (advisory) ==")
+                lines += [f" {index}. {step.render()}"
+                          for index, step in
+                          enumerate(self.plan_obj.steps[:MAX_PLAN_STEPS], 1)]
         return lines
 
     def _situation_lines(self, trigger: str | None = None,
@@ -312,7 +302,7 @@ class Observation:
             ("goal", self._goal_lines()),
             ("situation", self._situation_lines()),
             ("local_map", self.local_map.splitlines()),
-            ("points", ["== POINTS ==", *self.points]),
+            ("points", ["== CHECKLIST ==", *self.checklist]),
             ("known", ["== KNOWN ==", *self.known]),
             ("journal", ["== TEXT READ ==", *self.journal]),
             ("recent", self._recent_lines(True)),
@@ -321,24 +311,18 @@ class Observation:
     def render_planner(self, trigger: str = "start") -> "Rendered":
         if trigger not in PLANNER_TRIGGERS:
             raise ValueError(f"unknown planner trigger {trigger!r}")
-        labels = {item["label"] for item in self.point_items}
-        shape = planner_shape(trigger, labels)
         blocks = [
             ("system", planner_system()),
             ("goal", self._goal_lines()),
             ("situation", self._situation_lines(trigger=trigger,
                                                include_tools=True)),
             ("local_map", self.local_map.splitlines()),
-            ("points", ["== POINTS ==", *self.points]),
-        ]
-        if self.failed_plans:
-            blocks.append(("failed", ["== FAILED PLANS (since last progress) ==",
-                                      *self.failed_plans]))
-        blocks += [
+            ("points", ["== CHECKLIST ==", *self.checklist]),
+            ("history", ["== TARGET HISTORY ==",
+                         *(self.history or ["- none yet"])]),
             ("known", ["== KNOWN ==", *self.known]),
             ("journal", ["== TEXT READ ==", *self.journal]),
             ("recent", self._recent_lines(False)),
-            ("shape", ["== REPLY SHAPE ==", shape]),
         ]
         return self._render(blocks)
 

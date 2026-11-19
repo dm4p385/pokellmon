@@ -205,7 +205,7 @@ def main() -> None:
                  "maps visited 1 · new tiles this step 0 · badges 0")
     labels = {item["label"] for item in first_points.point_items}
     kinds = {item["kind"] for item in first_points.point_items}
-    points_ok = ("== POINTS ==" in first_points.render().text
+    points_ok = ("== CHECKLIST ==" in first_points.render().text
                  and {"region", "door"} <= kinds
                  and any(label.startswith("E") for label in labels)
                  and any(label.startswith("D") for label in labels))
@@ -235,8 +235,9 @@ def main() -> None:
     # Planner sees the map, POINTS, KNOWN and the progress line.
     planner = first_points.render_planner("start")
     planner_ok = all(marker in planner.text for marker in (
-        "== POINTS ==", "== KNOWN ==", "map Player's house 2F",
-        "Trigger: start", "Progress: first visit"))
+        "== CHECKLIST ==", "== KNOWN ==", "map Player's house 2F",
+        "Trigger: start", "Progress: first visit",
+        "set_target("))
     ok = ok and points_ok and frontier_gone and visited_ok and labels_ok \
         and planner_ok
     print(f"points: shown={points_ok} frontier_gone={frontier_gone} "

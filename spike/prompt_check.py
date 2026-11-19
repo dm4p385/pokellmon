@@ -314,9 +314,7 @@ def render_samples(emu: Emu) -> tuple[bool, list[str], list[str]]:
         schema_ok = all(sig in rendered.text for sig in wanted)
         good = (rendered.total_tokens <= TOTAL_CAP and not over
                 and schema_ok and rendered.prompt_version == PROMPT_VERSION
-                and "== STRATEGY (advisory) ==" in rendered.text
-                and "== SUBGOALS ==" in rendered.text
-                and "== PLAN" in rendered.text)
+                and "== CHECKLIST ==" in rendered.text)
         ok = ok and good
         rows.append((name, rendered))
         chunks.append(
@@ -329,10 +327,11 @@ def render_samples(emu: Emu) -> tuple[bool, list[str], list[str]]:
                 if tokens > CAPS[block]}
         good = (planner.total_tokens <= TOTAL_CAP and not over
                 and "Trigger: start" in planner.text
-                and '"check": "reach_new_map"' in planner.text
-                and '"check": "reach_map", "arg"' in planner.text
-                and "The strategy is advice too." in planner.text
-                and "advisory" in planner.text)
+                and "== CHECKLIST ==" in planner.text
+                and "set_target(" in planner.text
+                and "== TARGET HISTORY ==" in planner.text
+                and "what_changed" not in planner.text
+                and "== REPLY SHAPE" not in planner.text)
         ok = ok and good
         chunks.append(
             f"### {name} ({kind}, planner, trigger start)\n"
@@ -577,8 +576,7 @@ def check_plan_shape(emu: Emu) -> tuple[bool, list[str]]:
     plan10.maps_at_plan = {state["map_name"]}
     obs = Observation.from_state(state, world, Journal(), 0, plan_obj=plan10)
     text = obs.render().text
-    all_rendered = (all(step.do in text for step in plan10.steps)
-                    and "== CURRENT STEP 1/4 ==" in text)
+    all_rendered = all(step.do in text for step in plan10.steps)
     ten_ok = (error10 is None and len(plan10.steps) == 4 and all_rendered)
     ok = ok and ten_ok
     print(f"  four steps                steps="

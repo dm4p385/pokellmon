@@ -129,11 +129,17 @@ def main() -> None:
              "H9 dashboard: PASS"),
             ("spike/steering_check.py", "steering_check",
              "H10 steering: PASS"),
+            ("spike/target_check.py", "target_check",
+             "H11 target planner: PASS"),
             ("spike/trigger_check.py", "trigger_check", "H7 triggers: PASS"),
             ("spike/oracle_check.py", "oracle_check", "H6 oracle: PASS"),
             ("spike/llm_check.py", "llm_check", "H8 llm: PASS")]:
         code, out = run(script)
         record(label, code == 0 and marker in out, marker)
+
+    code, out = run("spike/planner_bench.py", "--stub")
+    record("planner_bench", code == 0 and "overall:" in out,
+           key_line(out, r"^overall:"))
 
     code, out = run("spike/route_breakdown.py")
     line = key_line(out, r"^rows ")

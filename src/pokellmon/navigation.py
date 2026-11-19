@@ -433,8 +433,13 @@ class Navigator:
 
     @staticmethod
     def _wrong_kind(label: str, kind: str, wanted: str) -> str:
-        return (f"error: {label} is a {kind} point; {wanted} only takes "
-                f"{wanted.replace('_', ' ')} labels")
+        words = {"npc": "person", "sign": "sign", "door": "door",
+                 "exit": "edge", "edge": "blocked edge", "region": "area"}
+        allowed = {"talk_to": "N or S labels, go_to takes any label",
+                   "go_to": "any label",
+                   "explore": "a direction"}
+        return (f"error: {label} is a {words.get(kind, kind)}; {wanted} takes "
+                f"{allowed.get(wanted, 'the right labels')}")
 
     def _approach(self, point: dict) -> str:
         """Walk to a walkable neighbour of the point, then face it."""
@@ -505,6 +510,11 @@ class Navigator:
                 step = self._step(connection["direction"])
                 current = self._state()
                 if (current["map_group"], current["map_num"]) != source:
+                    if self.world is not None:
+                        letter = {"north": "N", "south": "S",
+                                  "east": "E", "west": "W"}[
+                            DIRECTION_WORDS[connection["direction"]]]
+                        self.world.mark_crossed(state, f"X{letter}")
                     return f"ok: entered {current['map_name']}"
                 if step in ("battle", "choice"):
                     return f"error: movement interrupted by {step}"
@@ -521,7 +531,14 @@ class Navigator:
         if kind in ("npc", "sign"):
             return self._approach(point)
         if kind == "door":
-            return self.walk_to(point["tile"][0], point["tile"][1])
+            before = self._state()
+            result = self.walk_to(point["tile"][0], point["tile"][1])
+            after = self._state()
+            if (result.startswith("ok") and self.world is not None
+                    and (after["map_group"], after["map_num"])
+                    != (before["map_group"], before["map_num"])):
+                self.world.mark_entered(before, label)
+            return result
         if kind == "exit":
             return self._cross_exit(point["direction"])
         if kind == "region":
@@ -550,7 +567,10 @@ class Navigator:
         if result.startswith("ok:") and self.world is not None:
             after = self._state()
             text = after.get("text") or ""
-            self.world.record_talk(after, label, text)
+            if point["kind"] == "sign":
+                self.world.record_read(after, label)
+            else:
+                self.world.record_talk(after, label, text)
         return result
 
     def explore(self, direction: str) -> str:

@@ -199,23 +199,6 @@ def runner_checks(emu: Emu, check: Check) -> None:
     subgoal = run_scripted(emu, "lab_parcel_received",
                            ["face(up)", "face(down)"], parcel_plan)
     row = subgoal.rows[1]
-    check.add("runner: subgoal done trigger",
-              row["planner_called"] and row["planner_trigger"] == "subgoal done"
-              and any("subgoal done" in reason
-                      for reason in row["planner_reasons"]),
-              f"step={row['step']} reasons={row['planner_reasons']}")
-
-    failed = run_scripted(emu, "route_00_bedroom",
-                          ["walk_to(0, 0)", "walk_to(0, 0)", "face(up)"],
-                          empty_plan())
-    row = failed.rows[2]
-    check.add("runner: step failed twice",
-              row["planner_called"]
-              and row["planner_trigger"] == "step failed twice"
-              and any("same target failed twice" in reason
-                      for reason in row["planner_reasons"]),
-              f"step={row['step']} reasons={row['planner_reasons']}")
-
     stall = run_scripted(emu, "route_00_bedroom", ["walk_to(6, 6)"] * 5,
                          empty_plan())
     row = stall.rows[4]

@@ -22,8 +22,9 @@ STALL_COUNT = 4
 LOOP_WINDOW = 20
 LOOP_TILES = 3
 TALK_REPEAT = 3
-PLANNER_PRIORITY = ("whiteout", "step blocked", "stall", "step failed twice",
-                    "subgoal done", "plan done", "progress")
+PLANNER_PRIORITY = ("whiteout", "target_blocked", "stall", "expired",
+                    "target done", "ended by map change", "no target",
+                    "start")
 
 
 @dataclass
@@ -96,7 +97,10 @@ def loop_trigger(history: list[dict], step: int) -> Trigger | None:
     if len(window) == LOOP_WINDOW:
         tiles = {(item["map_key"], item["x"], item["y"]) for item in window}
         maps = {item["map_key"] for item in window}
-        stable = (len(tiles) <= LOOP_TILES and len(maps) == 1
+        first_visits = any(item.get("first_visit") for item in window)
+        map_ok = ((len(maps) == 1)
+                  or (len(maps) == 2 and not first_visits))
+        stable = (len(tiles) <= LOOP_TILES and map_ok
                   and len({item["seen"] for item in window}) == 1
                   and len({item["visited"] for item in window}) == 1
                   and len({item["flags"] for item in window}) == 1

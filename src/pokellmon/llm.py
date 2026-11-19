@@ -20,7 +20,8 @@ import urllib.request
 
 from .maps import MAPS, resolve
 from .observation import Observation
-from .output import ToolCall, validate_planner_output, validate_tool_call
+from .output import (ToolCall, validate_planner_output,
+                     validate_set_target, validate_tool_call)
 from .plan import Plan
 from .policy import Policy
 
@@ -182,7 +183,7 @@ class LLMPolicy(Policy):
                 return ToolCall("invalid", [])
         return call
 
-    def plan(self, obs: Observation) -> Plan:
+    def plan(self, obs: Observation):
         self.rejected = ""
         self.last_raw = ""
         self.last_repaired = False
@@ -191,32 +192,26 @@ class LLMPolicy(Policy):
         prompt = self.planner_prompt or obs.render_planner("start").text
         text = self._chat(prompt, max_new_tokens=self.planner_max_new_tokens)
         self.last_raw = text
-        labels = {item["label"]
-                  for item in (getattr(obs, "point_items", None) or [])}
+        points = list(getattr(obs, "point_items", None) or [])
+        named = set(getattr(obs, 'named', None) or [])
 
         def parse(reply: str):
-            return validate_planner_output(
-                reply, named=named_places(obs), labels=labels,
-                trigger=self.planner_trigger, previous=obs.plan_obj,
-                previous_targets=getattr(self, "previous_targets", None))
+            return validate_set_target(
+                reply, points=points, named=named,
+                failed=getattr(self, "failed_targets", set()))
 
-        plan, error = parse(text)
+        target, error = parse(text)
         if error is not None:
-            # One repair turn: hand the rejection back, same rules.
-            from .output import planner_shape
-            shape = planner_shape(self.planner_trigger, labels)
             repair = (f"{prompt}\n\n== REJECTED ==\n{error}\n"
-                      f"== EXPECTED SHAPE ==\n{shape}\n"
-                      "Reply again with one JSON object. Fix only the field "
-                      "the error names and change nothing else.")
+                      'Reply again with one set_target("<label or place>", '
+                      '"<intent>") call. Fix only what the error names and '
+                      "change nothing else.")
             reply = self._chat(repair,
                                max_new_tokens=self.planner_max_new_tokens)
             self.last_repaired = True
             self.last_raw = reply
-            plan, error = parse(reply)
+            target, error = parse(reply)
         if error is not None:
             self.rejected = error
-            if obs.plan_obj is not None:
-                return obs.plan_obj
-            return Plan(goal=obs.goal)
-        return plan
+            return None
+        return target

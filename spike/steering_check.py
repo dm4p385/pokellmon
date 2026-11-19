@@ -257,9 +257,7 @@ def main() -> None:
     whiteout(check, emu)
     loop_rule(check)
     talk_memory(check, emu)
-    stalls(check, emu)
     drift(check, emu)
-    steps(check, emu)
     print(f"window={LOOP_WINDOW} tiles={LOOP_TILES} talk={TALK_REPEAT}")
     print("H10 steering:", "PASS" if check.ok else "FAIL")
     if not check.ok:

@@ -22,6 +22,7 @@ from .maps import MAPS
 from .navigation import Navigator
 from .observation import Observation, estimate_tokens
 from .plan import CheckContext, Plan, Subgoal
+from .target import (FailureCounter, Target, TargetHistory, target_done)
 from .policy import Policy
 from .progress import progress_events
 from .prompts import PROMPT_VERSION, TOOL_SETS
@@ -30,15 +31,15 @@ from .tools import Tools
 from .triggers import (LOOP_TILES, LOOP_WINDOW, TALK_REPEAT, StallGuard,
                        Trigger, action_signature, choose_primary, failed_twice,
                        loop_trigger, party_wiped, progress_triggers,
-                       stall_trigger, subgoal_triggers, target_key,
-                       whiteout_trigger)
+                       stall_trigger, target_key, whiteout_trigger)
+from .target import TARGET_EXPIRY, TARGET_EXPIRY_PLACE, TARGET_HISTORY
 from .world import WorldMemory
 
 ROOT = Path(__file__).resolve().parents[2]
 AUTO_SITUATIONS = {"dialogue", "battle"}
 MODEL_TOOLS = {"walk_to", "walk_to_map", "go_to", "talk_to", "explore",
                "interact", "fight", "switch", "use_item", "run", "choose",
-               "close_menu", "step_blocked"}
+               "close_menu", "step_blocked", "target_blocked"}
 RAW_ACTIONS = {"wait", "hold_step", "press_a"}
 
 
@@ -101,6 +102,7 @@ class RunCounters:
     drift_errors: int = 0
     plan_steps_done: int = 0
     step_blocked: int = 0
+    target_blocked: int = 0
 
 
 class Pacer:
@@ -190,6 +192,11 @@ class Runner:
         self.planner_stall = False
         self.planner_first_ok = 0
         self.planner_first_total = 0
+        self.target: Target | None = None
+        self.started = False
+        self.target_history = TargetHistory()
+        self.target_failures = FailureCounter()
+        self.target_trigger = ""
 
     # -- setup ------------------------------------------------------------
 
@@ -239,6 +246,13 @@ class Runner:
         self.triggers = list(data.get("triggers", []))
         self.last_planner_trigger = data.get("last_planner_trigger", "")
         self.loop_history = list(data.get("loop_history", []))
+        self.target = (Target.from_dict(data["target"])
+                       if data.get("target") else None)
+        self.target_history = TargetHistory.from_dict(
+            data.get("target_history"))
+        self.target_failures = FailureCounter.from_dict(
+            data.get("target_failures") or {})
+        self.no_target_fired = bool(data.get("no_target_fired", False))
         self.failed_plans = list(data.get("failed_plans", []))
         self.planner_stall = bool(data.get("planner_stall", False))
         self.stall_counts = dict(data.get("stall_counts")
@@ -298,6 +312,10 @@ class Runner:
             "recent_calls": list(self.recent_calls),
             "triggers": list(self.triggers),
             "last_planner_trigger": self.last_planner_trigger,
+            "target": self.target.to_dict() if self.target is not None else None,
+            "target_history": self.target_history.to_dict(),
+            "target_failures": self.target_failures.to_dict(),
+            "no_target_fired": self.no_target_fired,
             "loop_history": list(self.loop_history),
             "failed_plans": list(self.failed_plans),
             "planner_stall": self.planner_stall,
@@ -340,6 +358,8 @@ class Runner:
         self.rows = []
         self.pending_planner = None
         self.plan = self.initial_plan
+        self.target = None
+        self.started = False
         self.checkpoint_hit = set()
         self.recent_calls = []
         self.triggers = []
@@ -503,7 +523,8 @@ class Runner:
         planner_trigger = ""
         planner_reasons: list[str] = []
         planner_trigger_step = None
-        if self.plan is None and not self.pending_triggers:
+        if (self.plan is None and self.target is None
+                and not self.pending_triggers and not self.started):
             self.pending_triggers = [Trigger("start", "start", "start")]
             self.pending_trigger_step = step
         if self.pending_triggers:
@@ -580,6 +601,8 @@ class Runner:
                     if self.policy.is_model else "")
         observed_map = before["map_name"]
         observed_position = [before["x"], before["y"]]
+        observed_target = (self.target.to_dict()
+                           if self.target is not None else None)
         executed = read_state(self.emu)
         drift = ((executed["map_group"], executed["map_num"])
                  != (before["map_group"], before["map_num"]))
@@ -600,13 +623,14 @@ class Runner:
         progress = progress_events(
             before, after, new_entries=new_entries,
             visited_before=visited_before, visited_after=set(self.world.visited))
-        newly = self._refresh_plan(after)
-        progress += self._subgoal_progress(newly)
+        target_trigger = self._advance_target(before, after, call, result)
+        newly = []
         for event in progress:
             if event["type"] == "battle_result" and event["result"] == "won":
                 self.counters.battles_won += 1
         self._detect_triggers(step, before, after, progress, newly,
-                              call, result, False, drift=drift)
+                              call, result, False, drift=drift,
+                              target_trigger=target_trigger)
         raw = getattr(self.policy, "last_raw", "") or call.render()
         self._record(step, frame, situation, False, call.render(), result,
                      latency, tokens_out, rendered, raw, progress,
@@ -616,6 +640,7 @@ class Runner:
                      planner_reasons=planner_reasons,
                      planner_trigger_step=planner_trigger_step,
                      tokens_in=tokens_in, observed_map=observed_map,
+                     observed_target=observed_target,
                      observed_position=observed_position,
                      thinking_frames=max(
                          0, executed["frame"] - before["frame"])
@@ -627,49 +652,43 @@ class Runner:
         """Call the planner once for the current state; return (called, idle)."""
         self.plan_done_fired = False
         self.planner_stall = primary.planner_value == "stall"
-        if primary.planner_value == "stall" and self.plan is not None:
-            self.failed_plans.append({
-                "steps": [s.do for s in self.plan.steps],
-                "targets": sorted({s.target for s in self.plan.steps
-                                   if s.target}),
-                "ended_by": primary.reason})
-        previous_targets = set()
-        for entry in self.failed_plans[-2:]:
-            previous_targets.update(entry.get("targets") or [])
-        self.policy.previous_targets = previous_targets
+        self.policy.previous_targets = set()
+        key = (state["map_group"], state["map_num"])
+        self.policy.failed_targets = self.target_failures.blocked_targets(key)
         planner_obs = self._observation(state)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
         self.policy.planner_trigger = primary.planner_value
         started = time.perf_counter()
-        plan, idle = self._policy_call(self.policy.plan, planner_obs)
+        spec, idle = self._policy_call(self.policy.plan, planner_obs)
         latency = time.perf_counter() - started
         self.policy.planner_trigger = ""
         self.counters.latency_ms += latency * 1000
-        if plan is None:
-            return False, 0
-        plan = Plan.from_dict(plan.to_dict())
-        plan.maps_at_plan = {
-            MAPS[key]["name"] for key in self.world.visited if key in MAPS}
-        plan.keys_at_plan = set(self.world.visited)
-        plan.regions = {
-            item["label"]: [list(tile) for tile in
-                            self._region_tiles(state, item)]
-            for item in self.world.points(state) if item["kind"] == "region"}
-        adopt_ctx = CheckContext(
-            state, self.world, talked_to=self.talked_to,
-            battles_won=self.counters.battles_won,
-            maps_at_plan=plan.maps_at_plan)
-        adopt_ctx.regions = plan.regions
-        plan.refresh_steps(adopt_ctx)
-        # A plan adopted already complete does not fire plan done.
-        self.plan_done_fired = plan.complete
-        plan_ctx = CheckContext(state, self.world, talked_to=self.talked_to,
-                                battles_won=self.counters.battles_won,
-                                maps_at_plan=plan.maps_at_plan)
-        plan_ctx.regions = plan.regions
-        plan.refresh(plan_ctx)
-        self.plan = plan
+        if spec is None:
+            self.planner_stall = False
+            self.pending_triggers = [Trigger("no target", "no target",
+                                             "no target", {})]
+            self.pending_trigger_step = step
+            return False, idle
+        if isinstance(spec, Plan):  # old scripted/replay plans stay readable
+            self.plan = spec
+            self.planner_stall = False
+            return True, idle
+
+        target = Target(label=spec["label"], intent=spec["intent"],
+                        map_key=key, kind=spec["kind"],
+                        tile=tuple(spec["tile"]) if spec.get("tile") else None,
+                        direction=spec.get("direction"),
+                        place=spec.get("place"),
+                        frontier=[list(tile) for tile in spec.get("frontier", [])],
+                        set_step=step)
+        if target.kind == "place" and target_done(target, state, self.world):
+            target.state = "done"
+            target.outcome = "done"
+        self.target = target
+        self.plan = None
+        self.no_target_fired = False
+
         tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
         tokens_in = int(getattr(self.policy, "last_tokens_in", 0) or 0)
         if not tokens_in:
@@ -693,20 +712,19 @@ class Runner:
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
             "latency_ms": round(latency * 1000, 3),
-            "raw": getattr(self.policy, "last_raw", "")
-                       or self.plan.to_dict().__repr__(),
+            "raw": getattr(self.policy, "last_raw", ""),
             "rejected": getattr(self.policy, "rejected", ""),
             "repaired": bool(getattr(self.policy, "last_repaired", False)),
-            "plan": self.plan.to_dict(),
+            "target": target.to_dict(),
             "trigger": primary.planner_value,
             "reasons": reasons,
             "trigger_step": trigger_step,
         }
         self.last_planner_trigger = primary.planner_value
+        self.started = True
         self.triggers.extend(reasons)
         self.triggers = self.triggers[-20:]
         if primary.planner_value == "start":
-            self.initial_plan = Plan.from_dict(self.plan.to_dict())
             self._write_manifest()
         if primary.planner_value == "stall":
             self.attempts = []
@@ -715,24 +733,104 @@ class Runner:
         self.planner_stall = False
         return True, idle
 
-    def _region_tiles(self, state: dict, item: dict) -> list[tuple[int, int]]:
-        """Frontier tiles in one direction for an E label."""
-        frontier = self.world._frontier_map(state)
-        tiles = []
-        for tile in frontier:
-            if self.world._region_word(tile, (state["x"], state["y"])) == \
-                    item["text"].split()[2]:
-                tiles.append(tile)
-        return tiles
+    def _finish_target(self, outcome: str, state: dict,
+                       trigger: Trigger | None) -> Trigger | None:
+        target = self.target
+        if target is None:
+            return trigger
+        target.state = (outcome.split(":")[0] if outcome.startswith(
+            ("done", "expired", "ended", "blocked")) else "ended")
+        target.outcome = outcome
+        self.target_history.add(target, state["map_name"])
+        if outcome.startswith(("expired", "blocked", "failed")):
+            self.target_failures.bump(target.map_key, target.label)
+        self.target = None
+        return trigger
+
+    def _advance_target(self, before: dict, after: dict, call,
+                        result: str) -> Trigger | None:
+        """Update the target after one executed call; return a trigger."""
+        target = self.target
+        if target is None:
+            return None
+        key = (after["map_group"], after["map_num"])
+        map_changed = ((before["map_group"], before["map_num"])
+                       != key)
+        if call is not None and before.get("situation") == "free" \
+                and not getattr(call, "name", "").startswith("invalid"):
+            target.calls += 1
+            target.exec_calls += 1
+        if call is not None and call.name == "target_blocked":
+            reason = str(call.args[0]) if call.args else "not stated"
+            return self._finish_target(
+                f"blocked: {reason}", after,
+                Trigger("target_blocked", f"target blocked: {reason}",
+                        "target_blocked", {"reason": reason, "label": target.label}))
+
+        finished = None
+        through = False
+        if call is not None:
+            if call.name == "go_to" and call.args \
+                    and str(call.args[0]) == target.label:
+                through = True
+            elif call.name == "walk_to" and call.args and target.tile \
+                    and (int(call.args[0]), int(call.args[1])) == target.tile:
+                through = True
+
+        if target.kind == "place":
+            if target_done(target, after, self.world):
+                return self._finish_target(
+                    "done", after,
+                    Trigger("target done", f"target done: {target.label}",
+                            "target done", {"label": target.label}))
+            if target.calls >= target.expired_after:
+                return self._finish_target(
+                    "expired", after,
+                    Trigger("expired", f"target expired: {target.label}",
+                            "expired", {"label": target.label}))
+            return None
+
+        if map_changed:
+            if target.kind == "door" and through:
+                self.world.mark_entered(before, target.label)
+                finished = Trigger("target done", f"target done: {target.label}",
+                                   "target done", {"label": target.label})
+                return self._finish_target("done", after, finished)
+            if target.kind == "exit" and through:
+                self.world.mark_crossed(before, target.label)
+                finished = Trigger("target done", f"target done: {target.label}",
+                                   "target done", {"label": target.label})
+                return self._finish_target("done", after, finished)
+            return self._finish_target(
+                "ended: left map", after,
+                Trigger("ended by map change",
+                        f"target ended by map change: {target.label}",
+                        "ended by map change", {"label": target.label}))
+        if target_done(target, after, self.world):
+            if target.kind == "region":
+                self.world.reached_regions.setdefault(
+                    target.map_key, {})[target.label] = True
+            return self._finish_target(
+                "done", after,
+                Trigger("target done", f"target done: {target.label}",
+                        "target done", {"label": target.label}))
+        if target.calls >= target.expired_after:
+            return self._finish_target(
+                "expired", after,
+                Trigger("expired", f"target expired: {target.label} "
+                        f"after {target.calls} calls",
+                        "expired", {"label": target.label}))
+        return None
 
     def _subgoal_progress(self, newly: list[Subgoal]) -> list[dict]:
         return [{"type": "subgoal_done", "text": subgoal.text,
                  "check": subgoal.check} for subgoal in newly]
 
     def _detect_triggers(self, step: int, before: dict, after: dict,
-                         progress: list[dict], newly: list[Subgoal],
+                         progress: list[dict], newly: list,
                          call, result: str | None, auto: bool,
-                         drift: bool = False) -> None:
+                         drift: bool = False,
+                         target_trigger: Trigger | None = None) -> None:
         triggers: list[Trigger] = []
         map_changed = ((after["map_group"], after["map_num"])
                        != (before["map_group"], before["map_num"]))
@@ -770,6 +868,8 @@ class Runner:
             self.decision_history = self.decision_history[-12:]
             self.loop_history.append({
                 "step": step,
+                "first_visit": self.world.first_visit.get(
+                    (before["map_group"], before["map_num"])) == step,
                 "map_key": decision["map_key"],
                 "x": decision["x"], "y": decision["y"],
                 "overworld": decision["overworld"],
@@ -787,24 +887,18 @@ class Runner:
             self.loop_history = self.loop_history[-LOOP_WINDOW * 2:]
             self.attempts.append(decision)
             self.attempts = self.attempts[-2:]
-            previous = self.attempts[-2] if len(self.attempts) > 1 else None
-            failed = failed_twice(previous, decision)
-            if failed:
-                triggers.append(failed)
             stall = stall_trigger(self.decision_history, step)
             if stall:
                 triggers.append(stall)
             loop = loop_trigger(self.loop_history, step)
             if loop:
                 triggers.append(loop)
-            if call.name == "step_blocked":
+            if call.name == "target_blocked":
                 triggers.append(Trigger(
-                    "step blocked", f"step blocked: {result}", "step blocked",
-                    {"reason": str(result)}))
+                    "target_blocked", f"target blocked: {result}",
+                    "target_blocked", {"reason": str(result)}))
 
-        triggers += subgoal_triggers(newly)
         progress_events_found = progress_triggers(progress, after)
-        triggers += progress_events_found
         progress_seen = bool(newly or progress_events_found or whiteout)
         if progress_seen:
             self.stall_guard.on_progress()
@@ -826,11 +920,12 @@ class Runner:
                 if self.stall_guard.on_stall():
                     self.stalled = True
                 self.counters.stall_replans = self.stall_guard.stall_replans
-        if (self.plan is not None and self.plan.complete
-                and not self.plan_done_fired):
-            triggers.append(Trigger("plan done", "plan done: all steps done",
-                                    "plan done", {"steps": len(self.plan.steps)}))
-            self.plan_done_fired = True
+        if target_trigger is not None:
+            triggers.append(target_trigger)
+        if (self.target is None and not triggers
+                and not getattr(self, "no_target_fired", False)):
+            triggers.append(Trigger("no target", "no target", "no target", {}))
+            self.no_target_fired = True
         if triggers:
             self.pending_triggers = triggers
             self.pending_trigger_step = step
@@ -855,13 +950,23 @@ class Runner:
                 f"maps visited {len(self.world.visited)} · "
                 f"new tiles this step {self.new_tiles} · badges {badges}")
 
-    def _failed_plan_lines(self) -> list[str]:
-        lines = []
-        for index, entry in enumerate(self.failed_plans, 1):
-            steps = "; ".join(entry.get("steps") or [])
-            lines.append(f"{index}. steps: {steps} · ended by: "
-                         f"{entry.get('ended_by', 'stall')}")
-        return lines
+    def _target_view(self) -> dict | None:
+        target = self.target
+        if target is None:
+            return None
+        status = "not done yet"
+        done = {"npc": "you talk to them", "sign": "you read it",
+                "door": "you go through it", "exit": "you cross it",
+                "region": "you stand in that area",
+                "place": "you arrive there"}.get(target.kind, "")
+        if target.state == "open" and target.kind == "door":
+            status = "not entered yet"
+        elif target.state == "open" and target.kind == "exit":
+            status = "not crossed"
+        elif target.state == "open" and target.kind == "region":
+            status = "not reached"
+        return {"label": target.label, "kind": target.kind,
+                "tile": target.tile, "status": status, "done": done}
 
     def _loop_line(self) -> str:
         window = [item for item in self.loop_history
@@ -876,9 +981,11 @@ class Runner:
         return Observation.from_state(
             state, self.world, self.journal, self.step,
             recent=list(self.history), failures=self.failures,
-            plan_obj=self.plan, progress=self._progress_line(state),
-            failed_plans=(self._failed_plan_lines()
-                          if getattr(self, "planner_stall", False) else []),
+            plan_obj=None if self.target is not None else self.plan,
+            progress=self._progress_line(state),
+            target=self._target_view(),
+            intent=self.target.intent if self.target is not None else "",
+            history=self.target_history.lines(),
             loop_line=self._loop_line())
 
     def _execute(self, call, situation: str) -> str:
@@ -899,11 +1006,12 @@ class Runner:
                 self.emu.press("a")
                 self.emu.step(90)
                 return "ok: pressed A"
-            if call.name == "step_blocked":
+            if call.name in ("target_blocked", "step_blocked"):
                 reason = str(call.args[0]) if call.args else "not stated"
                 self.step_blocked_reason = reason
                 self.counters.step_blocked += 1
-                return f"ok: step blocked recorded: {reason}"
+                self.counters.target_blocked += 1
+                return f"ok: target blocked recorded: {reason}"
             if call.name in ("walk_to", "walk_to_map", "go_to", "talk_to",
                              "explore", "interact", "face"):
                 return getattr(self.nav, call.name)(*call.args)
@@ -930,7 +1038,8 @@ class Runner:
                 planner_trigger_step: int | None = None,
                 tokens_in: int = 0, observed_map: str = "",
                 observed_position: list[int] | None = None,
-                thinking_frames: int = 0) -> None:
+                thinking_frames: int = 0,
+                observed_target: dict | None = None) -> None:
         plan_hash = self._plan_hash()
         prompt = rendered.text if rendered is not None else ""
         state = read_state(self.emu)
@@ -968,12 +1077,12 @@ class Runner:
             "executed_map": state["map_name"],
             "executed_position": [state["x"], state["y"]],
             "thinking_frames": thinking_frames,
-            "step_index": (self.plan.step_index
-                           if self.plan is not None else 0),
-            "step_target": (self.plan.current.target
-                            if self.plan is not None and self.plan.current
-                            else ""),
+            "step_index": 0,
+            "step_target": "",
             "step_blocked": self.step_blocked_reason,
+            "target": (observed_target
+                       or (self.target.to_dict()
+                           if self.target is not None else None)),
             "checkpoints": checkpoints,
             "progress": progress,
         }
@@ -992,7 +1101,7 @@ class Runner:
             row["planner_rejected"] = self.pending_planner.get("rejected", "")
             row["planner_repaired"] = self.pending_planner.get("repaired", False)
             row["planner_idle_frames"] = planner_idle_frames
-            row["planner_plan"] = self.pending_planner.get("plan")
+            row["planner_plan"] = self.pending_planner.get("target")
         self.recent_calls.append({"step": step, "call": call,
                                   "result": result, "auto": auto})
         self.recent_calls = self.recent_calls[-10:]
@@ -1026,13 +1135,6 @@ class Runner:
         state = read_state(self.emu)
         obs = self._observation(state)
         subgoals = []
-        if self.plan is not None:
-            subgoals = [
-                {"text": subgoal.text, "check": subgoal.check,
-                 "arg": subgoal.arg, "done": subgoal.done,
-                 "advisory": subgoal.advisory}
-                for subgoal in self.plan.subgoals
-            ]
         party = []
         for mon in state.get("party", []):
             party.append({
@@ -1075,14 +1177,15 @@ class Runner:
             "map": row.get("map", state["map_name"]),
             "position": row.get("position", [state["x"], state["y"]]),
             "goal": self.plan.goal if self.plan else "",
-            "strategy": self.plan.strategy if self.plan else "",
-            "plan": [step.render("done" if step.done else
-                                 ("now" if index == self.plan.step_index else ""))
-                     for index, step in enumerate(self.plan.steps)]
-                    if self.plan else [],
-            "current_step": (self.plan.step_index
-                             if self.plan is not None else 0),
+            "strategy": "",
+            "plan": [],
+            "current_step": 0,
             "subgoals": subgoals,
+            "target": (row.get("target")
+                       or (self.target.to_dict()
+                           if self.target is not None else None)),
+            "intent": self.target.intent if self.target is not None else "",
+            "target_history": self.target_history.to_dict(),
             "tools": list(obs.tools),
             "call": row["call"], "result": row["result"],
             "prompt": row.get("prompt", ""),
@@ -1128,6 +1231,11 @@ class Runner:
             "start_ram_hash": self.start_ram_hash,
             "harness_commit": self.harness_commit,
             "prompt_version": PROMPT_VERSION,
+            "loop_check": {"window": LOOP_WINDOW, "tiles": LOOP_TILES,
+                           "talk_repeat": TALK_REPEAT},
+            "target_rules": {"expiry": TARGET_EXPIRY,
+                             "expiry_place": TARGET_EXPIRY_PLACE,
+                             "history": TARGET_HISTORY},
             "tools": {label: list(names) for label, names in TOOL_SETS.items()},
             "model": self.config.model,
             "adapter_hash": self.config.adapter_hash,
@@ -1198,10 +1306,12 @@ class Runner:
             "whiteouts": self.counters.whiteouts,
             "interrupted": self.counters.interrupted,
             "drift_errors": self.counters.drift_errors,
-            "plan_steps_done": self.counters.plan_steps_done,
+            "plan_steps_done": 0,
             "step_blocked": self.counters.step_blocked,
             "stall_counts": dict(self.stall_counts),
             "stall_recovered": self.stall_recovered,
+            "target_blocked": self.counters.target_blocked,
+            "target_history": self.target_history.to_dict(),
             "first_reply_accepted": (
                 round(self.planner_first_ok / self.planner_first_total, 3)
                 if self.planner_first_total else None),

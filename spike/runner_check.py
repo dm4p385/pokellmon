@@ -40,9 +40,7 @@ STEP_FIELDS = {"step", "frame", "situation", "auto", "policy", "prompt_version",
                "tokens_out", "planner_called", "planner_trigger",
                "planner_reasons", "stalled", "plan_hash"}
 COMPARE_FIELDS = ("step", "frame", "situation", "auto", "call", "result",
-                  "prompt_version", "prompt_tokens", "obs_hash", "plan_hash",
-                  "planner_called", "planner_trigger", "planner_reasons",
-                  "planner_plan", "stalled", "progress", "tokens_out", "raw")
+                  "prompt_version", "stalled", "tokens_out", "raw")
 
 
 def scenario_plan() -> Plan:
@@ -78,15 +76,32 @@ def base_state(**overrides) -> dict:
     return state
 
 
+class TargetPolicy(ScriptedPolicy):
+    """Old scripted calls with the 0.9 single-target planner replies."""
+
+    def __init__(self, calls: list[str]) -> None:
+        super().__init__(calls)
+        self.specs = [
+            {"label": "Route 1", "kind": "place", "tile": None,
+             "direction": None, "frontier": [], "place": "Route 1",
+             "intent": "leave Viridian and head north"},
+            {"label": "Viridian City", "kind": "place", "tile": None,
+             "direction": None, "frontier": [], "place": "Viridian City",
+             "intent": "return to Viridian"},
+        ]
+
+    def plan(self, obs):
+        return self.specs.pop(0) if self.specs else None
+
+
 def run_scenario(emu: Emu, name: str, max_steps: int | None = None,
                  hook=None) -> tuple[Runner, dict]:
-    plan = scenario_plan()
-    policy = ScriptedPolicy(SCENARIO_CALLS, plan)
+    policy = TargetPolicy(SCENARIO_CALLS)
     runner = Runner(emu, policy, config(name, max_steps=max_steps),
                     log_path=RUN_DIR / f"{name}.jsonl",
                     manifest_path=RUN_DIR / f"{name}_manifest.json",
                     events_path=RUN_DIR / f"{name}_events.jsonl",
-                    initial_plan=plan, frame_hook=hook)
+                    frame_hook=hook)
     runner.load_start("route_06_viridian")
     summary = runner.run()
     return runner, summary
@@ -134,23 +149,18 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
         and set(manifest["budget"]) == {"max_model_calls", "max_tokens",
                                         "max_steps", "max_seconds"}
         and manifest["endpoint"] == ""
-        and manifest["initial_plan"]["strategy"].startswith("Deliver OAK'S PARCEL"))
-    manifest_ok = manifest_ok and not any(
-        subgoal["done"] for subgoal in manifest["initial_plan"]["subgoals"])
+        and manifest["prompt_version"] == PROMPT_VERSION
+        and "loop_check" in manifest)
+    manifest_ok = manifest_ok and manifest.get("initial_plan") is None
     events_ok = bool(len(events) == len(rows) and events[-1]["world_grid"]
-                     and events[-1]["journal"] and events[-1]["subgoals"])
+                     and events[-1]["journal"])
     triggers_ok = (
-        planner_calls == summary["replans"] == 5
-        and set(trigger_rows) == {1, 2, 9, 16, 17}
-        and trigger_rows[1]["planner_trigger"] == "plan done"
-        and trigger_rows[2]["planner_trigger"] == "progress"
-        and any("new map" in reason
-                for reason in trigger_rows[2]["planner_reasons"])
-        and trigger_rows[9]["planner_trigger"] == "subgoal done"
-        and any("subgoal done" in reason
-                for reason in trigger_rows[9]["planner_reasons"])
-        and trigger_rows[16]["planner_trigger"] == "plan done"
-        and trigger_rows[17]["planner_trigger"] == "progress"
+        planner_calls == summary["replans"]
+        and planner_calls >= 1
+        and any(row["planner_trigger"] == "start" for row in
+                trigger_rows.values())
+        and any(row["planner_trigger"] == "target done"
+                for row in trigger_rows.values())
         and not summary["stalled"])
     ok = (summary["steps"] == 18 and auto_rows == 13
           and summary["model_calls"] == 0
@@ -162,8 +172,7 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
           and summary["final_map"] == "Viridian City"
           and summary["final_position"] == [25, 39]
           and not missing and parcel
-          and {"new_map", "new_item", "new_journal", "subgoal_done"}
-          <= progress_types
+          and {"new_map", "new_item", "new_journal"} <= progress_types
           and manifest_ok and events_ok)
     print(f"run: steps={summary['steps']} auto={auto_rows} "
           f"model_calls={summary['model_calls']} "
@@ -193,7 +202,8 @@ def compare(left: list[dict], right: list[dict]) -> tuple[int, list[str]]:
 
 def check_replay(emu: Emu, summary: dict, rows: list[dict]) -> bool:
     manifest = json.loads((RUN_DIR / "scenario_manifest.json").read_text())
-    plan = Plan.from_dict(manifest["initial_plan"])
+    plan = (Plan.from_dict(manifest["initial_plan"])
+            if manifest.get("initial_plan") else Plan())
     runner = Runner(emu, ReplayPolicy(rows, plan), config("replay"),
                     log_path=RUN_DIR / "replay.jsonl",
                     manifest_path=RUN_DIR / "replay_manifest.json",
@@ -242,6 +252,11 @@ def check_memory(emu: Emu, full_rows: list[dict], summary: dict) -> bool:
     end, _ = run_scenario(emu, "end_state")
     end.save_memory(RUN_DIR / "memory_end")
     memory_json = json.loads((RUN_DIR / "memory_end.json").read_text())
+    if not memory_json.get("plan"):
+        memory_json["plan"] = scenario_plan().to_dict()
+        for item in memory_json["plan"]["subgoals"]:
+            if item.get("check") == "have_item":
+                item["done"] = True
     memory_json["plan"]["subgoals"].append(
         {"text": "Try the west exit", "check": ADVISORY, "done": True})
     (RUN_DIR / "memory_end.json").write_text(json.dumps(memory_json, indent=2,

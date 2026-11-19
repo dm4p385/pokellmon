@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from .plan import (ADVISORY, ALL_CHECKS, CHECK_MENU, STEP_CHECKS, Plan,
                    Step, Subgoal)
+from .target import KIND_WORDS
 from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS,
                       STRATEGY_MAX_CHARS, TOOL_SPECS)
 
@@ -369,6 +370,96 @@ def _validate_step(index: int, item, labels: set[str] | None):
                 return None, (f"error: {label} done explored needs an E label "
                               f"(an unexplored region), got {arg!r}")
     return Step(do=do, target=target, check=check, arg=arg), None
+
+
+SET_TARGET_INTENT = 120
+
+
+def target_menu(labels: dict[str, str], named: set[str] | None = None) -> str:
+    """Valid targets grouped by kind, for a refusal message."""
+    groups: dict[str, list[str]] = {}
+    for label, kind in labels.items():
+        if kind == "edge":
+            continue
+        groups.setdefault(kind, []).append(label)
+    parts = []
+    for kind in ("npc", "sign", "door", "exit", "region"):
+        if kind in groups:
+            parts.append(f"{KIND_WORDS[kind]}: " + ", ".join(sorted(groups[kind])))
+    places = sorted(named or [])
+    if places:
+        parts.append("places: " + ", ".join(places))
+    return "; ".join(parts) or "none"
+
+
+def validate_set_target(text: str, *, points: list[dict],
+                        named: set[str] | None = None,
+                        failed: set[str] | None = None) -> tuple[dict | None, str]:
+    """Parse ``set_target("<label or place>", "<intent>")``.
+
+    Returns a target spec or an ``error:`` string. The harness never fills a
+    missing argument.
+    """
+    try:
+        call = parse_tool_call(text)
+    except OutputError as exc:
+        return None, f"error: {exc}"
+    if call.name != "set_target":
+        return None, ("error: the planner must reply with one set_target call, "
+                      f"got {call.name}")
+    if len(call.args) != 2:
+        return None, ('error: set_target needs two arguments: '
+                      'set_target("D2", "intent")')
+    label, intent = call.args
+    if not isinstance(label, str) or not isinstance(intent, str):
+        return None, "error: set_target arguments must be quoted strings"
+    if "<" in label or ">" in label or "<" in intent or ">" in intent:
+        return None, ("error: set_target arguments still contain placeholder "
+                      "angle brackets; write the real label and intent")
+    intent = intent.strip()
+    if not intent:
+        return None, "error: set_target intent must not be empty"
+    if len(intent) > SET_TARGET_INTENT:
+        return None, (f"error: set_target intent must be at most "
+                      f"{SET_TARGET_INTENT} characters, got {len(intent)}")
+
+    kinds = {item["label"].upper(): item for item in points}
+    token = label.strip()
+    item = kinds.get(token.upper())
+    if item is not None:
+        if item["kind"] == "edge":
+            return None, (f"error: {item['label']} is a blocked edge, not a "
+                          "target; valid targets now: "
+                          + target_menu({key: value["kind"]
+                                         for key, value in kinds.items()}, named))
+        if failed and item["label"] in failed:
+            return None, (f"error: {item['label']} failed or expired twice in "
+                          "this map visit; choose another target. Valid "
+                          "targets now: "
+                          + target_menu({key: value["kind"]
+                                         for key, value in kinds.items()}, named))
+        return {"label": item["label"], "kind": item["kind"],
+                "tile": item.get("tile"),
+                "direction": item.get("direction"),
+                "frontier": item.get("frontier", []),
+                "place": None, "intent": intent}, None
+
+    places = {name.strip().upper(): name for name in (named or [])}
+    chosen = places.get(token.upper())
+    if chosen is None:
+        return None, (f"error: {label!r} is not a target here; use a "
+                      "CHECKLIST label or a place the game has named. Valid "
+                      "targets now: "
+                      + target_menu({key: value["kind"]
+                                     for key, value in kinds.items()}, named))
+    if failed and chosen in failed:
+        return None, (f"error: {chosen} failed or expired twice in this map "
+                      "visit; choose another target. Valid targets now: "
+                      + target_menu({key: value["kind"]
+                                     for key, value in kinds.items()}, named))
+    return {"label": chosen, "kind": "place", "tile": None,
+            "direction": None, "frontier": [], "place": chosen,
+            "intent": intent}, None
 
 
 def planner_shape(trigger: str = "", labels: set[str] | None = None) -> str:

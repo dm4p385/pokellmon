@@ -258,6 +258,10 @@ class Tools:
         after = self._state()["situation"]
         return f"ok: advanced {before} -> {after}"
 
+    def target_blocked(self, reason: str) -> str:
+        """The runner records the trigger; this keeps the tool callable."""
+        return f"ok: target blocked recorded: {reason}"
+
     def step_blocked(self, reason: str) -> str:
         """The runner records the trigger; this keeps the tool callable."""
         return f"ok: step blocked recorded: {reason}"

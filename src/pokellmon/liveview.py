@@ -173,7 +173,7 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word}
 </div></div>
 <div id="right">
 <div class="panel" id="now"><div class="tab red">NOW</div><div id="nowIcon"></div><div id="nowBody"><div id="nowStep">STEP 0 · START</div><div id="nowCallRow"><span id="nowCall">-</span><span class="chip" id="nowTag">WAIT</span></div><div id="nowResult">-</div></div></div>
-<div class="panel" id="goal"><div class="tab gold">GOAL &amp; PLAN</div><div id="replan">START</div><div class="rowline"><span class="k">GOAL</span><span id="goalText">Earn your first gym badge.</span></div><div class="rowline"><span class="k">STRATEGY</span><span id="strategyText"></span></div><div id="subgoals"></div><div id="stepRow"><span class="k" id="stepCount">STEPS 0/10</span><div id="stepChips"></div><span id="stepNow"></span></div></div>
+<div class="panel" id="goal"><div class="tab gold">GOAL &amp; TARGET</div><div id="replan">START</div><div class="rowline"><span class="k">GOAL</span><span id="goalText">Earn your first gym badge.</span></div><div class="rowline"><span class="k">TARGET</span><span id="strategyText"></span></div><div class="rowline"><span class="k">INTENT</span><span id="intentText"></span></div><div id="subgoals"></div><div id="stepRow" style="display:none"></div></div>
 <div class="panel" id="party"><div class="tab green">PARTY</div><div id="partyTop"><span id="partyName">none</span><span id="partyLevel">-</span><div id="hpWrap"><span class="k">HP</span><div id="hpBar"><div id="hpFill"></div></div><span id="hpText">-</span></div></div><div id="partyBottom"><div id="moves" style="display:flex;gap:8px;flex-wrap:wrap"></div><div id="badges"></div></div></div>
 <div class="panel" id="textRead"><div class="tab blue">TEXT READ</div><div id="textMeta"></div><div id="textBody"></div></div>
 <div class="panel" id="calls"><div class="tab lilac">LAST CALLS</div><div id="callList"></div></div>
@@ -241,10 +241,12 @@ function renderEvent(ev){
   $('runCall').textContent=ev.call||'-';$('runFrames').textContent=(ev.idle_frames||0)+' frames';
   $('runProgress').style.width=Math.min(100,((ev.step||0)%20)*5)+'%';
   $('goalText').textContent=ev.goal||'';
-  $('strategyText').textContent=ev.strategy||(ev.planner_strategy?'PROPOSED (REJECTED): '+String(ev.planner_strategy).slice(0,240):(ev.plan_note==='NO PLAN ADOPTED'?'No plan adopted — the planner reply was rejected. See PLANNER TRIGGERS.':(ev.plan_note==='NO PLAN'?'No plan adopted yet.':'')));
+  const tg=ev.target||null;
+  $('strategyText').textContent=tg?(String(tg.label||'')+' · '+String(tg.kind||'')+(tg.tile?(' ('+tg.tile[0]+','+tg.tile[1]+')'):'')+' · '+String(tg.state||'open')):(ev.plan_note==='NO PLAN ADOPTED'?'No target — the planner reply was rejected.':(ev.plan_note==='NO PLAN'?'No target yet.':''));
+  $('intentText').textContent=ev.intent||'';
   const pt=ev.planner_trigger?('PLANNER: '+String(ev.planner_trigger).toUpperCase()):'NO REPLAN';
   $('replan').textContent=pt+' · STEP '+(ev.step||0)+(ev.plan_note?' · '+ev.plan_note:'');
-  renderSubgoals(ev.subgoals||[],ev.plan_note);renderSteps(ev.plan||[]);renderParty(ev.party||[]);renderText(ev);renderCalls(ev);
+  renderHistory(ev.target_history||[],ev.plan_note);renderParty(ev.party||[]);renderText(ev);renderCalls(ev);
   renderCheckpoints(ev.checkpoints||{});renderMap(ev);renderNowIcon(ev);window.__lastEvent=ev;
   if(replayInfo&&ev.step!=null){const last=Math.max(0,(replayInfo.steps||1)-1);$('slider').max=last;$('slider').value=Math.min(ev.step,last);$('sliderLabel').textContent='STEP '+ev.step+' / '+last;}
   if(replayInfo&&ev.playing!==undefined){playing=!!ev.playing;$('playBtn').textContent=playing?'PAUSE':'PLAY';}
@@ -254,6 +256,11 @@ function renderEvent(ev){
   updateStatus();
 }
 function renderNowIcon(ev){const el=$('nowIcon');if(!el)return;el.innerHTML='';const text=String(ev.call||'')+String(ev.result||'');let seed=0;for(let i=0;i<text.length;i++)seed=(seed*31+text.charCodeAt(i))%997;const good=String(ev.result||'').startsWith('ok');for(let i=0;i<64;i++){const cell=document.createElement('i');const on=((i*7+seed)%9)<3;cell.style.background=on?(good?'var(--green)':'var(--gold)'):'#3b3660';el.appendChild(cell);}}
+function renderHistory(list,note){
+  const el=$('subgoals');el.innerHTML='';
+  if(!list||!list.length){el.innerHTML='<div style="color:var(--muted)">no target history yet</div>';return;}
+  for(const item of list){const d=document.createElement('div');d.textContent=(item.label||'')+'@'+(item.map||'')+' · '+(item.outcome||'')+' · '+(item.calls||0)+' calls';el.appendChild(d);}
+}
 function renderSubgoals(list,note){
   const el=$('subgoals');el.innerHTML='';let current=false;
   list.forEach(s=>{let icon='',iconBg='var(--cream)',tag='',tagBg='var(--cream)',cls='';

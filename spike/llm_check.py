@@ -34,13 +34,8 @@ RUN_DIR = STATES / "llm"
 OUT = ROOT / "spike/llm_check.txt"
 KEY = "test-key-not-a-secret"
 
-VALID_PLAN = {
-    "strategy": "Explore the nearest unseen exit and fight only when needed.",
-    "subgoals": [{"text": "Reach a new place", "check": "reach_new_map"}],
-    "plan": [{"do": "leave the room", "done": {"check": "reach_new_map"}},
-             {"do": "take the nearest unseen exit",
-              "done": {"check": "reach_new_map"}}],
-}
+VALID_PLAN = 'set_target("D1", "leave the room and look outside")'
+BAD_PLAN = 'set_target("ZZ9", "leave")'
 
 
 class FakeServer:
@@ -111,7 +106,9 @@ def fake_obs(situation: str = "free", tools=None):
         render_planner=lambda trigger="start": SimpleNamespace(
             text=f"prompt_version {PROMPT_VERSION}\n\nTrigger: {trigger}"),
         known=["Visited: Pallet Town"], location="Pallet Town", journal=[],
-        plan_obj=None)
+        plan_obj=None, named=[], point_items=[
+            {"label": "D1", "kind": "door", "tile": (10, 2),
+             "frontier": []}])
 
 
 def policy_checks(server: FakeServer, check: Check) -> None:
@@ -184,31 +181,26 @@ def policy_checks(server: FakeServer, check: Check) -> None:
               f"hidden={hidden_ok} rejected={policy.rejected!r} "
               f"named={named_ok} call={call.render()}")
 
-    server.replies = [json.dumps(VALID_PLAN)]
-    plan = policy.plan(fake_obs())
+    server.replies = [VALID_PLAN]
+    target = policy.plan(fake_obs())
     check.add("valid planner reply",
-              isinstance(plan, Plan) and plan.subgoals[0].check == "reach_new_map"
-              and policy.rejected == "",
-              f"subgoals={[s.check for s in plan.subgoals]}")
+              isinstance(target, dict) and target.get("label") == "D1"
+              and policy.rejected == "", f"target={target}")
 
-    previous = Plan(goal=GOAL, strategy="Keep this plan.",
-                    subgoals=[], steps=[])
-    obs_with_plan = fake_obs()
-    obs_with_plan.plan_obj = previous
-    server.replies = ["not json", "still not json"]
-    plan = policy.plan(obs_with_plan)
-    check.add("invalid planner keeps the old plan",
-              plan is previous and policy.rejected.startswith("error:")
-              and policy.last_raw == "still not json",
-              f"same={plan is previous} rejected={policy.rejected!r}")
+    server.replies = [BAD_PLAN, BAD_PLAN]
+    target = policy.plan(fake_obs())
+    check.add("invalid planner adopts no target",
+              target is None and policy.rejected.startswith("error:")
+              and policy.last_raw == BAD_PLAN,
+              f"target={target} rejected={policy.rejected!r}")
 
-    server.replies = ["not json", json.dumps(VALID_PLAN)]
+    server.replies = [BAD_PLAN, VALID_PLAN]
     repaired = policy.plan(fake_obs())
     check.add("planner repair turn",
-              isinstance(repaired, Plan) and policy.rejected == ""
+              isinstance(repaired, dict) and policy.rejected == ""
               and getattr(policy, "last_repaired", False),
               f"repaired={getattr(policy, 'last_repaired', False)} "
-              f"subgoals={[s.check for s in repaired.subgoals]}")
+              f"target={repaired}")
 
     bad = LLMPolicy("http://127.0.0.1:1/v1", KEY, "m", timeout=2)
     try:
@@ -227,8 +219,7 @@ def runner_check(server: FakeServer, check: Check) -> None:
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
     policy = LLMPolicy(server.base_url, KEY, "Qwen/Qwen3.5-4B",
                        max_new_tokens=64)
-    server.replies = [json.dumps(VALID_PLAN),
-                      "definitely not a tool call", "interact()"]
+    server.replies = [VALID_PLAN, "definitely not a tool call", "interact()"]
     runner = Runner(
         emu, policy,
         RunConfig(policy_name="llm", store_prompts=True, max_steps=2,
@@ -249,8 +240,8 @@ def runner_check(server: FakeServer, check: Check) -> None:
               and first.get("raw") == "definitely not a tool call",
               f"call={first.get('call')} result={first.get('result')!r}")
     check.add("runner uses server token usage",
-              summary["tokens_in"] == 1234 * 3
-              and summary["tokens_out"] == 21,
+              summary["tokens_in"] == 1234 * summary["model_calls"]
+              and summary["tokens_out"] == 7 * summary["model_calls"],
               f"tokens_in={summary['tokens_in']} "
               f"tokens_out={summary['tokens_out']}")
     check.add("runner replays the rendered planner prompt",
