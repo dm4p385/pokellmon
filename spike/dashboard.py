@@ -176,12 +176,22 @@ def _status(port: int, timeout: float = 1.0) -> dict | None:
         return None
 
 
+def _replay_ready(port: int, timeout: float = 1.0) -> bool:
+    try:
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/replay/info", timeout=timeout) as reply:
+            data = json.loads(reply.read().decode())
+        return isinstance(data.get("steps"), int)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False
+
+
 def _wait_ready(proc: subprocess.Popen, port: int, seconds: float = 25.0) -> bool:
     deadline = time.time() + seconds
     while time.time() < deadline:
         if proc.poll() is not None:
             return False
-        if _status(port, timeout=0.5) is not None:
+        if _status(port, timeout=0.5) is not None and _replay_ready(port):
             return True
         time.sleep(0.2)
     return False

@@ -341,14 +341,15 @@ class ReplayControl:
         self.error = ""
         step = max(0, min(int(step), len(self.rows) - 1))
         self._load_start()
+        # A seek is a state jump, not a viewing session: step the recorded
+        # frames without the frame hook or the 60 fps pacer. Pushing every
+        # frame here made a jump to step 50 take minutes and held the replay
+        # lock, so +1/-1 appeared dead. PLAY still animates at 1x below.
+        self.emu.frame_hook = None
         for index, row in enumerate(self.rows):
             state = read_state(self.emu)
             self.journal.add(state, index)
             self.world.update(state)
-            if index == step:
-                # Animate the row being seeked to, not just its last frame.
-                self.pacer = Pacer(60)
-                self.emu.frame_hook = self._hook
             self._execute(row, animate_all=False)
             self._adopt_plan(row)
             state = read_state(self.emu)
@@ -413,6 +414,26 @@ class ReplayControl:
 
     def step(self, delta: int) -> dict:
         with self.lock:
+            if delta == 1 and self.index < len(self.rows) - 1:
+                # Forward one step from the current state; a full reset and
+                # replay would take seconds at a late step.
+                self.playing = False
+                index = self.index + 1
+                row = self.rows[index]
+                self.emu.frame_hook = None
+                self._execute(row, animate_all=False)
+                self._adopt_plan(row)
+                state = read_state(self.emu)
+                self.world.update(state)
+                self.journal.add(state, index)
+                self.index = index
+                event = self._event(row)
+                self.live.push_frame(self.emu.frame_counter,
+                                     self.emu.png_bytes())
+                self.live.push_event(event)
+                self.live.set_status(state="replay", index=index,
+                                     playing=False, error=self.error)
+                return event
             return self._seek(self.index + delta)
 
 
