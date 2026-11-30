@@ -118,6 +118,20 @@ def talk_memory(check: Check, emu: Emu) -> None:
     line = next((item for item in obs.points if item.startswith("N1")), "")
     check.add("talk shown in POINTS", "talked 1x" in line, line)
 
+    world.record_talk(state, "N2", "MOM: Hello there, dear.")
+    from pokellmon.target import checklist_lines
+    named = checklist_lines(state, world)
+    mom = next((item for item in named if "MOM" in item), "")
+    check.add("speaker name from talk text", bool(mom), mom)
+    restored2 = WorldMemory.from_dict(world.to_dict())
+    check.add("speaker survives save/load",
+              any("MOM" in item for item in checklist_lines(state, restored2)),
+              "")
+    world.record_talk(state, "N1", "plain text with no prefix")
+    n1 = next((item for item in checklist_lines(state, world)
+               if item.startswith("N1")), "")
+    check.add("no invented speaker", "·" not in n1.split("talked")[0], n1)
+
     nav = Navigator(emu, restored)
     nav.walk_to(21, 12)
     state = read_state(emu)

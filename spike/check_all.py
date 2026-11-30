@@ -137,6 +137,10 @@ def main() -> None:
         code, out = run(script)
         record(label, code == 0 and marker in out, marker)
 
+    code, out = run("spike/executor_bench.py", "--stub")
+    record("executor_bench", code == 0 and "overall:" in out,
+           key_line(out, r"^overall:"))
+
     code, out = run("spike/planner_bench.py", "--stub")
     record("planner_bench", code == 0 and "overall:" in out,
            key_line(out, r"^overall:"))

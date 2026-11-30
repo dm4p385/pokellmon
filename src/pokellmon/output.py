@@ -394,7 +394,9 @@ def target_menu(labels: dict[str, str], named: set[str] | None = None) -> str:
 
 def validate_set_target(text: str, *, points: list[dict],
                         named: set[str] | None = None,
-                        failed: set[str] | None = None) -> tuple[dict | None, str]:
+                        failed: set[str] | None = None,
+                        exhausted: dict[str, str] | None = None
+                        ) -> tuple[dict | None, str]:
     """Parse ``set_target("<label or place>", "<intent>")``.
 
     Returns a target spec or an ``error:`` string. The harness never fills a
@@ -430,6 +432,12 @@ def validate_set_target(text: str, *, points: list[dict],
         if item["kind"] == "edge":
             return None, (f"error: {item['label']} is a blocked edge, not a "
                           "target; valid targets now: "
+                          + target_menu({key: value["kind"]
+                                         for key, value in kinds.items()}, named))
+        if exhausted and item["label"] in exhausted:
+            return None, (f"error: {item['label']} is exhausted: "
+                          f"{exhausted[item['label']]}. Choose another "
+                          "target. Valid targets now: "
                           + target_menu({key: value["kind"]
                                          for key, value in kinds.items()}, named))
         if failed and item["label"] in failed:

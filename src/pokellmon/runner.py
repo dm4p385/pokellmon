@@ -668,6 +668,18 @@ class Runner:
         self.policy.previous_targets = set()
         key = (state["map_group"], state["map_num"])
         self.policy.failed_targets = self.target_failures.blocked_targets(key)
+        exhausted = {}
+        for item in self.world.points(state):
+            label, kind = item["label"], item["kind"]
+            if kind == "npc" and self.world.same_reply(state, label) \
+                    and self.world.nothing_new(state, label):
+                exhausted[label] = ("the last two replies were the same and "
+                                    "nothing changed since")
+            elif kind == "sign" and self.world.read_same2(state, label) \
+                    and self.world.read_nothing_new(state, label):
+                exhausted[label] = ("the last two reads were the same text "
+                                    "and nothing changed since")
+        self.policy.exhausted_targets = exhausted
         planner_obs = self._observation(state)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
@@ -699,7 +711,14 @@ class Runner:
         if target.kind == "place" and target_done(target, state, self.world):
             target.state = "done"
             target.outcome = "done"
-        self.target = target
+            self.target_history.add(target, state["map_name"])
+            self.target = None
+            self.pending_triggers = [Trigger(
+                "target done", f"target done: {target.label}", "target done",
+                {"label": target.label})]
+            self.pending_trigger_step = step
+        else:
+            self.target = target
         self.plan = None
         self.no_target_fired = False
 
@@ -1007,11 +1026,13 @@ class Runner:
                 "door": "you go through it", "exit": "you cross it",
                 "region": "you stand in that area",
                 "place": "you arrive there"}.get(target.kind, "")
-        if target.state == "open" and target.kind == "door":
+        if target.state != "open":
+            status = target.state
+        elif target.kind == "door":
             status = "not entered yet"
-        elif target.state == "open" and target.kind == "exit":
+        elif target.kind == "exit" and target.state == "open":
             status = "not crossed"
-        elif target.state == "open" and target.kind == "region":
+        elif target.kind == "region" and target.state == "open":
             status = "not reached"
         return {"label": target.label, "kind": target.kind,
                 "tile": target.tile, "status": status, "done": done}

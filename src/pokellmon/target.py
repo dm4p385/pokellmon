@@ -200,7 +200,10 @@ def checklist_lines(state: dict, world) -> list[str]:
             info = world.talk_info(state, label)
             if info["count"]:
                 last = info["last"][:60]
-                text += f'   talked {info["count"]}x · last: "{last}"'
+                speaker = info.get("speaker") or ""
+                if speaker:
+                    text += f"   {speaker} ·"
+                text += f' talked {info["count"]}x · last: "{last}"'
                 if world.same_reply(state, label):
                     text += " · same reply last 2 times"
                 if world.nothing_new(state, label):

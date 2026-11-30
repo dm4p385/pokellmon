@@ -577,7 +577,7 @@ class Navigator:
             after = self._state()
             text = after.get("text") or ""
             if point["kind"] == "sign":
-                self.world.record_read(after, label)
+                self.world.record_read(after, label, text)
             else:
                 self.world.record_talk(after, label, text)
         return result

@@ -25,7 +25,7 @@ from pokellmon.runner import Runner, RunConfig  # noqa: E402
 from pokellmon.state import read_state  # noqa: E402
 from pokellmon.target import (TARGET_EXPIRY, Target,  # noqa: E402
                               checklist_lines, target_done)
-from pokellmon.triggers import LOOP_WINDOW, loop_trigger  # noqa: E402
+from pokellmon.triggers import LOOP_WINDOW, Trigger, loop_trigger  # noqa: E402
 from pokellmon.world import WorldMemory  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
@@ -232,6 +232,45 @@ def stairs(check: Check) -> None:
               loop_trigger(entries, LOOP_WINDOW) is None, "")
 
 
+def exhausted_and_place(check: Check, emu: Emu) -> None:
+    state = state_of(emu, "world_oldman")
+    world = WorldMemory().update(state, 0)
+    npc = next(item for item in world.points(state) if item["kind"] == "npc")
+    world.record_talk(state, npc["label"], "same words")
+    world.record_talk(state, npc["label"], "same words")
+    world.record_talk(state, npc["label"], "same words")
+    exhausted = world.same_reply(state, npc["label"]) and \
+        world.nothing_new(state, npc["label"])
+    _, error = validate_set_target(
+        f'set_target("{npc["label"]}", "talk")', points=world.points(state),
+        exhausted={npc["label"]: "the last two replies were the same"})
+    check.add("exhausted talk refused", exhausted and error is not None
+              and "exhausted" in error, f"{error}")
+
+    class PlacePolicy(ScriptedPolicy):
+        def plan(self, obs):
+            return {"label": state["map_name"], "kind": "place", "tile": None,
+                    "direction": None, "frontier": [],
+                    "place": state["map_name"], "intent": "stay here"}
+
+    runner = Runner(emu, PlacePolicy([]), RunConfig(policy_name="scripted",
+                                                    max_steps=1,
+                                                    store_prompts=False))
+    runner.load_start("world_oldman")
+    trigger = Trigger("start", "start", "start")
+    runner._replan_step(runner.step, read_state(emu), trigger, ["start"], 0)
+    done_immediately = (runner.target is None
+                        and runner.target_history.entries[-1]["outcome"] == "done"
+                        and runner.pending_triggers
+                        and runner.pending_triggers[0].planner_value == "target done")
+    check.add("place on the current map is done", done_immediately,
+              f"{runner.target_history.entries[-1:]}")
+    obs = Observation.from_state(
+        read_state(emu), WorldMemory().update(read_state(emu), 0), Journal(), 0)
+    check.add("executor prompt shows go_to example",
+              'go_to("<label>")' in obs.render().text, "")
+
+
 def main() -> None:
     if not ROM.exists():
         print("skip: ROM absent")
@@ -246,6 +285,7 @@ def main() -> None:
     npc_lifecycle(check, emu)
     target_errors(check, emu)
     warp_timing(check, emu)
+    exhausted_and_place(check, emu)
     print("H11 target planner:", "PASS" if check.ok else "FAIL")
     if not check.ok:
         raise SystemExit(1)

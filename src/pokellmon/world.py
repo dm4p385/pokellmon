@@ -7,6 +7,7 @@ The renderer shows that window, with `?` for unseen or out-of-map tiles.
 from __future__ import annotations
 
 import json
+import re
 from collections import deque
 
 from .maps import MAPS, WATER_CONNECTIONS
@@ -48,6 +49,7 @@ class WorldMemory:
         # Checklist status per map: reads, entered doors, crossed edges,
         # reached regions and the last points snapshot for each map.
         self.reads: dict[tuple[int, int], dict[str, int]] = {}
+        self.read_marks: dict[tuple[int, int], dict[str, dict]] = {}
         self.entered_doors: dict[tuple[int, int], dict[str, bool]] = {}
         self.crossed_exits: dict[tuple[int, int], dict[str, bool]] = {}
         self.reached_regions: dict[tuple[int, int], dict[str, bool]] = {}
@@ -322,7 +324,7 @@ class WorldMemory:
         key = self.key(state)
         item = self.talks.setdefault(key, {}).setdefault(
             label, {"count": 0, "last": "", "prev": "", "same2": False,
-                    "snapshot": "", "nothing_new": False})
+                    "snapshot": "", "nothing_new": False, "speaker": ""})
         previous = self._norm(item.get("last", ""))
         item["prev"] = item.get("last", "")
         item["same2"] = bool(previous) and previous == self._norm(text)
@@ -331,6 +333,9 @@ class WorldMemory:
         item["count"] += 1
         if text:
             item["last"] = " ".join(text.split())[:120]
+            match = re.match(r"\s*([A-Z][A-Za-z0-9 .'\-]{0,20}):", item["last"])
+            if match:
+                item["speaker"] = match.group(1).strip()
         item["snapshot"] = self._snapshot(state)
 
     def talk_count(self, key: tuple[int, int], label: str) -> int:
@@ -344,9 +349,27 @@ class WorldMemory:
         return bool((self.talks.get(self.key(state), {}).get(label)
                      or {}).get("nothing_new", False))
 
-    def record_read(self, state: dict, label: str) -> None:
-        reads = self.reads.setdefault(self.key(state), {})
+    def record_read(self, state: dict, label: str, text: str = "") -> None:
+        key = self.key(state)
+        reads = self.reads.setdefault(key, {})
         reads[label] = reads.get(label, 0) + 1
+        item = self.read_marks.setdefault(key, {}).setdefault(
+            label, {"last": "", "same2": False, "snapshot": "",
+                    "nothing_new": False})
+        previous = self._norm(item.get("last", ""))
+        item["same2"] = bool(previous) and previous == self._norm(text)
+        item["nothing_new"] = (bool(item.get("snapshot"))
+                               and item["snapshot"] == self._snapshot(state))
+        item["last"] = " ".join((text or "").split())[:120]
+        item["snapshot"] = self._snapshot(state)
+
+    def read_same2(self, state: dict, label: str) -> bool:
+        return bool((self.read_marks.get(self.key(state), {}).get(label)
+                     or {}).get("same2", False))
+
+    def read_nothing_new(self, state: dict, label: str) -> bool:
+        return bool((self.read_marks.get(self.key(state), {}).get(label)
+                     or {}).get("nothing_new", False))
 
     def read_count(self, state: dict, label: str) -> int:
         return int(self.reads.get(self.key(state), {}).get(label, 0))
@@ -438,7 +461,10 @@ class WorldMemory:
                 if info["count"]:
                     last = (info["last"][:60] + "..."
                             if len(info["last"]) > 60 else info["last"])
-                    line += f'  talked {info["count"]}x \u00b7 last: "{last}"'
+                    speaker = info.get("speaker") or ""
+                    if speaker:
+                        line += f"  {speaker} \u00b7"
+                    line += f' talked {info["count"]}x \u00b7 last: "{last}"'
             lines.append(line)
         return lines
 
@@ -503,6 +529,8 @@ class WorldMemory:
                         for key, values in self.npc_ids.items()},
             "reads": {self._key_text(key): values
                       for key, values in self.reads.items()},
+            "read_marks": {self._key_text(key): values
+                           for key, values in self.read_marks.items()},
             "entered_doors": {self._key_text(key): values
                               for key, values in self.entered_doors.items()},
             "crossed_exits": {self._key_text(key): values
@@ -551,7 +579,8 @@ class WorldMemory:
                         "prev": str(value.get("prev", "")),
                         "same2": bool(value.get("same2", False)),
                         "snapshot": str(value.get("snapshot", "")),
-                        "nothing_new": bool(value.get("nothing_new", False))}
+                        "nothing_new": bool(value.get("nothing_new", False)),
+                        "speaker": str(value.get("speaker", ""))}
                 for label, value in values.items()}
             for key, values in data.get("talks", {}).items()}
         world.npc_ids = {cls._key_tuple(key): dict(values)
@@ -559,6 +588,8 @@ class WorldMemory:
         world.reads = {cls._key_tuple(key): {label: int(count)
                                              for label, count in values.items()}
                        for key, values in data.get("reads", {}).items()}
+        world.read_marks = {cls._key_tuple(key): dict(values)
+                            for key, values in data.get("read_marks", {}).items()}
         world.entered_doors = {
             cls._key_tuple(key): {label: bool(value)
                                   for label, value in values.items()}
