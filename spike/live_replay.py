@@ -202,6 +202,7 @@ class ReplayControl:
             self.emu.step(idle)
         call = parse_tool_call(row["call"])
         name = call.name
+        before = read_state(self.emu)
         if name == "wait":
             self.emu.step(int(call.args[0]))
         elif name == "hold_step":
@@ -213,11 +214,21 @@ class ReplayControl:
         elif name == "press_a":
             self.emu.press("a")
             self.emu.step(90)
-        elif name in ("walk_to", "walk_to_map", "interact", "face"):
+        elif name in ("walk_to", "walk_to_map", "go_to", "talk_to",
+                      "explore", "interact", "face"):
             getattr(self.nav, name)(*call.args)
         elif name in ("fight", "switch", "use_item", "run", "advance",
-                      "choose"):
+                      "choose", "close_menu", "target_blocked"):
             getattr(self.tools, name)(*call.args)
+        after = read_state(self.emu)
+        if (after["map_group"], after["map_num"]) != \
+                (before["map_group"], before["map_num"]):
+            # The runner settles a new map the same way.
+            for _ in range(12):
+                self.emu.step(1)
+                probe = read_state(self.emu)
+                if probe["situation"] in ("dialogue", "choice", "battle"):
+                    break
 
     def _adopt_plan(self, row: dict) -> None:
         """Adopt the plan recorded with a successful planner call."""
