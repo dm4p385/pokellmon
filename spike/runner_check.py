@@ -223,6 +223,13 @@ def check_replay(emu: Emu, summary: dict, rows: list[dict]) -> bool:
 def check_memory(emu: Emu, full_rows: list[dict], summary: dict) -> bool:
     part, part_summary = run_scenario(emu, "part", max_steps=SCENARIO_SPLIT)
     saved = part.save_memory(RUN_DIR / "memory")
+    # 0.9 runs carry targets, not plans; seed a plan to test the legacy loader.
+    memory_path = RUN_DIR / "memory.json"
+    memory_json = json.loads(memory_path.read_text())
+    if not memory_json.get("plan"):
+        memory_json["plan"] = scenario_plan().to_dict()
+        memory_path.write_text(json.dumps(memory_json, indent=2,
+                                          sort_keys=True))
     plan = scenario_plan()
     resumed = Runner(emu, ScriptedPolicy(SCENARIO_CALLS, plan),
                      config("resume"),
