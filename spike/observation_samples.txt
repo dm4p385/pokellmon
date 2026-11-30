@@ -212,7 +212,7 @@ interact() -> ok
 advance() -> ok
 
 ### debug_after_brock (gym)
-tokens {'system': 412, 'goal': 9, 'situation': 49, 'local_map': 133, 'points': 84, 'known': 14, 'journal': 3, 'recent': 37} total 748
+tokens {'system': 412, 'goal': 9, 'situation': 49, 'local_map': 133, 'points': 79, 'known': 14, 'journal': 3, 'recent': 37} total 743
 
 prompt_version 0.9-provisional
 
@@ -252,7 +252,7 @@ map Pewter Gym pos (6, 8) seen 62%
    5 ? # . . . # . N . # . . . # ?
    6 ? # . . . . . . . . . . . # ?
    7 ? # . . # . # . # . # . . # ?
-   8 ? # # . N . N P . . . . # # ?
+   8 ? # # . . . N P . . . . # # ?
    9 ? # . . . # . . . # . . . # ?
   10 ? # # . . . . . . . . . # # ?
   11 ? # . . . . . . . . . . . # ?
@@ -262,10 +262,9 @@ P you  . walk  # block  G grass  W water  I ice  D door/warp  N npc  S sign  * s
 exits: none seen
 
 == CHECKLIST ==
-N4  person   (3,8)
 N1  person   (5,8)
-N2  person   (6,5)
-N3  person   (7,12)
+N3  person   (6,5)
+N2  person   (7,12)
 S1  sign     (4,12)
 S2  sign     (8,12)
 EW  unseen area west  9 tiles (1,4) · not reached
@@ -354,7 +353,7 @@ interact() -> ok
 advance() -> ok
 
 ### battle_moves (move list)
-tokens {'system': 272, 'goal': 9, 'situation': 47, 'local_map': 154, 'points': 96, 'known': 14, 'journal': 3, 'recent': 37} total 638
+tokens {'system': 272, 'goal': 9, 'situation': 47, 'local_map': 154, 'points': 82, 'known': 14, 'journal': 3, 'recent': 37} total 624
 
 prompt_version 0.9-provisional
 
@@ -383,7 +382,7 @@ Enemy: CHARMANDER Lv5 HP 55%
 
 map Oak's lab pos (5, 8) seen 71%
      8 9 0 1 2 3 4 5 6 7 8 9 0 1 2
-   4 ? ? # # # . . N . . N N N . .
+   4 ? ? # # # . . . . . # N # . .
    5 ? ? . # # . . . . . . . . . .
    6 ? ? . . . . . . . . . . . . .
    7 ? ? . . . . . N . . . . . . .
@@ -397,14 +396,11 @@ P you  . walk  # block  G grass  W water  I ice  D door/warp  N npc  S sign  * s
 exits: warp (6, 12) -> unvisited exit; warp (7, 12) -> unvisited exit; warp (5, 12) -> unvisited exit
 
 == CHECKLIST ==
-N1  person   (2,10)
-N2  person   (3,11)
-N6  person   (5,4)
-N3  person   (5,7)
-N7  person   (8,4)
+N2  person   (2,10)
+N1  person   (3,11)
+N5  person   (5,7)
 N4  person   (9,4)
-N8  person   (10,4)
-N5  person   (11,10)
+N3  person   (11,10)
 D3  door     (5,12)   -> Pallet Town
 D1  door     (6,12)   -> Pallet Town
 D2  door     (7,12)   -> Pallet Town
@@ -426,7 +422,7 @@ interact() -> ok
 advance() -> ok
 
 ### battle_text (battle text)
-tokens {'system': 270, 'goal': 9, 'situation': 45, 'local_map': 154, 'points': 96, 'known': 14, 'journal': 12, 'recent': 37} total 644
+tokens {'system': 270, 'goal': 9, 'situation': 45, 'local_map': 154, 'points': 82, 'known': 14, 'journal': 12, 'recent': 37} total 630
 
 prompt_version 0.9-provisional
 
@@ -455,7 +451,7 @@ Enemy: CHARMANDER Lv5 HP 77%
 
 map Oak's lab pos (5, 8) seen 71%
      8 9 0 1 2 3 4 5 6 7 8 9 0 1 2
-   4 ? ? # # # . . N . . N N N . .
+   4 ? ? # # # . . . . . # N # . .
    5 ? ? . # # . . . . . . . . . .
    6 ? ? . . . . . . . . . . . . .
    7 ? ? . . . . . N . . . . . . .
@@ -469,14 +465,11 @@ P you  . walk  # block  G grass  W water  I ice  D door/warp  N npc  S sign  * s
 exits: warp (6, 12) -> unvisited exit; warp (7, 12) -> unvisited exit; warp (5, 12) -> unvisited exit
 
 == CHECKLIST ==
-N1  person   (2,10)
-N2  person   (3,11)
-N6  person   (5,4)
-N3  person   (5,7)
-N7  person   (8,4)
+N2  person   (2,10)
+N1  person   (3,11)
+N5  person   (5,7)
 N4  person   (9,4)
-N8  person   (10,4)
-N5  person   (11,10)
+N3  person   (11,10)
 D3  door     (5,12)   -> Pallet Town
 D1  door     (6,12)   -> Pallet Town
 D2  door     (7,12)   -> Pallet Town
@@ -500,7 +493,7 @@ interact() -> ok
 advance() -> ok
 
 ### sign_open (dialogue)
-tokens {'system': 270, 'goal': 9, 'situation': 24, 'local_map': 155, 'points': 119, 'known': 15, 'journal': 17, 'recent': 37} total 652
+tokens {'system': 270, 'goal': 9, 'situation': 24, 'local_map': 155, 'points': 109, 'known': 15, 'journal': 17, 'recent': 37} total 642
 
 prompt_version 0.9-provisional
 
@@ -530,9 +523,9 @@ map Pallet Town pos (9, 10) seen 31%
      2 3 4 5 6 7 8 9 0 1 2 3 4 5 6
    6 . . . # # # # # . . . . # # #
    7 . . S # D # # # . . . S # D #
-   8 . . . . . . . . N . . . . . .
+   8 . . . . . . . . . . . . . . .
    9 . . . . . . . . . . . . . . .
-  10 . N . . . . . P . . . # # # #
+  10 . . . . . . . P . . . # # # #
   11 . . . # # # # S . . . # # # #
   12 . . . . . . . . . . . # # # #
   13 . . . . . . . . . . . # # # D
@@ -542,9 +535,7 @@ P you  . walk  # block  G grass  W water  I ice  D door/warp  N npc  S sign  * s
 exits: warp (6, 7) -> unvisited exit; warp (15, 7) -> unvisited exit; warp (16, 13) -> unvisited exit
 
 == CHECKLIST ==
-N2  person   (3,10)
 N1  person   (5,15)
-N3  person   (10,8)
 S1  sign     (4,7)
 S2  sign     (5,14)
 S3  sign     (9,11)
@@ -574,7 +565,7 @@ interact() -> ok
 advance() -> ok
 
 ### dialogue_yesno (choice)
-tokens {'system': 272, 'goal': 9, 'situation': 35, 'local_map': 133, 'points': 97, 'known': 14, 'journal': 19, 'recent': 37} total 621
+tokens {'system': 272, 'goal': 9, 'situation': 35, 'local_map': 133, 'points': 87, 'known': 14, 'journal': 19, 'recent': 37} total 611
 
 prompt_version 0.9-provisional
 
@@ -605,27 +596,25 @@ map Oak's lab pos (8, 5) seen 66%
    1 # S S N N S S # # # # # ? ? ?
    2 . . . . . . . . . . . . ? ? ?
    3 . . . . . N . . . . . . ? ? ?
-   4 # # . . N . . N N N . . ? ? ?
+   4 # # . . N . . # N N . . ? ? ?
    5 # # . . . . . P . . . . ? ? ?
    6 . . . . . . . . . . . . ? ? ?
    7 . . . . . . . . . . . . ? ? ?
    8 # # # # . . . # # # # # ? ? ?
    9 . N . . . . . . . . . . ? ? ?
-  10 . N . . . . . . . . N . ? ? ?
+  10 . . . . . . . . . . N . ? ? ?
 P you  . walk  # block  G grass  W water  I ice  D door/warp  N npc  S sign  * stood 3+  ? unseen
 exits: none seen
 
 == CHECKLIST ==
 N1  person   (2,9)
-N9  person   (2,10)
-N2  person   (4,1)
-N3  person   (5,1)
-N4  person   (5,4)
-N5  person   (6,3)
-N10  person   (8,4)
-N6  person   (9,4)
-N7  person   (10,4)
-N8  person   (11,10)
+N7  person   (4,1)
+N8  person   (5,1)
+N5  person   (5,4)
+N6  person   (6,3)
+N3  person   (9,4)
+N4  person   (10,4)
+N2  person   (11,10)
 S1  sign     (2,1)
 S2  sign     (3,1)
 S3  sign     (6,1)
@@ -690,10 +679,10 @@ P you  . walk  # block  G grass  W water  I ice  D door/warp  N npc  S sign  * s
 exits: none seen
 
 == CHECKLIST ==
-N1  person   (0,10)
-N2  person   (0,13)
-N3  person   (3,8)
-N4  person   (4,10)
+N3  person   (0,10)
+N4  person   (0,13)
+N1  person   (3,8)
+N2  person   (4,10)
 S1  sign     (0,9)
 S2  sign     (0,12)
 S3  sign     (1,9)
