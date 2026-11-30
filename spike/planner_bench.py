@@ -97,9 +97,26 @@ def build_case(emu: Emu, name: str) -> dict | None:
             "named": set(obs.named)}
 
 
-def sample(policy, case: dict) -> dict:
+OLD_RULE = ("Choose the target from what the CHECKLIST shows. Prefer an "
+            "unchecked point, or a target that moves the run forward. Do not "
+            "repeat a target that already failed or expired twice in this "
+            "map visit.")
+NEW_RULE = ("Choose the target that best advances the current goal. Do not "
+            "pick a point just because it is unchecked; an unchecked sign or "
+            "person is only useful if it serves the current intent. Do not "
+            "re-target a point already done in this map visit.")
+
+
+def prompt_variant(prompt: str, variant: str) -> str:
+    if variant == "old":
+        return prompt.replace(NEW_RULE, OLD_RULE)
+    return prompt
+
+
+def sample(policy, case: dict, variant: str = "new") -> dict:
     started = time.perf_counter()
-    reply = policy._chat(case["prompt"], max_new_tokens=64)
+    reply = policy._chat(prompt_variant(case["prompt"], variant),
+                         max_new_tokens=64)
     latency = (time.perf_counter() - started) * 1000
     target, error = validate_set_target(
         reply, points=case["points"], named=case["named"])
@@ -107,7 +124,7 @@ def sample(policy, case: dict) -> dict:
     retries = 0
     if error is not None:
         retries = 1
-        repair = (f"{case['prompt']}\n\n== REJECTED ==\n{error}\n"
+        repair = (f"{prompt_variant(case['prompt'], variant)}\n\n== REJECTED ==\n{error}\n"
                   'Reply again with one set_target("<label or place>", '
                   '"<intent>") call.')
         started = time.perf_counter()
@@ -127,6 +144,8 @@ def main() -> None:
     parser.add_argument("--model", default="Qwen/Qwen3.5-4B")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--stub", action="store_true")
+    parser.add_argument("--variant", choices=("old", "new"), default="new",
+                        help="old swaps the goal rule for the 0.9 wording")
     parser.add_argument("--cases", default="")
     parser.add_argument("--temperature", type=float, required=False)
     parser.add_argument("--top-p", type=float, required=False)
@@ -166,6 +185,7 @@ def main() -> None:
 
     samples = max(1, args.samples)
     report = {"utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "variant": args.variant,
               "sampling": {name: getattr(args, name) for name in
                            ("temperature", "top_p", "top_k", "min_p",
                             "presence_penalty", "repetition_penalty", "seed")},
@@ -176,7 +196,7 @@ def main() -> None:
     for case in cases:
         rows = []
         for _ in range(samples):
-            row = sample(policy, case)
+            row = sample(policy, case, args.variant)
             rows.append(row)
             total += 1
             valid += 1 if row["target"] else 0
@@ -224,7 +244,9 @@ def main() -> None:
         "repeat_old_share": round(repeated / max(1, chosen), 3),
     }
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    suffix = "stub" if args.stub else stamp
+    suffix = ("stub" if args.stub
+              else f"{args.variant}_{stamp}" if args.variant == "old"
+              else stamp)
     out_json = PILOT / f"planner_bench_{suffix}.json"
     out_txt = PILOT / f"planner_bench_{suffix}.txt"
     out_json.write_text(json.dumps(report, indent=2))

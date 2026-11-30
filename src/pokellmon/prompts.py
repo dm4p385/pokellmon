@@ -31,7 +31,7 @@ PLANNER_SYSTEM = [
     'Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")',
     "The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.",
     "The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.",
-    "Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.",
+    "Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.",
     "Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.",
 ]
 

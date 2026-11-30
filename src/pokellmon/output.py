@@ -395,7 +395,8 @@ def target_menu(labels: dict[str, str], named: set[str] | None = None) -> str:
 def validate_set_target(text: str, *, points: list[dict],
                         named: set[str] | None = None,
                         failed: set[str] | None = None,
-                        exhausted: dict[str, str] | None = None
+                        exhausted: dict[str, str] | None = None,
+                        done: dict[str, str] | None = None
                         ) -> tuple[dict | None, str]:
     """Parse ``set_target("<label or place>", "<intent>")``.
 
@@ -432,6 +433,12 @@ def validate_set_target(text: str, *, points: list[dict],
         if item["kind"] == "edge":
             return None, (f"error: {item['label']} is a blocked edge, not a "
                           "target; valid targets now: "
+                          + target_menu({key: value["kind"]
+                                         for key, value in kinds.items()}, named))
+        if done and item["label"] in done:
+            return None, (f"error: {item['label']} is already done in this "
+                          f"map visit ({done[item['label']]}); choose "
+                          "another target. Valid targets now: "
                           + target_menu({key: value["kind"]
                                          for key, value in kinds.items()}, named))
         if exhausted and item["label"] in exhausted:

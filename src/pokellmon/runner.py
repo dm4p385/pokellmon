@@ -680,6 +680,20 @@ class Runner:
                 exhausted[label] = ("the last two reads were the same text "
                                     "and nothing changed since")
         self.policy.exhausted_targets = exhausted
+        done = {}
+        for item in self.world.points(state):
+            label, kind = item["label"], item["kind"]
+            if kind == "npc" and self.world.talk_count(key, label):
+                done[label] = "talked to"
+            elif kind == "sign" and self.world.read_count(state, label):
+                done[label] = "read"
+            elif kind == "door" and self.world.entered(state, label):
+                done[label] = "entered"
+            elif kind == "exit" and self.world.crossed(state, label):
+                done[label] = "crossed"
+            elif kind == "region" and self.world.reached(state, label):
+                done[label] = "reached"
+        self.policy.done_labels = done
         planner_obs = self._observation(state)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text

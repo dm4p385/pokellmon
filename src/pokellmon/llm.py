@@ -199,7 +199,8 @@ class LLMPolicy(Policy):
             return validate_set_target(
                 reply, points=points, named=named,
                 failed=getattr(self, "failed_targets", set()),
-                exhausted=getattr(self, "exhausted_targets", {}))
+                exhausted=getattr(self, "exhausted_targets", {}),
+                done=getattr(self, "done_labels", {}))
 
         target, error = parse(text)
         if error is not None:

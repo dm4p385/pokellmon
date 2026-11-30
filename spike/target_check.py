@@ -232,6 +232,20 @@ def stairs(check: Check) -> None:
               loop_trigger(entries, LOOP_WINDOW) is None, "")
 
 
+def done_labels(check: Check) -> None:
+    points = [{"label": "D1", "kind": "door", "tile": (5, 8)},
+              {"label": "S1", "kind": "sign", "tile": (6, 5)},
+              {"label": "N1", "kind": "npc", "tile": (8, 4)},
+              {"label": "EE", "kind": "region", "tile": (9, 2)}]
+    done = {"D1": "entered", "S1": "read", "N1": "talked to",
+            "EE": "reached"}
+    for label in ("D1", "S1", "N1", "EE"):
+        _, error = validate_set_target(f'set_target("{label}", "x")',
+                                       points=points, done=done)
+        check.add(f"refuses done {label}", error is not None
+                  and "already done in this map visit" in error, f"{error}")
+
+
 def exhausted_and_place(check: Check, emu: Emu) -> None:
     state = state_of(emu, "world_oldman")
     world = WorldMemory().update(state, 0)
@@ -286,6 +300,7 @@ def main() -> None:
     target_errors(check, emu)
     warp_timing(check, emu)
     exhausted_and_place(check, emu)
+    done_labels(check)
     print("H11 target planner:", "PASS" if check.ok else "FAIL")
     if not check.ok:
         raise SystemExit(1)
