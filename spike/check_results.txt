@@ -1,6 +1,6 @@
-timestamp: 2026-11-30T21:10:58
-commit: 8b5a72b
-tree: 00b3a6623448542de7a3dfd4a58040a2632c551b
+timestamp: 2026-11-30T22:58:02
+commit: 4939a83
+tree: 9f0682cd9a426e72a1cb4f02c12861b604f47ee1
 code_clean: True
 python: 3.15.0
 full: False
@@ -21,6 +21,7 @@ target_check: PASS  H11 target planner: PASS
 trigger_check: PASS  H7 triggers: PASS
 oracle_check: PASS  H6 oracle: PASS
 llm_check: PASS  H8 llm: PASS
+executor_bench: PASS  overall: {"replies": 3, "valid": 3, "advances": 3, "valid_rate": 1.0, "adherence_rate": 1.0, "median_latency_ms": 0.0}
 planner_bench: PASS  overall: {"replies": 3, "valid": 3, "first_reply_valid_rate": 1.0, "retries": 0, "median_latency_ms": 0.0, "targets_chosen": 3, "unchecked_share": 1.0, "repeat_old_share": 0.0}
 route_breakdown: PASS  rows 1394
 route_feed: SKIP (use --full)
