@@ -604,6 +604,8 @@ class Runner:
         observed_target = (self.target.to_dict()
                            if self.target is not None else None)
         executed = read_state(self.emu)
+        executed_map = executed["map_name"]
+        executed_position = [executed["x"], executed["y"]]
         drift = ((executed["map_group"], executed["map_num"])
                  != (before["map_group"], before["map_num"]))
         if drift:
@@ -613,6 +615,15 @@ class Runner:
         else:
             result = rejected or self._execute(call, situation)
         after = read_state(self.emu)
+        if (after["map_group"], after["map_num"]) != \
+                (executed["map_group"], executed["map_num"]):
+            # Let the new map settle, but stop before any dialogue opens.
+            for _ in range(12):
+                self.emu.step(1)
+                probe = read_state(self.emu)
+                if probe["situation"] in ("dialogue", "choice", "battle"):
+                    break
+            after = read_state(self.emu)
         self.history.append(f"{call.render()} -> {result}")
         self.history = self.history[-6:]
         if result.startswith("error:"):
@@ -642,6 +653,8 @@ class Runner:
                      tokens_in=tokens_in, observed_map=observed_map,
                      observed_target=observed_target,
                      observed_position=observed_position,
+                     executed_map=executed_map,
+                     executed_position=executed_position,
                      thinking_frames=max(
                          0, executed["frame"] - before["frame"])
                      if "frame" in executed and "frame" in before else 0)
@@ -681,6 +694,7 @@ class Runner:
                         direction=spec.get("direction"),
                         place=spec.get("place"),
                         frontier=[list(tile) for tile in spec.get("frontier", [])],
+                        object_id=spec.get("object_id"),
                         set_step=step)
         if target.kind == "place" and target_done(target, state, self.world):
             target.state = "done"
@@ -760,6 +774,14 @@ class Runner:
                 and not getattr(call, "name", "").startswith("invalid"):
             target.calls += 1
             target.exec_calls += 1
+        if (target.kind == "npc" and target.object_id
+                and self.world.npc_object(key, target.object_id) is None):
+            return self._finish_target(
+                "blocked: object gone", after,
+                Trigger("target_blocked",
+                        f"target blocked: {target.label} disappeared",
+                        "target_blocked", {"label": target.label,
+                                           "reason": "object gone"}))
         if call is not None and call.name == "target_blocked":
             reason = str(call.args[0]) if call.args else "not stated"
             return self._finish_target(
@@ -776,6 +798,32 @@ class Runner:
             elif call.name == "walk_to" and call.args and target.tile \
                     and (int(call.args[0]), int(call.args[1])) == target.tile:
                 through = True
+
+        if result.startswith("error:"):
+            label = target.label
+            related = False
+            if call is not None and call.args:
+                first = str(call.args[0])
+                if call.name in ("talk_to", "go_to") and first == label:
+                    related = True
+                if call.name == "walk_to" and target.tile and len(call.args) == 2:
+                    related = ((int(call.args[0]), int(call.args[1]))
+                               == target.tile)
+                if f"occupied by {label}" in result or label in result:
+                    related = True
+            if call is not None and call.name == "interact" \
+                    and target.kind in ("npc", "sign"):
+                related = True
+            if related:
+                self.target_failures.bump(target.map_key, label)
+                if self.target_failures.count(target.map_key, label) >= 2:
+                    return self._finish_target(
+                        f"blocked: {result.split(':', 1)[-1].strip()[:60]}",
+                        after,
+                        Trigger("target_blocked",
+                                f"target blocked: {label} failed twice",
+                                "target_blocked",
+                                {"label": label, "reason": result[:80]}))
 
         if target.kind == "place":
             if target_done(target, after, self.world):
@@ -1039,7 +1087,9 @@ class Runner:
                 tokens_in: int = 0, observed_map: str = "",
                 observed_position: list[int] | None = None,
                 thinking_frames: int = 0,
-                observed_target: dict | None = None) -> None:
+                observed_target: dict | None = None,
+                executed_map: str = "",
+                executed_position: list[int] | None = None) -> None:
         plan_hash = self._plan_hash()
         prompt = rendered.text if rendered is not None else ""
         state = read_state(self.emu)
@@ -1074,8 +1124,8 @@ class Runner:
             "idle_frames": idle_frames,
             "observed_map": observed_map or state["map_name"],
             "observed_position": observed_position or [state["x"], state["y"]],
-            "executed_map": state["map_name"],
-            "executed_position": [state["x"], state["y"]],
+            "executed_map": executed_map or state["map_name"],
+            "executed_position": executed_position or [state["x"], state["y"]],
             "thinking_frames": thinking_frames,
             "step_index": 0,
             "step_target": "",

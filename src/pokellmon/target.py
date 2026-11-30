@@ -32,6 +32,7 @@ class Target:
     direction: str | None = None
     place: str | None = None
     frontier: list[list[int]] = field(default_factory=list)
+    object_id: str | None = None
     set_step: int = 0
     calls: int = 0
     state: str = "open"          # open | done | expired | ended | blocked
@@ -43,7 +44,8 @@ class Target:
                 "map": list(self.map_key), "kind": self.kind,
                 "tile": list(self.tile) if self.tile else None,
                 "direction": self.direction, "place": self.place,
-                "frontier": self.frontier, "set_step": self.set_step,
+                "frontier": self.frontier, "object_id": self.object_id,
+                "set_step": self.set_step,
                 "calls": self.calls, "state": self.state,
                 "outcome": self.outcome, "exec_calls": self.exec_calls}
 
@@ -57,6 +59,7 @@ class Target:
                    direction=data.get("direction"),
                    place=data.get("place"),
                    frontier=list(data.get("frontier") or []),
+                   object_id=data.get("object_id"),
                    set_step=int(data.get("set_step", 0)),
                    calls=int(data.get("calls", 0)),
                    state=data.get("state", "open"),
@@ -108,6 +111,9 @@ class FailureCounter:
         key = (tuple(map_key), label)
         self.counts[key] = self.counts.get(key, 0) + 1
 
+    def count(self, map_key: tuple[int, int], label: str) -> int:
+        return int(self.counts.get((tuple(map_key), label), 0))
+
     def blocked_targets(self, map_key: tuple[int, int]) -> set[str]:
         return {label for (key, label), count in self.counts.items()
                 if key == tuple(map_key) and count >= 2}
@@ -118,7 +124,7 @@ class FailureCounter:
                 del self.counts[key]
 
     def to_dict(self) -> dict:
-        return {f"{key[0][0]},{key[0][1]}|{label}": count
+        return {f"{key[0]},{key[1]}|{label}": count
                 for (key, label), count in self.counts.items()}
 
     @classmethod
@@ -142,6 +148,8 @@ def target_done(target: Target, state: dict, world) -> bool:
         # A label target on another map is handled by the map-change ending.
         return False
     if target.kind == "npc":
+        if target.object_id and world.npc_object(key, target.object_id) is None:
+            return False
         info = world.talk_info(state, target.label)
         return info["count"] > 0
     if target.kind == "sign":

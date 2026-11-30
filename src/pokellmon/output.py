@@ -442,6 +442,7 @@ def validate_set_target(text: str, *, points: list[dict],
                 "tile": item.get("tile"),
                 "direction": item.get("direction"),
                 "frontier": item.get("frontier", []),
+                "object_id": item.get("object_id"),
                 "place": None, "intent": intent}, None
 
     places = {name.strip().upper(): name for name in (named or [])}

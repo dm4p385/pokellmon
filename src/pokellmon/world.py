@@ -43,6 +43,8 @@ class WorldMemory:
         self.first_visit: dict[tuple[int, int], int] = {}
         # Talks per map and label: {map key: {label: {"count", "last"}}}.
         self.talks: dict[tuple[int, int], dict[str, dict]] = {}
+        # Live NPC objects per map: {map key: {object id: label}}.
+        self.npc_ids: dict[tuple[int, int], dict[str, str]] = {}
         # Checklist status per map: reads, entered doors, crossed edges,
         # reached regions and the last points snapshot for each map.
         self.reads: dict[tuple[int, int], dict[str, int]] = {}
@@ -93,20 +95,33 @@ class WorldMemory:
         visible = self.visible_tiles(state)
         visible_set = set(visible)
         seen.update(visible)
+        # Signs are static map data; NPCs come only from live object events.
+        objects.clear()
         for tile in visible:
-            if tile in mapdata["objects"]:
-                objects[tile] = "npc"
             if tile in mapdata["signs"]:
                 objects[tile] = "sign"
         dynamic = {}
+        live_ids = {}
         for obj in state.get("object_events", []):
             if obj["is_player"] or obj["invisible"]:
                 continue
             if (obj["map_group"], obj["map_num"]) != key:
                 continue
             tile = (obj["x"], obj["y"])
-            if tile in visible_set:
-                dynamic[tile] = "npc"
+            if tile not in visible_set:
+                continue
+            object_id = str(obj.get("local_id") or obj.get("index"))
+            dynamic[tile] = object_id
+            label = self._label(key, f"npc:{object_id}", "N")
+            live_ids[object_id] = label
+        known = self.npc_ids.setdefault(key, {})
+        for object_id in list(known):
+            if object_id not in live_ids:
+                # The object is gone: retire its label with it.
+                known.pop(object_id, None)
+                labels = self.point_labels.get(key, {})
+                labels.pop(f"npc:{object_id}", None)
+        known.update(live_ids)
         self.dynamic[key] = dynamic
         self._update_edge_facts(state, mapdata, seen)
         reached = self.reached_regions.setdefault(key, {})
@@ -268,12 +283,13 @@ class WorldMemory:
             items.append({"label": label, "kind": "door", "tile": tile,
                           "text": f"door -> {name or 'unvisited exit'}"})
 
-        for tile, kind in sorted(dynamic.items()):
+        for tile, object_id in sorted(dynamic.items()):
             if tile not in visible:
                 continue
-            label = self._label(key, f"npc:{tile[0]},{tile[1]}", "N")
+            label = (self.npc_ids.get(key, {}).get(object_id)
+                     or self._label(key, f"npc:{object_id}", "N"))
             items.append({"label": label, "kind": "npc", "tile": tile,
-                          "text": "NPC"})
+                          "text": "NPC", "object_id": object_id})
 
         for tile, kind in sorted(objects.items()):
             if tile not in visible:
@@ -282,10 +298,6 @@ class WorldMemory:
                 label = self._label(key, f"sign:{tile[0]},{tile[1]}", "S")
                 items.append({"label": label, "kind": "sign", "tile": tile,
                               "text": "sign"})
-            elif tile not in dynamic:
-                label = self._label(key, f"npc:{tile[0]},{tile[1]}", "N")
-                items.append({"label": label, "kind": "npc", "tile": tile,
-                              "text": "NPC"})
         items.sort(key=lambda item: (POINT_ORDER[item["kind"]],
                                      item.get("tile") or (0, 0)))
         self.last_points[key] = [dict(item) for item in items]
@@ -393,6 +405,15 @@ class WorldMemory:
         warp = self.warp_for(state, label)
         return warp["to"] if warp else None
 
+    def npc_object(self, key: tuple[int, int], object_id: str) -> str | None:
+        return self.npc_ids.get(key, {}).get(object_id)
+
+    def npc_label_at(self, state: dict, tile: tuple[int, int]) -> str | None:
+        for item in self.points(state):
+            if item["kind"] == "npc" and item.get("tile") == tile:
+                return item["label"]
+        return None
+
     def talk_info(self, state: dict, label: str) -> dict:
         return (self.talks.get(self.key(state), {}).get(label)
                 or {"count": 0, "last": ""})
@@ -478,6 +499,8 @@ class WorldMemory:
                             for key, step in self.first_visit.items()},
             "talks": {self._key_text(key): values
                       for key, values in self.talks.items()},
+            "npc_ids": {self._key_text(key): dict(values)
+                        for key, values in self.npc_ids.items()},
             "reads": {self._key_text(key): values
                       for key, values in self.reads.items()},
             "entered_doors": {self._key_text(key): values
@@ -531,6 +554,8 @@ class WorldMemory:
                         "nothing_new": bool(value.get("nothing_new", False))}
                 for label, value in values.items()}
             for key, values in data.get("talks", {}).items()}
+        world.npc_ids = {cls._key_tuple(key): dict(values)
+                         for key, values in data.get("npc_ids", {}).items()}
         world.reads = {cls._key_tuple(key): {label: int(count)
                                              for label, count in values.items()}
                        for key, values in data.get("reads", {}).items()}

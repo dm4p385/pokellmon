@@ -355,6 +355,15 @@ class Navigator:
                 return held
             if held == "other":
                 return "other"
+            # The doorway can need a second hold after the approach step.
+            self.emu.step(12)
+            held = self._hold_until_warp(direction, target, source, frames=180)
+            if held == "ok":
+                return "ok"
+            if held.startswith("error:"):
+                return held
+            if held == "other":
+                return "other"
         return None
 
     def walk_to_map(self, name: str) -> str:

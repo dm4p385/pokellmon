@@ -243,9 +243,110 @@ def main() -> None:
     checklist(check, emu)
     kind_errors(check, emu)
     stairs(check)
+    npc_lifecycle(check, emu)
+    target_errors(check, emu)
+    warp_timing(check, emu)
     print("H11 target planner:", "PASS" if check.ok else "FAIL")
     if not check.ok:
         raise SystemExit(1)
+
+
+
+
+def npc_lifecycle(check: Check, emu: Emu) -> None:
+    """NPC labels follow live object events; moved/vanished objects behave."""
+    state = state_of(emu, "world_oldman")
+    world = WorldMemory().update(state, 0)
+    items = [item for item in world.points(state) if item["kind"] == "npc"]
+    check.add("npc list is live", len(items) >= 1, f"{[i['label'] for i in items]}")
+    first = items[0]
+    label, tile = first["label"], first["tile"]
+    moved = dict(state)
+    events = [dict(obj) for obj in state.get("object_events", [])]
+    target_index = next(i for i, obj in enumerate(events)
+                        if not obj["is_player"] and (obj["x"], obj["y"]) == tile)
+    events[target_index]["x"] = tile[0] - 1
+    events[target_index]["y"] = tile[1] + 1
+    moved["object_events"] = events
+    world.update(moved, 1)
+    after = [item for item in world.points(moved)
+             if item["kind"] == "npc" and item["object_id"]
+             == first.get("object_id")]
+    moved_ok = bool(after) and after[0]["label"] == label \
+        and after[0]["tile"] == (tile[0] - 1, tile[1] + 1)
+    check.add("moved npc keeps its label", moved_ok, f"{after}")
+
+    gone = dict(state)
+    gone_events = [obj for i, obj in enumerate(events) if i != target_index]
+    gone["object_events"] = gone_events
+    world.update(gone, 2)
+    labels = [item["label"] for item in world.points(gone)
+              if item["kind"] == "npc"]
+    check.add("vanished npc label removed", label not in labels, f"{labels}")
+
+    target = Target(label, "talk", (state["map_group"], state["map_num"]),
+                    "npc", tile=tile, object_id=first.get("object_id"))
+    runner = Runner(emu, ScriptedPolicy([]), RunConfig(policy_name="scripted",
+                                                       max_steps=1,
+                                                       store_prompts=False))
+    runner.load_start("world_oldman")
+    runner.world = world
+    runner.target = target
+    trigger = runner._advance_target(gone, gone,
+                                     ToolCall("walk_to", [tile[0], tile[1]]),
+                                     "ok")
+    check.add("vanished target ends", trigger is not None
+              and trigger.planner_value == "target_blocked", f"{trigger}")
+
+
+def target_errors(check: Check, emu: Emu) -> None:
+    state = state_of(emu, "world_oldman")
+    runner = Runner(emu, ScriptedPolicy([]), RunConfig(policy_name="scripted",
+                                                       max_steps=1,
+                                                       store_prompts=False))
+    runner.load_start("world_oldman")
+    npc = next(item for item in runner.world.points(state)
+               if item["kind"] == "npc")
+    target = Target(npc["label"], "talk",
+                    (state["map_group"], state["map_num"]), "npc",
+                    tile=npc["tile"], object_id=npc["object_id"])
+    runner.target = target
+    for _ in range(2):
+        trigger = runner._advance_target(
+            state, state, ToolCall("talk_to", [npc["label"]]),
+            "error: nothing to interact with")
+    count = runner.target_failures.count(target.map_key, npc["label"])
+    check.add("tool errors count as failures", count >= 2, f"count={count}")
+
+    points = [{"label": npc["label"], "kind": "npc", "tile": npc["tile"]}]
+    _, error = validate_set_target(
+        f'set_target("{npc["label"]}", "talk")', points=points,
+        failed={npc["label"]})
+    check.add("failed label is refused", error is not None
+              and "twice" in error, f"{error}")
+
+
+def warp_timing(check: Check, emu: Emu) -> None:
+    emu.load_state("bedroom")
+    emu.step(4)
+    world = WorldMemory().update(read_state(emu), 0)
+    nav = Navigator(emu, world)
+    result = nav.walk_to(10, 2)
+    state = read_state(emu)
+    check.add("door walk enters the next map", result.startswith("ok: entered")
+              and state["map_name"] == "Player's house 1F", result)
+
+    runner = Runner(emu, ScriptedPolicy(["walk_to(10, 2)"]),
+                    RunConfig(policy_name="scripted", max_steps=1,
+                              store_prompts=False))
+    runner.load_start("bedroom")
+    runner.run()
+    row = runner.rows[0]
+    check.add("observed and executed are logged",
+              row.get("observed_map") == "Player's house 2F"
+              and row.get("executed_map") == "Player's house 2F"
+              and row.get("executed_position") is not None
+              and row.get("map") == "Player's house 1F", f"{row.get('observed_map')} -> {row.get('executed_map')} / {row.get('map')}")
 
 
 if __name__ == "__main__":
