@@ -14,6 +14,7 @@ from dataclasses import dataclass
 # Frozen instruction vocabulary. Do not add event-specific words here.
 INSTRUCTION = re.compile(
     r"\b(need|must|have to|deliver|take (this|it)|bring|can't)\b", re.IGNORECASE)
+SPEAKER = re.compile(r"^([A-Z][A-Za-z0-9 .'\-]{0,20}):\s*")
 # Situations whose visible text is a message box, not a menu.
 MESSAGE_BOX_SITUATIONS = {"dialogue", "choice", "battle"}
 PINNED_INSTRUCTIONS = 2
@@ -34,6 +35,7 @@ class Journal:
     def __init__(self) -> None:
         self.entries: list[JournalEntry] = []
         self.seen: set[str] = set()
+        self.clues: list[dict] = []
 
     def add(self, state: dict, step: int) -> JournalEntry | None:
         text = state.get("text")
@@ -56,6 +58,7 @@ class Journal:
                 self.seen.discard(last.text)
                 self.seen.add(text)
                 last.text = text
+                self._note_clue(last)
                 return None
         self.seen.add(text)
         entry = JournalEntry(
@@ -68,7 +71,35 @@ class Journal:
             text=text,
         )
         self.entries.append(entry)
+        self._note_clue(entry)
         return entry
+
+    def _note_clue(self, entry: JournalEntry) -> None:
+        """Keep one permanent clue per complete line, game words only."""
+        match = SPEAKER.match(entry.text)
+        source = match.group(1).strip() if match else entry.source
+        text = entry.text.strip()
+        if not text:
+            return
+        if self.clues and (self.clues[-1]["source"] == source
+                           or (match is None
+                               and not self.clues[-1]["text"].endswith(
+                                   (".", "!", "?")))):
+            previous = self.clues[-1]["text"]
+            if previous == text:
+                return
+            if text.startswith(previous):
+                self.clues[-1]["text"] = text
+                return
+            if not previous.endswith((".", "!", "?")):
+                self.clues[-1]["text"] = f"{previous} {text}".strip()
+                return
+        self.clues.append({"id": f"C{len(self.clues) + 1}",
+                           "source": source, "text": text})
+
+    def clue_lines(self) -> list[str]:
+        return [f'{clue["id"]} {clue["source"]}: "{clue["text"]}"'
+                for clue in self.clues]
 
     @staticmethod
     def _instruction(text: str) -> bool:
@@ -85,6 +116,7 @@ class Journal:
                 for entry in self.entries
             ],
             "seen": sorted(self.seen),
+            "clues": list(self.clues),
         }
 
     @classmethod
@@ -92,6 +124,7 @@ class Journal:
         journal = cls()
         journal.entries = [JournalEntry(**entry) for entry in data.get("entries", [])]
         journal.seen = set(data.get("seen", []))
+        journal.clues = list(data.get("clues", []))
         return journal
 
     def instruction_indices(self, limit: int = PINNED_INSTRUCTIONS,

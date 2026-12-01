@@ -33,6 +33,7 @@ CAPS = {
     "history": 160,
     "known": 150,
     "journal": 300,
+    "clues": 220,
     "recent": 250,
 }
 TOTAL_CAP = sum(CAPS.values())
@@ -99,6 +100,7 @@ class Observation:
     known: list[str]
     failures: list[str]
     journal: list[str]
+    clues: list[str]
     recent: list[str]
     strategy: str = ""
     enemy: str = ""
@@ -189,6 +191,7 @@ class Observation:
             known=known,
             failures=tried,
             journal=text_read,
+            clues=(journal.clue_lines() if journal is not None else []),
             recent=(recent or [])[-6:],
             strategy=(plan_obj.strategy if plan_obj is not None else ""),
             enemy=enemy,
@@ -305,6 +308,7 @@ class Observation:
             ("points", ["== CHECKLIST ==", *self.checklist]),
             ("known", ["== KNOWN ==", *self.known]),
             ("journal", ["== TEXT READ ==", *self.journal]),
+            ("clues", ["== CLUES ==", *self.clues]),
             ("recent", self._recent_lines(True)),
         ])
 
@@ -322,6 +326,7 @@ class Observation:
                          *(self.history or ["- none yet"])]),
             ("known", ["== KNOWN ==", *self.known]),
             ("journal", ["== TEXT READ ==", *self.journal]),
+            ("clues", ["== CLUES ==", *self.clues]),
             ("recent", self._recent_lines(False)),
         ]
         return self._render(blocks)

@@ -80,6 +80,7 @@ class RunConfig:
     # Safety cap for a run; D11 has no formal budget yet.
     max_seconds: float | None = None
     endpoint: str = ""
+    refuse_done_targets: bool = True
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -693,7 +694,8 @@ class Runner:
                 done[label] = "crossed"
             elif kind == "region" and self.world.reached(state, label):
                 done[label] = "reached"
-        self.policy.done_labels = done
+        self.policy.done_labels = (done if self.config.refuse_done_targets
+                                   else {})
         planner_obs = self._observation(state)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
@@ -863,6 +865,39 @@ class Runner:
                 return self._finish_target(
                     "done", after,
                     Trigger("target done", f"target done: {target.label}",
+                            "target done", {"label": target.label}))
+            if target.calls >= target.expired_after:
+                return self._finish_target(
+                    "expired", after,
+                    Trigger("expired", f"target expired: {target.label}",
+                            "expired", {"label": target.label}))
+            return None
+
+        if target.kind == "region":
+            word = {"N": "north", "S": "south", "E": "east",
+                    "W": "west"}.get(target.label[1:2], "")
+            if map_changed:
+                return self._finish_target(
+                    "done", after,
+                    Trigger("target done", f"target done: {target.label}",
+                            "target done", {"label": target.label}))
+            if call is not None and call.name == "explore" \
+                    and ("stopped at a wall" in result
+                         or result.startswith("error:")):
+                return self._finish_target(
+                    "blocked", after,
+                    Trigger("target_blocked",
+                            f"target blocked: {target.label} (way blocked)",
+                            "target_blocked",
+                            {"label": target.label, "reason": result[:80]}))
+            frontier = self.world._frontier_map(after)
+            unseen = any(self.world._region_word(
+                tile, (after["x"], after["y"])) == word for tile in frontier)
+            if word and not unseen:
+                return self._finish_target(
+                    "done", after,
+                    Trigger("target done",
+                            f"target done: {target.label} (nothing unseen)",
                             "target done", {"label": target.label}))
             if target.calls >= target.expired_after:
                 return self._finish_target(
@@ -1210,6 +1245,7 @@ class Runner:
             "adapter_hash": self.config.adapter_hash,
             "seed": self.config.seed,
             "prompt_version": PROMPT_VERSION,
+            "refuse_done_targets": self.config.refuse_done_targets,
             "loop_check": {"window": LOOP_WINDOW, "tiles": LOOP_TILES,
                            "talk_repeat": TALK_REPEAT},
             "game_clock": self.config.game_clock,
@@ -1316,6 +1352,7 @@ class Runner:
             "start_ram_hash": self.start_ram_hash,
             "harness_commit": self.harness_commit,
             "prompt_version": PROMPT_VERSION,
+            "refuse_done_targets": self.config.refuse_done_targets,
             "loop_check": {"window": LOOP_WINDOW, "tiles": LOOP_TILES,
                            "talk_repeat": TALK_REPEAT},
             "target_rules": {"expiry": TARGET_EXPIRY,

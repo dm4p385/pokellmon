@@ -173,6 +173,26 @@ def stalls(check: Check, emu: Emu) -> None:
               and "already tried" in error, f"{error}")
 
 
+def clues(check: Check, emu: Emu) -> None:
+    from pokellmon.journal import Journal
+    journal = Journal()
+    base = {"map_name": "Pallet Town", "map_group": 3, "map_num": 0,
+            "x": 4, "y": 6, "text_active": True, "text_valid": True,
+            "situation": "dialogue", "text_source": "field"}
+    first = dict(base, text="MOM: Take this parcel to PROF. OAK", text_page=1)
+    second = dict(base, text="PROF. OAK, next door, is waiting for it.",
+                  text_page=2)
+    journal.add(first, 1)
+    journal.add(second, 2)
+    clue = journal.clues[-1]["text"] if journal.clues else ""
+    check.add("clue keeps both pages", "parcel" in clue and "next door" in clue,
+              clue)
+    check.add("clue is not truncated", len(clue) > 50, f"len={len(clue)}")
+    restored = Journal.from_dict(journal.to_dict())
+    check.add("clue survives save/load",
+              restored.clues[-1]["text"] == clue, "")
+
+
 def drift(check: Check, emu: Emu) -> None:
     class WarpPolicy(ScriptedPolicy):
         def act(self, obs):
@@ -272,6 +292,7 @@ def main() -> None:
     loop_rule(check)
     talk_memory(check, emu)
     drift(check, emu)
+    clues(check, emu)
     print(f"window={LOOP_WINDOW} tiles={LOOP_TILES} talk={TALK_REPEAT}")
     print("H10 steering:", "PASS" if check.ok else "FAIL")
     if not check.ok:

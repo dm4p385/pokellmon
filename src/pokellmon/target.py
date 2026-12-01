@@ -219,11 +219,8 @@ def checklist_lines(state: dict, world) -> list[str]:
             text = f"{label}  door     {pos}"
             destination = world.warp_destination_name(state, label)
             if world.entered(state, label):
-                dest_key = world.warp_destination_key(state, label)
-                unchecked = (unchecked_count(state, world, dest_key)
-                             if dest_key is not None else 0)
-                text += (f"   -> {destination} (visited, {unchecked} unchecked)"
-                         if destination else "   entered")
+                text += (f"   -> {destination}" if destination
+                         else "   entered")
             else:
                 text += (f"   -> {destination}" if destination
                          else "   not entered yet")

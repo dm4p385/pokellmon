@@ -43,6 +43,7 @@ class FakeServer:
 
     def __init__(self) -> None:
         self.replies: list[str] = []
+        self.statuses: list[int] = []
         self.requests: list[dict] = []
         self.headers: list[dict] = []
         server = self
@@ -53,6 +54,15 @@ class FakeServer:
                 body = json.loads(self.rfile.read(length))
                 server.requests.append(body)
                 server.headers.append(dict(self.headers))
+                status = server.statuses.pop(0) if server.statuses else 200
+                if status != 200:
+                    raw = b"temporary failure"
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
                 text = server.replies.pop(0) if server.replies else "advance()"
                 payload = {
                     "choices": [{"message": {"role": "assistant",
@@ -214,6 +224,19 @@ def policy_checks(server: FakeServer, check: Check) -> None:
               f"requests={bad.requests_made}")
 
 
+def transport_retry(server: FakeServer, check: Check) -> None:
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent))
+    from live_llm import TunnelPolicy
+    server.statuses = [503]
+    policy = TunnelPolicy(server.base_url, KEY, "m", timeout=5)
+    reply = policy._chat("Reply with the single word: ready.")
+    check.add("503 is retried once", reply.strip() != ""
+              and policy.last_attempts == 2,
+              f"attempts={policy.last_attempts}")
+
+
 def runner_check(server: FakeServer, check: Check) -> None:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
@@ -283,6 +306,7 @@ def main() -> None:
     with contextlib.redirect_stdout(Tee(sys.stdout, buffer)):
         try:
             policy_checks(server, check)
+            transport_retry(server, check)
             runner_check(server, check)
         finally:
             server.close()

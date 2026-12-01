@@ -189,6 +189,53 @@ def main() -> None:
     ok = ok and crossed_ok
     print(f"{'explore_map_change':26} {crossed_ok}  {crossed!r} -> {read_state(emu)['map_name']}")
 
+    # Doors listed in the house and Pallet Town must fire.
+    door_states = ["bedroom", "route_01_house1f", "route_02_pallet"]
+    for state_name in door_states:
+        emu.load_state(state_name)
+        nav.world = None
+        sync()
+        doors = [item["label"] for item in nav.world.points(read_state(emu))
+                 if item["kind"] == "door"]
+        for label in doors:
+            emu.load_state(state_name)
+            nav.world = None
+            sync()
+            before = read_state(emu)
+            result = nav.go_to(label)
+            after = read_state(emu)
+            fired = (result.startswith("ok") and
+                     (after["map_group"], after["map_num"]) !=
+                     (before["map_group"], before["map_num"]))
+            ok = ok and fired
+            print(f"{'door:' + state_name + ':' + label:26} {fired}  "
+                  f"{result!r} -> {after['map_name']}")
+
+    emu.load_state("world_oldman")
+    nav.world = None
+    sync()
+    state = read_state(emu)
+    npc_tiles = nav._dynamic_objects(state)
+    live = {(obj["x"], obj["y"]) for obj in state["object_events"]
+            if not obj["is_player"] and not obj["invisible"]
+            and (obj["map_group"], obj["map_num"]) ==
+            (state["map_group"], state["map_num"])}
+    npc_ok = live <= npc_tiles and bool(live)
+    blocked = nav.walk_to(21, 10)
+    precise = blocked.startswith("error: no path") or \
+        blocked.startswith("error: could not reach")
+    ok = ok and npc_ok and precise
+    print(f"{'npc_blocking':26} {npc_ok and precise}  "
+          f"tiles={sorted(npc_tiles)} walk={blocked!r}")
+
+    emu.load_state("world_signlady")
+    nav.world = None
+    sync()
+    around = nav.walk_to(12, 1)
+    around_ok = around.startswith("ok")
+    ok = ok and around_ok
+    print(f"{'path_around_npc':26} {around_ok}  {around!r}")
+
     print("T3 gate:", "PASS" if ok else "FAIL")
     if not ok:
         raise SystemExit(1)

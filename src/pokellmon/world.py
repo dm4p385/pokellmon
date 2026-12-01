@@ -25,6 +25,19 @@ DIRECTION_WORDS = {"up": "north", "down": "south",
 DIRECTION_LETTERS = {"north": "N", "south": "S", "east": "E", "west": "W"}
 POINT_ORDER = {"region": 0, "exit": 1, "edge": 2, "door": 3, "npc": 4,
                "sign": 5}
+# Metatile behaviours that actually fire a warp: doors, stairs and mats.
+WORKING_WARP_BEHAVIORS = {0x61, 0x62, 0x63, 0x64, 0x65, 0x69, 0x6A, 0x6B,
+                          0x6C, 0x6D, 0x6E, 0x6F, 0x70}
+
+
+def warp_behavior(warp: dict) -> int:
+    value = warp.get("behavior", 0)
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError:
+            return 0
+    return int(value or 0)
 
 
 class WorldMemory:
@@ -277,6 +290,8 @@ class WorldMemory:
         for warp in mapdata["warps"]:
             tile = (warp["x"], warp["y"])
             if tile not in seen or tile not in visible:
+                continue
+            if warp_behavior(warp) not in WORKING_WARP_BEHAVIORS:
                 continue
             label = self._label(key, f"door:{tile[0]},{tile[1]}", "D")
             target = warp["to"]

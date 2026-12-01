@@ -119,9 +119,11 @@ class TunnelPolicy(LLMPolicy):
         super().__init__(*args, **kwargs)
         parts = urllib.parse.urlsplit(self.base_url)
         self._host = parts.hostname or ""
-        self._port = parts.port or 443
+        self._port = parts.port or (443 if parts.scheme == "https" else 80)
+        self._scheme = parts.scheme
         self._path = (parts.path.rstrip("/") or "") + "/chat/completions"
         self._conn: http.client.HTTPSConnection | None = None
+        self.last_attempts = 0
 
     def _close(self) -> None:
         if self._conn is not None:
@@ -139,11 +141,16 @@ class TunnelPolicy(LLMPolicy):
             "ngrok-skip-browser-warning": "true",
         }
         last: Exception | None = None
+        self.last_attempts = 0
         for attempt in range(self.attempts):
+            self.last_attempts = attempt + 1
             try:
                 if self._conn is None:
-                    self._conn = http.client.HTTPSConnection(
-                        self._host, self._port, timeout=self.timeout)
+                    factory = (http.client.HTTPSConnection
+                               if self._scheme == "https"
+                               else http.client.HTTPConnection)
+                    self._conn = factory(self._host, self._port,
+                                         timeout=self.timeout)
                 self._conn.request("POST", self._path, body=payload,
                                    headers=headers)
                 reply = self._conn.getresponse()

@@ -54,19 +54,26 @@ class Navigator:
         return MAPS.get((state["map_group"], state["map_num"]))
 
     def _dynamic_objects(self, state: dict) -> set[tuple[int, int]]:
+        key = (state["map_group"], state["map_num"])
+        tiles = {
+            (obj["x"], obj["y"])
+            for obj in state.get("object_events", [])
+            if not obj["is_player"] and not obj["invisible"]
+            and (obj["map_group"], obj["map_num"]) == key}
         # After the starter, the sign lady stands at (12, 2) in Pallet Town.
         if (state["map_group"], state["map_num"]) == (3, 0) and state["flags"]["starter"]:
-            return {(12, 2)}
+            tiles.add((12, 2))
+            return tiles
         # The Viridian old man blocks the road until the parcel is delivered;
         # once standing by the road he still occupies (21, 8). The road is two
         # tiles wide here, so a planner that knows his tile can step around him.
         if (state["map_group"], state["map_num"]) == (3, 1):
             old_man = state.get("old_man_var", 2)
             if old_man == 0:
-                return {(21, 11)}
+                tiles.add((21, 11))
             if old_man == 1:
-                return {(21, 8)}
-        return set()
+                tiles.add((21, 8))
+        return tiles
 
     def _blocked(self, mapdata: dict, x: int, y: int, target: tuple[int, int],
                  warps: set[tuple[int, int]], extra: set[tuple[int, int]]) -> bool:
@@ -167,15 +174,28 @@ class Navigator:
                     break
             if after["situation"] == "choice":
                 return "choice"
+            # A talk or sign opened on the tile ahead: no movement happened.
+            return "blocked"
         if after["situation"] == "choice":
             return "choice"
+        if ((after["x"], after["y"]) == before_pos
+                and (after["map_group"], after["map_num"]) == before_map):
+            # A dialogue opened on the tile ahead; the player did not move.
+            return "blocked"
         return "ok"
 
     def _walk_path(self, path: list[str], allow_map: tuple[int, int] | None = None) -> str:
         for direction in path:
             result = None
             for _ in range(4):
+                probe = self._state()
                 result = self._step(direction)
+                if result == "ok" and (self._state()["x"],
+                                       self._state()["y"]) == (probe["x"],
+                                                               probe["y"]):
+                    self.last_blocked = (probe["x"] + DIRS[direction][0],
+                                         probe["y"] + DIRS[direction][1])
+                    result = "blocked"
                 if result == "ok":
                     break
                 if result.startswith("error:"):
@@ -192,22 +212,30 @@ class Navigator:
                 if allow_map and (state["map_group"], state["map_num"]) == allow_map:
                     return "ok"
                 return f"error: left the map while walking ({state['map_name']})"
-            return f"error: movement blocked at ({self._state()['x']}, {self._state()['y']})"
+            state = self._state()
+            self.last_blocked = (state["x"] + DIRS[direction][0],
+                                 state["y"] + DIRS[direction][1])
+            return f"error: movement blocked at ({state['x']}, {state['y']})"
         return "ok"
 
     def _walk_to_tile(self, mapdata: dict, target: tuple[int, int],
                       extra: set[tuple[int, int]]) -> str:
+        blocked: set[tuple[int, int]] = set()
         for _ in range(8):
             state = self._state()
             if (state["x"], state["y"]) == target:
                 return "ok"
-            path = self._path(mapdata, (state["x"], state["y"]), target, extra)
+            path = self._path(mapdata, (state["x"], state["y"]), target,
+                              extra | blocked)
             if path is None:
                 return f"error: no path from ({state['x']}, {state['y']}) to {target}"
             result = self._walk_path(path)
             if result.startswith("ok"):
                 continue
             if result.startswith("error: movement blocked"):
+                tile = getattr(self, "last_blocked", None)
+                if tile is not None and tile not in blocked:
+                    blocked.add(tile)
                 continue
             return result
         state = self._state()
@@ -320,7 +348,13 @@ class Navigator:
         source = (state["map_group"], state["map_num"])
 
         # Directional warps (arrows and stairs) only fire from one side.
-        fixed = ENTRY_DIRECTION.get(warp.get("behavior"))
+        behavior = warp.get("behavior", 0)
+        if isinstance(behavior, str):
+            try:
+                behavior = int(behavior, 0)
+            except ValueError:
+                behavior = 0
+        fixed = ENTRY_DIRECTION.get(behavior)
         if fixed is not None:
             dx, dy = DIRS[fixed]
             candidates = [(fixed, warp["x"] - dx, warp["y"] - dy)]

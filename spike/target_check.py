@@ -131,11 +131,6 @@ def lifecycle(check: Check, emu: Emu) -> None:
     world.mark_crossed(up, "XS")
     check.add("edge done when crossed", target_done(runner.target, up, world))
 
-    runner.target = Target("EE", "explore", (up["map_group"], up["map_num"]),
-                           "region", frontier=[[up["x"], up["y"]]])
-    check.add("region done on a frontier tile",
-              target_done(runner.target, up, world))
-
     runner.target = Target("Pallet Town", "go", (up["map_group"],
                                                  up["map_num"]), "place",
                            place="Pallet Town")
@@ -285,6 +280,47 @@ def exhausted_and_place(check: Check, emu: Emu) -> None:
               'go_to("<label>")' in obs.render().text, "")
 
 
+def region_endings(check: Check, emu: Emu) -> None:
+    pallet = state_of(emu, "route_02_pallet")
+    route1 = state_of(emu, "route1_entered2")
+    runner = Runner(emu, ScriptedPolicy([]), RunConfig(policy_name="scripted",
+                                                       max_steps=1,
+                                                       store_prompts=False))
+    runner.load_start("route_02_pallet")
+    target = Target("EN", "explore", (pallet["map_group"], pallet["map_num"]),
+                    "region", direction="north", frontier=[[4, 5]])
+    runner.target = target
+    not_done = runner._advance_target(pallet, pallet, None, "")
+    check.add("region not done on an edge tile", not_done is None,
+              f"{not_done}")
+
+    runner.target = Target("EN", "explore",
+                           (pallet["map_group"], pallet["map_num"]), "region",
+                           direction="north", frontier=[[4, 5]])
+    done = runner._advance_target(pallet, route1, None, "")
+    check.add("region done on map change", done is not None
+              and done.planner_value == "target done", f"{done}")
+
+    runner.target = Target("EN", "explore",
+                           (pallet["map_group"], pallet["map_num"]), "region",
+                           direction="north", frontier=[[4, 5]])
+    blocked = runner._advance_target(
+        pallet, pallet, ToolCall("explore", ["up"]),
+        "ok: explored 2 tiles up; stopped at a wall")
+    check.add("region blocked ending", blocked is not None
+              and blocked.planner_value == "target_blocked", f"{blocked}")
+
+    runner.target = Target("EN", "explore",
+                           (pallet["map_group"], pallet["map_num"]), "region",
+                           direction="north", frontier=[[4, 5]])
+    original = runner.world._frontier_map
+    runner.world._frontier_map = lambda state: {}
+    none_left = runner._advance_target(pallet, pallet, None, "")
+    runner.world._frontier_map = original
+    check.add("region done with nothing unseen", none_left is not None
+              and none_left.planner_value == "target done", f"{none_left}")
+
+
 def main() -> None:
     if not ROM.exists():
         print("skip: ROM absent")
@@ -301,6 +337,7 @@ def main() -> None:
     warp_timing(check, emu)
     exhausted_and_place(check, emu)
     done_labels(check)
+    region_endings(check, emu)
     print("H11 target planner:", "PASS" if check.ok else "FAIL")
     if not check.ok:
         raise SystemExit(1)
