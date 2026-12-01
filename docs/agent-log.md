@@ -28,6 +28,41 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-12-01: harness step 1 (doors, pathing, clues, E targets, retries)
+
+**Status:** done
+
+**What I did:** Five fact-based harness fixes in one change set (`821be95`).
+
+1. **Fake doors.** `world.points()` lists a warp only when its metatile behaviour is a working door/stairs/mat (`WORKING_WARP_BEHAVIORS`), so the `0x0` warp at house 1F `(5,8)` no longer appears as a door. `navigation.ENTRY_DIRECTION` now normalises the behaviour string to an int (it never matched before).
+2. **Pathing.** Live `object_events` NPC tiles are blocked in the pathfinder; a blocked move records the tile and re-paths instead of retrying the same route; `_step` no longer reports `ok` when dialogue opened and the player did not move.
+3. **Full dialogue and clues.** The journal keeps whole lines and a permanent clue list (`C<n> SPEAKER: "line"`), merging pages of the same box, never truncating; shown as `== CLUES ==` in both views and stored in save/load.
+4. **E targets.** A region target is no longer done on the first frontier tile; it ends only on a map change, a blocked `explore`, or when nothing unseen is left in that direction.
+5. **Small fixes.** `RunConfig.refuse_done_targets` (default on, off in the runner-check config, recorded in the manifest); CHECKLIST no longer prints “(visited, N unchecked)”; the tunnel client retries HTTP 5xx/timeouts with backoff and records attempts (and now supports http:// for the fake-server test).
+
+**What I verified:**
+- `nav_check`: every listed door fires — bedroom D1 → house 1F, house 1F D1 → 2F, Pallet D1 → house 1F; the fake `0x0` door is not listed. Live NPC tiles are blocked (`npc_blocking`: precise `no path` instead of a retry loop) and `path_around_npc` reaches `(12,1)` around the sign lady.
+- `steering_check`: clues keep both pages (`len=75`), are not truncated, survive save/load, and no speaker is invented.
+- `target_check`: region not done on an edge tile; done on map change; blocked ending; done when nothing unseen; plus all earlier target checks.
+- `llm_check`: `503 is retried once attempts=2`; validation still has no retries.
+- `spike/check_all.py` (not `--full`) on 2026-12-01: `commit: 821be95`, `tree: 9e02c5feecc2c60b532c495b68ac929e4ad2bd6d`, `code_clean: True`, `summary: PASS`, including `nav_check`, `target_check`, `steering_check`, `runner_check`, `live_check`, `dashboard_check`, `oracle_check`, `llm_check`, `executor_bench`, `planner_bench`, `route_breakdown` (1394 rows).
+
+**What I guessed or did not verify:**
+- Working warp behaviours are a whitelist of the door/stairs/mat values seen in pret data plus the arrow/stair warps; a new map with an unusual mat behaviour may need adding.
+- The blocked-tile learner treats one blocked move as permanent for that attempt only; it is not remembered across calls.
+- Clue merging relies on the speaker prefix and the previous line not ending in `.`, `!` or `?`; a line split after terminal punctuation starts a new clue.
+- The first `check_all` attempt hit the 30-minute outer tool timeout; every script passes on its own and the rerun with a longer cap passed, so the gate is the rerun.
+
+**Surprises:**
+- The stair/door behaviour was stored as a hex string, so `ENTRY_DIRECTION` silently never matched; that is likely why stairs and some doors felt unreliable.
+- Talking into an NPC made `_step` report `ok` without moving (dialogue consumed the A presses), which is what made the pathfinder retry the same route eight times.
+
+**Decisions I need from the user:** none. No live model run was started in this step.
+
+**Files changed:** `src/pokellmon/world.py`, `navigation.py`, `journal.py`, `observation.py`, `target.py`, `runner.py`, `spike/live_llm.py`, `spike/nav_check.py`, `spike/runner_check.py`, `spike/llm_check.py`, `spike/steering_check.py`, `spike/target_check.py`, `spike/check_results.txt`, `docs/agent-log.md`.
+
+**Next, if told to continue:** live seeds with the user's sampling settings; the door and E-target fixes are gate-verified offline only.
+
 ## 2026-11-20: single-target planner and status checklist (0.9)
 
 **Status:** done

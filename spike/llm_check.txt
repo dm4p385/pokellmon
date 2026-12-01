@@ -11,6 +11,7 @@ valid planner reply                PASS target={'label': 'D1', 'kind': 'door', '
 invalid planner adopts no target   PASS target=None rejected="error: 'ZZ9' is not a target here; use a CHECKLIST label or a place the game has named. Valid targets now: door: D1"
 planner repair turn                PASS repaired=True target={'label': 'D1', 'kind': 'door', 'tile': (10, 2), 'direction': None, 'frontier': [], 'object_id': None, 'place': None, 'intent': 'leave the room and look outside'}
 transport error is not retried     PASS requests=1
+503 is retried once                PASS attempts=2
 runner logs a rejection as the result PASS call=invalid() result="error: expected one tool call like walk_to(12, 27), got 'definitely not a tool call'"
 runner uses server token usage     PASS tokens_in=3702 tokens_out=21
 runner replays the rendered planner prompt PASS tokens_in=1234

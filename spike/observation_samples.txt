@@ -1,8 +1,8 @@
 prompt_version 0.9-provisional
-total cap 2830
+total cap 3050
 
 ### route_00_bedroom (free)
-tokens {'system': 446, 'goal': 9, 'situation': 24, 'local_map': 140, 'points': 57, 'known': 16, 'journal': 3, 'recent': 37} total 739
+tokens {'system': 446, 'goal': 9, 'situation': 24, 'local_map': 140, 'points': 57, 'known': 16, 'journal': 3, 'clues': 2, 'recent': 37} total 742
 
 prompt_version 0.9-provisional
 
@@ -65,6 +65,8 @@ Tried and failed here: none
 
 == TEXT READ ==
 
+== CLUES ==
+
 == RECENT ==
 walk_to(13,35) -> ok
 walk_to(13,30) -> interrupted: wild battle started
@@ -74,7 +76,7 @@ interact() -> ok
 advance() -> ok
 
 ### route_06_viridian (navigation)
-tokens {'system': 446, 'goal': 9, 'situation': 36, 'local_map': 137, 'points': 50, 'known': 19, 'journal': 3, 'recent': 37} total 743
+tokens {'system': 446, 'goal': 9, 'situation': 36, 'local_map': 137, 'points': 50, 'known': 19, 'journal': 3, 'clues': 2, 'recent': 37} total 746
 
 prompt_version 0.9-provisional
 
@@ -136,6 +138,8 @@ Tried and failed here: walk_to(0,0) blocked
 
 == TEXT READ ==
 
+== CLUES ==
+
 == RECENT ==
 walk_to(13,35) -> ok
 walk_to(13,30) -> interrupted: wild battle started
@@ -145,7 +149,7 @@ interact() -> ok
 advance() -> ok
 
 ### debug_grind5 (forest)
-tokens {'system': 446, 'goal': 9, 'situation': 46, 'local_map': 135, 'points': 42, 'known': 16, 'journal': 3, 'recent': 37} total 740
+tokens {'system': 446, 'goal': 9, 'situation': 46, 'local_map': 135, 'points': 42, 'known': 16, 'journal': 3, 'clues': 2, 'recent': 37} total 743
 
 prompt_version 0.9-provisional
 
@@ -206,6 +210,8 @@ Tried and failed here: none
 
 == TEXT READ ==
 
+== CLUES ==
+
 == RECENT ==
 walk_to(13,35) -> ok
 walk_to(13,30) -> interrupted: wild battle started
@@ -215,7 +221,7 @@ interact() -> ok
 advance() -> ok
 
 ### debug_after_brock (gym)
-tokens {'system': 446, 'goal': 9, 'situation': 49, 'local_map': 133, 'points': 79, 'known': 14, 'journal': 3, 'recent': 37} total 776
+tokens {'system': 446, 'goal': 9, 'situation': 49, 'local_map': 133, 'points': 79, 'known': 14, 'journal': 3, 'clues': 2, 'recent': 37} total 780
 
 prompt_version 0.9-provisional
 
@@ -282,6 +288,8 @@ Tried and failed here: none
 
 == TEXT READ ==
 
+== CLUES ==
+
 == RECENT ==
 walk_to(13,35) -> ok
 walk_to(13,30) -> interrupted: wild battle started
@@ -291,7 +299,7 @@ interact() -> ok
 advance() -> ok
 
 ### wild_menu (battle menu)
-tokens {'system': 344, 'goal': 9, 'situation': 46, 'local_map': 136, 'points': 49, 'known': 14, 'journal': 3, 'recent': 37} total 644
+tokens {'system': 344, 'goal': 9, 'situation': 46, 'local_map': 136, 'points': 49, 'known': 14, 'journal': 3, 'clues': 2, 'recent': 37} total 647
 
 prompt_version 0.9-provisional
 
@@ -349,6 +357,8 @@ Tried and failed here: none
 
 == TEXT READ ==
 
+== CLUES ==
+
 == RECENT ==
 walk_to(13,35) -> ok
 walk_to(13,30) -> interrupted: wild battle started
@@ -358,7 +368,7 @@ interact() -> ok
 advance() -> ok
 
 ### battle_moves (move list)
-tokens {'system': 305, 'goal': 9, 'situation': 47, 'local_map': 154, 'points': 82, 'known': 14, 'journal': 3, 'recent': 37} total 657
+tokens {'system': 305, 'goal': 9, 'situation': 47, 'local_map': 154, 'points': 63, 'known': 14, 'journal': 3, 'clues': 2, 'recent': 37} total 642
 
 prompt_version 0.9-provisional
 
@@ -407,9 +417,7 @@ N1  person   (3,11)
 N5  person   (5,7)
 N4  person   (9,4)
 N3  person   (11,10)
-D3  door     (5,12)   -> Pallet Town
 D1  door     (6,12)   -> Pallet Town
-D2  door     (7,12)   -> Pallet Town
 EN  unseen area north  4 tiles (5,4) · not reached
 EE  unseen area east  10 tiles (11,4) · not reached
 
@@ -418,6 +426,8 @@ Visited: Oak's lab
 Tried and failed here: none
 
 == TEXT READ ==
+
+== CLUES ==
 
 == RECENT ==
 walk_to(13,35) -> ok
@@ -428,7 +438,7 @@ interact() -> ok
 advance() -> ok
 
 ### battle_text (battle text)
-tokens {'system': 304, 'goal': 9, 'situation': 45, 'local_map': 154, 'points': 82, 'known': 14, 'journal': 12, 'recent': 37} total 663
+tokens {'system': 304, 'goal': 9, 'situation': 45, 'local_map': 154, 'points': 63, 'known': 14, 'journal': 12, 'clues': 12, 'recent': 37} total 657
 
 prompt_version 0.9-provisional
 
@@ -477,9 +487,7 @@ N1  person   (3,11)
 N5  person   (5,7)
 N4  person   (9,4)
 N3  person   (11,10)
-D3  door     (5,12)   -> Pallet Town
 D1  door     (6,12)   -> Pallet Town
-D2  door     (7,12)   -> Pallet Town
 EN  unseen area north  4 tiles (5,4) · not reached
 EE  unseen area east  10 tiles (11,4) · not reached
 
@@ -491,6 +499,10 @@ Tried and failed here: none
 [Oak's lab] AAAAAAAAAA used
 TACKLE!
 
+== CLUES ==
+C1 battle: "AAAAAAAAAA used
+TACKLE!"
+
 == RECENT ==
 walk_to(13,35) -> ok
 walk_to(13,30) -> interrupted: wild battle started
@@ -500,7 +512,7 @@ interact() -> ok
 advance() -> ok
 
 ### sign_open (dialogue)
-tokens {'system': 304, 'goal': 9, 'situation': 24, 'local_map': 155, 'points': 109, 'known': 15, 'journal': 17, 'recent': 37} total 675
+tokens {'system': 304, 'goal': 9, 'situation': 24, 'local_map': 155, 'points': 109, 'known': 15, 'journal': 17, 'clues': 16, 'recent': 37} total 692
 
 prompt_version 0.9-provisional
 
@@ -564,6 +576,10 @@ Tried and failed here: none
 [Pallet Town] PALLET TOWN
 Shades of your journey await!
 
+== CLUES ==
+C1 sign: "PALLET TOWN
+Shades of your journey await!"
+
 == RECENT ==
 walk_to(13,35) -> ok
 walk_to(13,30) -> interrupted: wild battle started
@@ -573,7 +589,7 @@ interact() -> ok
 advance() -> ok
 
 ### dialogue_yesno (choice)
-tokens {'system': 305, 'goal': 9, 'situation': 35, 'local_map': 133, 'points': 87, 'known': 14, 'journal': 19, 'recent': 37} total 645
+tokens {'system': 305, 'goal': 9, 'situation': 35, 'local_map': 133, 'points': 87, 'known': 14, 'journal': 19, 'clues': 18, 'recent': 37} total 663
 
 prompt_version 0.9-provisional
 
@@ -639,6 +655,10 @@ Tried and failed here: none
 [Oak's lab] Do you want to give a nickname to
 this BULBASAUR?
 
+== CLUES ==
+C1 field: "Do you want to give a nickname to
+this BULBASAUR?"
+
 == RECENT ==
 walk_to(13,35) -> ok
 walk_to(13,30) -> interrupted: wild battle started
@@ -648,7 +668,7 @@ interact() -> ok
 advance() -> ok
 
 ### menu_start (menu)
-tokens {'system': 307, 'goal': 9, 'situation': 165, 'local_map': 136, 'points': 88, 'known': 18, 'journal': 3, 'recent': 37} total 770
+tokens {'system': 307, 'goal': 9, 'situation': 165, 'local_map': 136, 'points': 88, 'known': 18, 'journal': 3, 'clues': 2, 'recent': 37} total 773
 
 prompt_version 0.9-provisional
 
@@ -709,6 +729,8 @@ Visited: Celadon Condominiums 3F
 Tried and failed here: none
 
 == TEXT READ ==
+
+== CLUES ==
 
 == RECENT ==
 walk_to(13,35) -> ok
