@@ -478,6 +478,174 @@ def validate_set_target(text: str, *, points: list[dict],
             "intent": intent}, None
 
 
+OBJECTIVE_MAX = 200
+OBJECTIVE_TRIGGER = ("the objective can only change after a new clue, a new "
+                     "map, a flag, item or party change, or 3 targets "
+                     "without progress")
+OBJECTIVE_CALL = re.compile(
+    r'^set_objective\(\s*"([^"]+)"(?:\s*,\s*clue\s*=\s*"?([A-Za-z0-9]+)"?)?'
+    r'\s*\)$')
+
+
+def _planner_lines(text: str) -> list[str]:
+    lines = []
+    for raw in str(text).splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def resolve_target(label: str, *, points: list[dict],
+                   named: set[str] | None = None,
+                   failed: set[str] | None = None,
+                   done: dict[str, str] | None = None,
+                   exhausted: dict[str, str] | None = None,
+                   current_map: str = "",
+                   done_places: set[str] | None = None,
+                   place_links: dict[str, list[str]] | None = None):
+    """Resolve one label/place with every refusal; no intent involved."""
+    label = str(label).strip()
+    kinds = {item["label"].upper(): item for item in points}
+    item = kinds.get(label.upper())
+    kinds_by = {key: value["kind"] for key, value in kinds.items()}
+    if item is not None:
+        if done and item["label"] in done:
+            return None, (f"error: {item['label']} is already done in this "
+                          f"map visit ({done[item['label']]}); choose "
+                          "another target. Valid targets now: "
+                          + target_menu(kinds_by, named))
+        if exhausted and item["label"] in exhausted:
+            return None, (f"error: {item['label']} is exhausted: "
+                          f"{exhausted[item['label']]}. Choose another "
+                          "target. Valid targets now: "
+                          + target_menu(kinds_by, named))
+        if failed and item["label"] in failed:
+            return None, (f"error: {item['label']} failed or expired twice in "
+                          "this map visit; choose another target. Valid "
+                          "targets now: " + target_menu(kinds_by, named))
+        if item["kind"] == "edge":
+            return None, (f"error: {item['label']} is a blocked edge, not a "
+                          "target; valid targets now: "
+                          + target_menu(kinds_by, named))
+        return {"label": item["label"], "kind": item["kind"],
+                "tile": item.get("tile"),
+                "direction": item.get("direction"),
+                "frontier": item.get("frontier", []),
+                "object_id": item.get("object_id"),
+                "place": None}, None
+    places = {name.strip().upper(): name for name in (named or [])}
+    chosen = places.get(label.upper())
+    if chosen is None:
+        return None, (f"error: {label!r} is not a target here; use a "
+                      "CHECKLIST label or a place the game has named. Valid "
+                      "targets now: " + target_menu(kinds_by, named))
+    if current_map and chosen.strip().upper() != current_map.strip().upper():
+        links = (place_links or {}).get(chosen, [])
+        if len(links) == 1:
+            return {"label": chosen, "kind": "place", "tile": None,
+                    "direction": None, "frontier": [], "place": chosen,
+                    "via": links[0]}, None
+        if len(links) > 1:
+            return None, (f"error: {chosen} can be reached by more than one "
+                          f"exit here ({', '.join(sorted(links))}); name the "
+                          "door or edge you want")
+        return None, f"error: no door or edge on this map leads to {chosen}"
+    if done_places and chosen in done_places:
+        return None, (f"error: {chosen} is already done in this map visit; "
+                      "choose another target. Valid targets now: "
+                      + target_menu(kinds_by, named))
+    if failed and chosen in failed:
+        return None, (f"error: {chosen} failed or expired twice in this map "
+                      "visit; choose another target. Valid targets now: "
+                      + target_menu(kinds_by, named))
+    return {"label": chosen, "kind": "place", "tile": None,
+            "direction": None, "frontier": [], "place": chosen}, None
+
+
+def validate_planner_reply(
+        text: str, *, points: list[dict], named: set[str] | None = None,
+        failed: set[str] | None = None, done: dict[str, str] | None = None,
+        exhausted: dict[str, str] | None = None, allow_objective: bool = False,
+        objective_text: str = "", clues: list[dict] | None = None,
+        texts: list[str] | None = None, visited_maps: list[str] | None = None,
+        current_map: str = "", done_places: set[str] | None = None,
+        place_links: dict[str, list[str]] | None = None
+        ) -> tuple[dict | None, str]:
+    """Return ({objective, target}, None) or (None, error)."""
+    from .grounding import validate_objective
+    lines = _planner_lines(text)
+    # The model may explain itself in prose. Keep only tool-call lines, and
+    # tolerate a trailing semicolon/period after the call.
+    tool_lines = []
+    for line in lines:
+        line = line.strip()
+        while line and line[-1] in ";.":
+            line = line[:-1].rstrip()
+        if line.startswith(("set_target(", "set_objective(")):
+            tool_lines.append(line)
+    lines = tool_lines
+    if not lines:
+        return None, "error: empty reply; expected set_target(\"<label>\")"
+    if len(lines) > 2:
+        return None, ("error: reply has more than two calls; use at most "
+                      "set_objective then set_target")
+    objective = None
+    target_line = lines[-1]
+    if len(lines) == 2:
+        first = lines[0]
+        match = OBJECTIVE_CALL.match(first)
+        if not match:
+            return None, ('error: the first call must be '
+                          'set_objective("<text>", clue="C3")')
+        text_value, clue_id = match.group(1).strip(), match.group(2) or ""
+        if not allow_objective:
+            return None, f"error: {OBJECTIVE_TRIGGER}"
+        if len(text_value) > OBJECTIVE_MAX:
+            return None, (f"error: objective must be at most {OBJECTIVE_MAX} "
+                          f"characters, got {len(text_value)}")
+        ids = {clue.get("id") for clue in (clues or [])}
+        if clue_id and clue_id not in ids:
+            return None, (f"error: clue {clue_id} does not exist; cite one "
+                          "from CLUES or omit it")
+        clue_texts = [clue.get("text", "") for clue in (clues or [])]
+        error = validate_objective(text_value, clues=clue_texts,
+                                   texts=texts or [],
+                                   visited_maps=visited_maps or [],
+                                   current_map=current_map)
+        if error:
+            return None, error
+        objective = {"text": text_value, "clue_id": clue_id}
+    target_text = target_line
+    if len(lines) == 1:
+        match = OBJECTIVE_CALL.match(target_text)
+        if match:
+            return None, ("error: set_target is required after "
+                          "set_objective")
+    try:
+        call = parse_tool_call(target_text)
+    except OutputError as exc:
+        return None, f"error: {exc}"
+    if call.name != "set_target":
+        return None, ("error: the planner must reply with set_target, got "
+                      f"{call.name}")
+    if len(call.args) != 1:
+        return None, ("error: set_target takes one argument; the objective "
+                      "is set separately")
+    label = call.args[0]
+    if not isinstance(label, str):
+        return None, "error: set_target takes one quoted label"
+    target_spec, error = resolve_target(
+        label, points=points, named=named, failed=failed, done=done,
+        exhausted=exhausted, current_map=current_map,
+        done_places=done_places, place_links=place_links)
+    if error is not None:
+        return None, error
+    target_spec["intent"] = (objective["text"]
+                             if objective is not None else objective_text)
+    return {"objective": objective, "target": target_spec}, None
+
+
 def planner_shape(trigger: str = "", labels: set[str] | None = None) -> str:
     """The exact reply shape for the current trigger."""
     labels = labels or set()

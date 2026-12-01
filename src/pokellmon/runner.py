@@ -22,7 +22,8 @@ from .maps import MAPS
 from .navigation import Navigator
 from .observation import Observation, estimate_tokens
 from .plan import CheckContext, Plan, Subgoal
-from .target import (FailureCounter, Target, TargetHistory, target_done)
+from .target import (FailureCounter, Objective, Target, TargetHistory,
+                     target_done)
 from .policy import Policy
 from .progress import progress_events
 from .prompts import PROMPT_VERSION, TOOL_SETS
@@ -104,6 +105,8 @@ class RunCounters:
     plan_steps_done: int = 0
     step_blocked: int = 0
     target_blocked: int = 0
+    harness_exec_calls: int = 0
+    harness_exec_errors: int = 0
 
 
 class Pacer:
@@ -194,6 +197,16 @@ class Runner:
         self.planner_first_ok = 0
         self.planner_first_total = 0
         self.target: Target | None = None
+        self.objective: Objective | None = None
+        self.objective_history: list[dict] = []
+        self.objective_clue_count = 0
+        self.objective_maps = 0
+        self.objective_snapshot = ""
+        self.targets_since_progress = 0
+        self.done_places: set[str] = set()
+        self.last_speaker = "no speaker"
+        self.last_reject_key = ""
+        self.reject_count = 0
         self.started = False
         self.target_history = TargetHistory()
         self.target_failures = FailureCounter()
@@ -249,6 +262,12 @@ class Runner:
         self.loop_history = list(data.get("loop_history", []))
         self.target = (Target.from_dict(data["target"])
                        if data.get("target") else None)
+        self.objective = Objective.from_dict(data.get("objective"))
+        self.objective_history = list(data.get("objective_history", []))
+        self.objective_clue_count = int(data.get("objective_clue_count", 0))
+        self.objective_maps = int(data.get("objective_maps", 0))
+        self.objective_snapshot = str(data.get("objective_snapshot", ""))
+        self.targets_since_progress = int(data.get("targets_since_progress", 0))
         self.target_history = TargetHistory.from_dict(
             data.get("target_history"))
         self.target_failures = FailureCounter.from_dict(
@@ -314,6 +333,13 @@ class Runner:
             "triggers": list(self.triggers),
             "last_planner_trigger": self.last_planner_trigger,
             "target": self.target.to_dict() if self.target is not None else None,
+            "objective": (self.objective.to_dict()
+                          if self.objective is not None else None),
+            "objective_history": list(self.objective_history),
+            "objective_clue_count": self.objective_clue_count,
+            "objective_maps": self.objective_maps,
+            "objective_snapshot": self.objective_snapshot,
+            "targets_since_progress": self.targets_since_progress,
             "target_history": self.target_history.to_dict(),
             "target_failures": self.target_failures.to_dict(),
             "no_target_fired": self.no_target_fired,
@@ -360,6 +386,8 @@ class Runner:
         self.pending_planner = None
         self.plan = self.initial_plan
         self.target = None
+        self.last_reject_key = ""
+        self.reject_count = 0
         self.started = False
         self.checkpoint_hit = set()
         self.recent_calls = []
@@ -511,6 +539,7 @@ class Runner:
         before = read_state(self.emu)
         frame = self.emu.frame_counter
         visited_before = set(self.world.visited)
+        self.journal.conversation_speaker = self.last_speaker
         entry = self.journal.add(before, step)
         new_entries = [{"map": entry.map, "text": entry.text}] if entry else []
         seen_before = sum(len(tiles) for tiles in self.world.seen.values())
@@ -575,6 +604,52 @@ class Runner:
 
         if not self._budget_left():
             raise StopIteration
+        if situation == "free" and self.policy.is_model:
+            started = time.perf_counter()
+            if self.target is None:
+                if not self.pending_triggers:
+                    self.pending_triggers = [Trigger(
+                        "no target", "no target", "no target", {})]
+                    self.pending_trigger_step = step
+                result = "ok: waiting for the planner"
+                call_text = "no target"
+                self._record(step, frame, situation, True, call_text, result,
+                             time.perf_counter() - started, 0, rendered, "",
+                             [], planner_called=planner_called,
+                             planner_trigger=planner_trigger,
+                             planner_reasons=planner_reasons,
+                             planner_trigger_step=planner_trigger_step)
+                self.step += 1
+                return
+            call_text, result = self._execute_target(before)
+            after = read_state(self.emu)
+            if (after["map_group"], after["map_num"]) != \
+                    (before["map_group"], before["map_num"]):
+                for _ in range(12):
+                    self.emu.step(1)
+                    probe = read_state(self.emu)
+                    if probe["situation"] in ("dialogue", "choice", "battle"):
+                        break
+                after = read_state(self.emu)
+            target_trigger = self._advance_target(
+                before, after, self._target_call(call_text), result)
+            progress = progress_events(before, after, new_entries=[],
+                                       visited_before=visited_before,
+                                       visited_after=set(self.world.visited))
+            self.counters.harness_exec_calls += 1
+            if result.startswith("error:"):
+                self.counters.harness_exec_errors += 1
+            self._detect_triggers(step, before, after, progress, [],
+                                  self._target_call(call_text), result,
+                                  True, target_trigger=target_trigger)
+            self._record(step, frame, situation, True, call_text, result,
+                         time.perf_counter() - started, 0, rendered, "",
+                         progress, planner_called=planner_called,
+                         planner_trigger=planner_trigger,
+                         planner_reasons=planner_reasons,
+                         planner_trigger_step=planner_trigger_step)
+            self.step += 1
+            return
         started = time.perf_counter()
         call, idle_frames = self._policy_call(self.policy.act, obs)
         latency = time.perf_counter() - started
@@ -625,6 +700,14 @@ class Runner:
                 if probe["situation"] in ("dialogue", "choice", "battle"):
                     break
             after = read_state(self.emu)
+        if result.startswith("ok") and call.name == "talk_to" and call.args:
+            label = str(call.args[0])
+            kind = next((item["kind"] for item in self.world.points(before)
+                         if item["label"] == label), "npc")
+            self.last_speaker = (f"sign {label}" if kind == "sign"
+                                 else f"person {label}")
+        elif call.name == "interact":
+            self.last_speaker = "no speaker"
         self.history.append(f"{call.render()} -> {result}")
         self.history = self.history[-6:]
         if result.startswith("error:"):
@@ -688,14 +771,17 @@ class Runner:
                 done[label] = "talked to"
             elif kind == "sign" and self.world.read_count(state, label):
                 done[label] = "read"
-            elif kind == "door" and self.world.entered(state, label):
-                done[label] = "entered"
-            elif kind == "exit" and self.world.crossed(state, label):
-                done[label] = "crossed"
+            # Doors and edges are reusable traversal, not one-time points.
             elif kind == "region" and self.world.reached(state, label):
                 done[label] = "reached"
         self.policy.done_labels = (done if self.config.refuse_done_targets
                                    else {})
+        self.policy.done_places = set(self.done_places)
+        objective_context = self._objective_context(state)
+        self.policy.objective_context = objective_context
+        self.policy.objective_context["objective_trigger"] = (
+            objective_context["reason"] if objective_context["allow_objective"]
+            else "")
         planner_obs = self._observation(state)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
@@ -706,18 +792,41 @@ class Runner:
         self.policy.planner_trigger = ""
         self.counters.latency_ms += latency * 1000
         if spec is None:
+            print(f"planner rejected: {self.policy.rejected!r} "
+                  f"raw={self.policy.last_raw[:400]!r}", flush=True)
+            key = (getattr(self.policy, "last_raw", "") or "")[:80]
+            if key and key == self.last_reject_key:
+                self.reject_count += 1
+            else:
+                self.last_reject_key = key
+                self.reject_count = 1
+            if self.reject_count >= 3:
+                self.stop_reason = (
+                    "planner repeated the same rejected reply 3 times: "
+                    + (getattr(self.policy, "rejected", "") or "no target"))
+                raise StopIteration
             self.planner_stall = False
             self.pending_triggers = [Trigger("no target", "no target",
                                              "no target", {})]
             self.pending_trigger_step = step
             return False, idle
+        objective_spec = (spec.get("objective")
+                          if isinstance(spec, dict) else None)
+        if objective_spec:
+            self._adopt_objective(objective_spec, state,
+                                  primary.planner_value)
+        if isinstance(spec, dict) and "target" in spec:
+            spec = spec.get("target")
         if isinstance(spec, Plan):  # old scripted/replay plans stay readable
             self.plan = spec
             self.planner_stall = False
             return True, idle
 
-        target = Target(label=spec["label"], intent=spec["intent"],
+        target = Target(label=spec["label"], intent=spec.get("intent", ""),
                         map_key=key, kind=spec["kind"],
+                        source_map_key=key,
+                        source_map_name=state["map_name"],
+                        via=spec.get("via"),
                         tile=tuple(spec["tile"]) if spec.get("tile") else None,
                         direction=spec.get("direction"),
                         place=spec.get("place"),
@@ -728,6 +837,8 @@ class Runner:
             target.state = "done"
             target.outcome = "done"
             self.target_history.add(target, state["map_name"])
+            if target.kind == "place" and target.place:
+                self.done_places.add(target.place)
             self.target = None
             self.pending_triggers = [Trigger(
                 "target done", f"target done: {target.label}", "target done",
@@ -737,6 +848,8 @@ class Runner:
             self.target = target
         self.plan = None
         self.no_target_fired = False
+        self.last_reject_key = ""
+        self.reject_count = 0
 
         tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
         tokens_in = int(getattr(self.policy, "last_tokens_in", 0) or 0)
@@ -795,6 +908,97 @@ class Runner:
             self.target_failures.bump(target.map_key, target.label)
         self.target = None
         return trigger
+
+    def _objective_context(self, state: dict) -> dict:
+        reasons = []
+        if self.objective is None:
+            reasons.append("no objective yet")
+        else:
+            if len(self.journal.clues) > self.objective_clue_count:
+                reasons.append("a new clue was added")
+            if len(self.world.visited) > self.objective_maps:
+                reasons.append("a new map was visited")
+            if self.world._snapshot(state) != self.objective_snapshot:
+                reasons.append("a flag, item or party member changed")
+            if self.targets_since_progress >= 3:
+                reasons.append("3 targets without progress")
+        return {"allow_objective": bool(reasons),
+                "done_places": set(self.done_places),
+                "place_links": self._place_links(state),
+                "reason": "; ".join(reasons),
+                "objective_text": (self.objective.text
+                                   if self.objective else ""),
+                "clues": list(self.journal.clues),
+                "texts": [entry.text for entry in self.journal.entries],
+                "visited_maps": [MAPS[key]["name"] for key in self.world.visited
+                                 if key in MAPS],
+                "current_map": state["map_name"]}
+
+    def _objection_trigger_for(self, state: dict) -> str:
+        context = self._objective_context(state)
+        return context["reason"] if context["allow_objective"] else ""
+
+    def _place_links(self, state: dict) -> dict[str, list[str]]:
+        mapdata = self.world.mapdata(state)
+        links: dict[str, list[str]] = {}
+        if mapdata is None:
+            return links
+        door_order = sorted((w["x"], w["y"]) for w in mapdata["warps"])
+        for warp in mapdata["warps"]:
+            target = MAPS.get(warp["to"])
+            if target is None:
+                continue
+            label = f"D{door_order.index((warp['x'], warp['y'])) + 1}"
+            links.setdefault(target["name"], []).append(label)
+        for connection in mapdata["connections"]:
+            target = MAPS.get(connection["to"])
+            if target is None:
+                continue
+            word = {"up": "north", "down": "south", "left": "west",
+                    "right": "east"}[connection["direction"]]
+            links.setdefault(target["name"], []).append(
+                f"X{word[0].upper()}")
+        return links
+
+    def _adopt_objective(self, spec: dict, state: dict, trigger: str) -> None:
+        objective = Objective(text=spec["text"],
+                              clue_id=spec.get("clue_id", ""),
+                              set_step=self.step, trigger=trigger,
+                              source_map=state["map_name"])
+        self.objective = objective
+        self.objective_history.append(objective.to_dict())
+        self.objective_clue_count = len(self.journal.clues)
+        self.objective_maps = len(self.world.visited)
+        self.objective_snapshot = self.world._snapshot(state)
+        self.targets_since_progress = 0
+
+    @staticmethod
+    def _target_call(text: str):
+        try:
+            from .output import parse_tool_call
+            return parse_tool_call(text)
+        except Exception:
+            return None
+
+    def _execute_target(self, before: dict) -> tuple[str, str]:
+        target = self.target
+        label = target.label
+        if target.kind in ("npc", "sign"):
+            text = f'talk_to("{label}")'
+            return text, self.nav.talk_to(label)
+        if target.kind in ("door", "exit"):
+            text = f'go_to("{label}")'
+            return text, self.nav.go_to(label)
+        if target.kind == "place" and target.__dict__.get("via"):
+            via = target.__dict__["via"]
+            text = f'go_to("{via}")'
+            return text, self.nav.go_to(via)
+        if target.kind == "region":
+            word = {"N": "up", "S": "down", "E": "right",
+                    "W": "left"}.get(label[1:2], "up")
+            text = f'explore("{word}")'
+            return text, self.nav.explore(word)
+        return f'go_to("{label}")', f"error: cannot execute {target.kind} target"
 
     def _advance_target(self, before: dict, after: dict, call,
                         result: str) -> Trigger | None:
@@ -890,15 +1094,6 @@ class Runner:
                             f"target blocked: {target.label} (way blocked)",
                             "target_blocked",
                             {"label": target.label, "reason": result[:80]}))
-            frontier = self.world._frontier_map(after)
-            unseen = any(self.world._region_word(
-                tile, (after["x"], after["y"])) == word for tile in frontier)
-            if word and not unseen:
-                return self._finish_target(
-                    "done", after,
-                    Trigger("target done",
-                            f"target done: {target.label} (nothing unseen)",
-                            "target done", {"label": target.label}))
             if target.calls >= target.expired_after:
                 return self._finish_target(
                     "expired", after,
@@ -907,6 +1102,8 @@ class Runner:
             return None
 
         if map_changed:
+            via = target.label if through else ""
+            self.world.set_arrival(before, after, via, self.step)
             if target.kind == "door" and through:
                 self.world.mark_entered(before, target.label)
                 finished = Trigger("target done", f"target done: {target.label}",
@@ -1017,6 +1214,7 @@ class Runner:
         progress_events_found = progress_triggers(progress, after)
         progress_seen = bool(newly or progress_events_found or whiteout)
         if progress_seen:
+            self.targets_since_progress = 0
             self.stall_guard.on_progress()
             self.failed_plans.clear()
             if self.stall_steps and step - self.stall_steps[-1] <= 30:
@@ -1038,6 +1236,8 @@ class Runner:
                 self.counters.stall_replans = self.stall_guard.stall_replans
         if target_trigger is not None:
             triggers.append(target_trigger)
+            if not progress_seen:
+                self.targets_since_progress += 1
         if (self.target is None and not triggers
                 and not getattr(self, "no_target_fired", False)):
             triggers.append(Trigger("no target", "no target", "no target", {}))
@@ -1102,6 +1302,9 @@ class Runner:
             plan_obj=None if self.target is not None else self.plan,
             progress=self._progress_line(state),
             target=self._target_view(),
+            objective=(self.objective.text if self.objective is not None
+                       else ""),
+            objective_trigger=(self._objection_trigger_for(state)),
             intent=self.target.intent if self.target is not None else "",
             history=self.target_history.lines(),
             loop_line=self._loop_line())
@@ -1166,6 +1369,8 @@ class Runner:
         checkpoints = observe_checkpoints(state, self.checkpoint_hit)
         row = {
             "step": step,
+            "harness": bool(self.config.policy_name != "scripted" and auto
+                            and situation == "free"),
             "frame": frame,
             "situation": situation,
             "auto": auto,
@@ -1307,6 +1512,9 @@ class Runner:
                            if self.target is not None else None)),
             "intent": self.target.intent if self.target is not None else "",
             "target_history": self.target_history.to_dict(),
+            "objective": (self.objective.to_dict()
+                          if self.objective is not None else None),
+            "objective_history": list(self.objective_history),
             "tools": list(obs.tools),
             "call": row["call"], "result": row["result"],
             "prompt": row.get("prompt", ""),
@@ -1430,10 +1638,15 @@ class Runner:
             "drift_errors": self.counters.drift_errors,
             "plan_steps_done": 0,
             "step_blocked": self.counters.step_blocked,
+            "harness_exec_calls": self.counters.harness_exec_calls,
+            "harness_exec_errors": self.counters.harness_exec_errors,
             "stall_counts": dict(self.stall_counts),
             "stall_recovered": self.stall_recovered,
             "target_blocked": self.counters.target_blocked,
             "target_history": self.target_history.to_dict(),
+            "objective": (self.objective.to_dict()
+                          if self.objective is not None else None),
+            "objective_history": list(self.objective_history),
             "first_reply_accepted": (
                 round(self.planner_first_ok / self.planner_first_total, 3)
                 if self.planner_first_total else None),

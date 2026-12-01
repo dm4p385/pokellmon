@@ -54,7 +54,10 @@ def scenario_plan() -> Plan:
 
 
 def config(name: str, max_steps: int | None = None) -> RunConfig:
-    return RunConfig(policy_name=name, max_steps=max_steps,
+    # 0.10 runs free movement through the harness executor, so a scripted call
+    # list is never consumed; bound the scenario or it never stops.
+    return RunConfig(policy_name=name,
+                     max_steps=max_steps if max_steps is not None else 60,
                      store_prompts=True, max_model_calls=50,
                      max_tokens=500_000)
 

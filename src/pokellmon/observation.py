@@ -91,10 +91,13 @@ class Observation:
     points: list[str]
     checklist: list[str]
     target_line: str
+    objective: str
+    objective_trigger: str
     intent: str
     history: list[str]
     named: list[str]
     loop_line: str
+    trail: str
     point_items: list[dict]
     progress: str
     known: list[str]
@@ -118,9 +121,10 @@ class Observation:
                    plan_obj: Plan | None = None,
                    progress: str = "",
                    target: dict | None = None,
+                   objective: str = "", objective_trigger: str = "",
                    intent: str = "",
                    history: list[str] | None = None,
-                   loop_line: str = "") -> "Observation":
+                   loop_line: str = "", trail: str = "") -> "Observation":
         situation = state["situation"]
         party = []
         for mon in state["party"]:
@@ -182,10 +186,13 @@ class Observation:
             points=points,
             checklist=checklist_lines(state, world),
             target_line=target_line,
+            objective=objective,
+            objective_trigger=objective_trigger,
             intent=intent,
             history=history or [],
             named=sorted(named_places(world, journal)),
             loop_line=loop_line,
+            trail=world.trail_line(state),
             point_items=point_items,
             progress=progress,
             known=known,
@@ -201,9 +208,13 @@ class Observation:
 
     def _goal_lines(self) -> list[str]:
         lines = ["== GOAL ==", self.goal]
+        if self.objective:
+            lines.append(f"OBJECTIVE: {self.objective}")
+        if self.objective_trigger:
+            lines.append(f"OBJECTIVE TRIGGER: {self.objective_trigger}")
         if self.target_line:
             lines.append(self.target_line)
-        if self.intent:
+        if self.intent and not self.objective:
             lines.append(f"INTENT: {self.intent}")
         # Read-only fallback for logs recorded before 0.9.
         if not self.target_line and self.plan_obj is not None:
@@ -238,6 +249,8 @@ class Observation:
                 if self.tools else "none"))
         if self.progress:
             lines.append(self.progress)
+        if self.trail:
+            lines.append(self.trail)
         if self.enemy:
             lines.append(self.enemy)
         return lines

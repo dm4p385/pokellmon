@@ -59,6 +59,10 @@ class WorldMemory:
         self.talks: dict[tuple[int, int], dict[str, dict]] = {}
         # Live NPC objects per map: {map key: {object id: label}}.
         self.npc_ids: dict[tuple[int, int], dict[str, str]] = {}
+        # The door the player just came out of: source/dest maps and label.
+        self.arrival: dict | None = None
+        # The player's own last five map changes.
+        self.trail: list[dict] = []
         # Checklist status per map: reads, entered doors, crossed edges,
         # reached regions and the last points snapshot for each map.
         self.reads: dict[tuple[int, int], dict[str, int]] = {}
@@ -293,7 +297,11 @@ class WorldMemory:
                 continue
             if warp_behavior(warp) not in WORKING_WARP_BEHAVIORS:
                 continue
-            label = self._label(key, f"door:{tile[0]},{tile[1]}", "D")
+            door_order = sorted((w["x"], w["y"]) for w in mapdata["warps"])
+            number = door_order.index(tile) + 1
+            label = f"D{number}"
+            self.point_labels.setdefault(key, {})[
+                f"door:{tile[0]},{tile[1]}"] = label
             target = warp["to"]
             name = (MAPS.get(target, {}).get("name")
                     if target in self.visited else None)
@@ -305,6 +313,11 @@ class WorldMemory:
                 continue
             label = (self.npc_ids.get(key, {}).get(object_id)
                      or self._label(key, f"npc:{object_id}", "N"))
+            if object_id.isdigit():
+                label = f"N{object_id}"
+                self.npc_ids.setdefault(key, {})[object_id] = label
+                self.point_labels.setdefault(key, {})[
+                    f"npc:{object_id}"] = label
             items.append({"label": label, "kind": "npc", "tile": tile,
                           "text": "NPC", "object_id": object_id})
 
@@ -312,7 +325,11 @@ class WorldMemory:
             if tile not in visible:
                 continue
             if kind == "sign":
-                label = self._label(key, f"sign:{tile[0]},{tile[1]}", "S")
+                sign_order = sorted(tuple(sign) for sign in mapdata["signs"])
+                number = sign_order.index(tile) + 1 if tile in sign_order else 1
+                label = f"S{number}"
+                self.point_labels.setdefault(key, {})[
+                    f"sign:{tile[0]},{tile[1]}"] = label
                 items.append({"label": label, "kind": "sign", "tile": tile,
                               "text": "sign"})
         items.sort(key=lambda item: (POINT_ORDER[item["kind"]],
@@ -483,6 +500,50 @@ class WorldMemory:
             lines.append(line)
         return lines
 
+    def set_arrival(self, before: dict, after: dict, via: str,
+                    step: int) -> None:
+        """Remember the door/warp the player just used, both maps."""
+        source_key = (before["map_group"], before["map_num"])
+        dest_key = (after["map_group"], after["map_num"])
+        dest_label = ""
+        mapdata = MAPS.get(dest_key)
+        if after["map_name"] and mapdata is not None:
+            for warp in mapdata["warps"]:
+                order = sorted((w["x"], w["y"]) for w in mapdata["warps"])
+                tile = (warp["x"], warp["y"])
+                label = f"D{order.index(tile) + 1}"
+                if via and label == via:
+                    dest_label = label
+                    break
+                if warp["to"] == source_key:
+                    dest_label = label
+                    break
+        self.arrival = {"source_key": list(source_key),
+                        "source_name": before["map_name"],
+                        "dest_key": list(dest_key),
+                        "dest_name": after["map_name"],
+                        "via": via, "dest_label": dest_label,
+                        "step": step}
+        self.trail.append({"from": before["map_name"],
+                           "to": after["map_name"], "via": via,
+                           "step": step})
+        self.trail = self.trail[-5:]
+
+    def arrival_for(self, state: dict) -> dict | None:
+        if self.arrival is None:
+            return None
+        if tuple(self.arrival["dest_key"]) != self.key(state):
+            return None
+        return self.arrival
+
+    def trail_line(self, state: dict) -> str:
+        if not self.trail:
+            return ""
+        parts = [f"{item['from']} --{item['via'] or 'warp'}--> "
+                 f"{item['to']}" for item in self.trail]
+        current = MAPS.get(self.key(state), {}).get("name", state["map_name"])
+        return "Trail: " + " ".join(parts) + f" (now {current})"
+
     def edge_fact_lines(self, state: dict) -> list[str]:
         key = self.key(state)
         facts = self.edge_facts.get(key, {})
@@ -542,6 +603,8 @@ class WorldMemory:
                       for key, values in self.talks.items()},
             "npc_ids": {self._key_text(key): dict(values)
                         for key, values in self.npc_ids.items()},
+            "arrival": self.arrival,
+            "trail": list(self.trail),
             "reads": {self._key_text(key): values
                       for key, values in self.reads.items()},
             "read_marks": {self._key_text(key): values
@@ -600,6 +663,8 @@ class WorldMemory:
             for key, values in data.get("talks", {}).items()}
         world.npc_ids = {cls._key_tuple(key): dict(values)
                          for key, values in data.get("npc_ids", {}).items()}
+        world.arrival = data.get("arrival")
+        world.trail = list(data.get("trail", []))
         world.reads = {cls._key_tuple(key): {label: int(count)
                                              for label, count in values.items()}
                        for key, values in data.get("reads", {}).items()}

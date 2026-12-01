@@ -36,10 +36,24 @@ class Journal:
         self.entries: list[JournalEntry] = []
         self.seen: set[str] = set()
         self.clues: list[dict] = []
+        self.conversation: list[str] = []
+        self.conversation_map = ""
+        self.conversation_speaker = "no speaker"
 
     def add(self, state: dict, step: int) -> JournalEntry | None:
+        if state.get("situation") != "dialogue" and self.conversation:
+            self._finish_conversation()
         text = state.get("text")
+        if (state.get("situation") == "dialogue" and text
+                and state.get("text_valid")
+                and state.get("text_ready", True)):
+            if not self.conversation:
+                self.conversation_map = state.get("map_name", "")
+            if text not in self.conversation:
+                self.conversation.append(text)
         if not text or not state.get("text_active"):
+            return None
+        if not state.get("text_ready", True):
             return None
         if not state.get("text_valid"):
             return None
@@ -74,6 +88,22 @@ class Journal:
         self._note_clue(entry)
         return entry
 
+    def _finish_conversation(self) -> None:
+        pages = [page for page in self.conversation if page.strip()]
+        self.conversation = []
+        if not pages:
+            return
+        text = " ".join(pages).strip()
+        norm = " ".join(text.split()).lower()
+        for clue in self.clues:
+            if " ".join(clue["text"].split()).lower() == norm:
+                clue["seen"] = int(clue.get("seen", 1)) + 1
+                return
+        self.clues.append({"id": f"C{len(self.clues) + 1}",
+                           "map": self.conversation_map,
+                           "source": self.conversation_speaker,
+                           "text": text, "seen": 1})
+
     def _note_clue(self, entry: JournalEntry) -> None:
         """Keep one permanent clue per complete line, game words only."""
         match = SPEAKER.match(entry.text)
@@ -98,8 +128,14 @@ class Journal:
                            "source": source, "text": text})
 
     def clue_lines(self) -> list[str]:
-        return [f'{clue["id"]} {clue["source"]}: "{clue["text"]}"'
-                for clue in self.clues]
+        lines = []
+        for clue in self.clues:
+            seen = int(clue.get("seen", 1))
+            mark = f" (seen {seen}x)" if seen > 1 else ""
+            lines.append(f'{clue["id"]} [{clue.get("map", "")}] '
+                         f'{clue.get("source", "no speaker")}: '
+                         f'"{clue["text"]}"{mark}')
+        return lines
 
     @staticmethod
     def _instruction(text: str) -> bool:
@@ -117,6 +153,9 @@ class Journal:
             ],
             "seen": sorted(self.seen),
             "clues": list(self.clues),
+            "conversation": list(self.conversation),
+            "conversation_map": self.conversation_map,
+            "conversation_speaker": self.conversation_speaker,
         }
 
     @classmethod
@@ -125,6 +164,10 @@ class Journal:
         journal.entries = [JournalEntry(**entry) for entry in data.get("entries", [])]
         journal.seen = set(data.get("seen", []))
         journal.clues = list(data.get("clues", []))
+        journal.conversation = list(data.get("conversation", []))
+        journal.conversation_map = str(data.get("conversation_map", ""))
+        journal.conversation_speaker = str(
+            data.get("conversation_speaker", "no speaker"))
         return journal
 
     def instruction_indices(self, limit: int = PINNED_INSTRUCTIONS,

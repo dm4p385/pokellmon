@@ -236,6 +236,20 @@ def main() -> None:
     ok = ok and around_ok
     print(f"{'path_around_npc':26} {around_ok}  {around!r}")
 
+    emu.load_state("bedroom")
+    nav.world = None
+    sync()
+    start = read_state(emu)
+    beside = nav.walk_to(11, 2)
+    stayed = ((read_state(emu)["map_group"], read_state(emu)["map_num"])
+              == (start["map_group"], start["map_num"]))
+    door_next = nav.walk_to(10, 2)
+    fired = read_state(emu)["map_name"] == "Player's house 1F"
+    path_ok = beside.startswith("ok") and stayed and door_next.startswith("ok") and fired
+    ok = ok and path_ok
+    print(f"{'accidental_warp':26} {path_ok}  beside={beside!r} "
+          f"door={door_next!r} -> {read_state(emu)['map_name']}")
+
     print("T3 gate:", "PASS" if ok else "FAIL")
     if not ok:
         raise SystemExit(1)

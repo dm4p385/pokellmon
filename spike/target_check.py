@@ -163,13 +163,16 @@ def lifecycle(check: Check, emu: Emu) -> None:
 def checklist(check: Check, emu: Emu) -> None:
     state = state_of(emu, "world_oldman")
     world = WorldMemory().update(state, 0)
-    world.record_talk(state, "N1", "Oh, Grandpa! Don't be silly.")
-    world.record_talk(state, "N1", "Oh, Grandpa! Don't be silly.")
-    world.record_read(state, "S1")
+    npc = next(item for item in world.points(state) if item["kind"] == "npc")
+    sign = next(item for item in world.points(state) if item["kind"] == "sign")
+    world.record_talk(state, npc["label"], "Oh, Grandpa! Don't be silly.")
+    world.record_talk(state, npc["label"], "Oh, Grandpa! Don't be silly.")
+    world.record_read(state, sign["label"])
     lines = checklist_lines(state, world)
     kinds = [line[0] for line in lines]
     order_ok = kinds == sorted(kinds, key=lambda kind: "NSDXE".index(kind))
-    talk_line = next((line for line in lines if line.startswith("N1")), "")
+    talk_line = next((line for line in lines
+                      if line.startswith(npc["label"])), "")
     check.add("checklist shows talk facts", "talked 2x" in talk_line
               and "same reply last 2 times" in talk_line
               and "nothing new since" in talk_line, talk_line)
@@ -317,8 +320,82 @@ def region_endings(check: Check, emu: Emu) -> None:
     runner.world._frontier_map = lambda state: {}
     none_left = runner._advance_target(pallet, pallet, None, "")
     runner.world._frontier_map = original
-    check.add("region done with nothing unseen", none_left is not None
-              and none_left.planner_value == "target done", f"{none_left}")
+    check.add("region not done with nothing unseen", none_left is None,
+              f"{none_left}")
+
+
+class RejectPolicy(ScriptedPolicy):
+    def __init__(self):
+        super().__init__([])
+        self.rejected = "error: already done"
+        self.last_raw = 'set_target("EW")'
+
+    def plan(self, obs):
+        return None
+
+
+def place_and_reject(check: Check, emu: Emu) -> None:
+    from pokellmon.output import validate_planner_reply
+    points = [{"label": "D1", "kind": "door", "tile": (10, 2)}]
+    named = {"Player's house 1F", "Pallet Town"}
+    result, error = validate_planner_reply(
+        'plan\nset_target("Player\'s house 1F");', points=points,
+        named=named, current_map="Player's house 2F",
+        place_links={"Player's house 1F": ["D1"]})
+    check.add("place resolves to the door", error is None
+              and result["target"]["kind"] == "place"
+              and result["target"].get("via") == "D1", f"{error}")
+    result, error = validate_planner_reply(
+        'set_target("Pallet Town")', points=points, named=named,
+        current_map="Player's house 2F",
+        place_links={"Pallet Town": ["D1", "XS"]})
+    check.add("multiple doors refused", error is not None
+              and "more than one exit" in error, f"{error}")
+
+    runner = Runner(emu, RejectPolicy(), RunConfig(policy_name="scripted",
+                                                   max_steps=10,
+                                                   store_prompts=False))
+    runner.load_start("bedroom")
+    runner.target = Target("D1", "x", (4, 1), "door", tile=(10, 2))
+    runner._replan_step(0, read_state(emu),
+                        Trigger("no target", "no target", "no target"), [], 0)
+    try:
+        runner._replan_step(1, read_state(emu),
+                            Trigger("no target", "no target", "no target"),
+                            [], 0)
+        runner._replan_step(2, read_state(emu),
+                            Trigger("no target", "no target", "no target"),
+                            [], 0)
+        stopped = False
+    except StopIteration:
+        stopped = True
+    check.add("3 identical rejections stop", stopped
+              and "repeated the same rejected reply" in runner.stop_reason,
+              runner.stop_reason)
+
+
+def planner_prose(check: Check) -> None:
+    from pokellmon.output import validate_planner_reply
+    points = [{"label": "D1", "kind": "door", "tile": (5, 8)}]
+    named = {"Pallet Town"}
+    prose = ('No objective trigger is active yet, so I cannot set an '
+             'objective.\nset_target("D1");')
+    result, error = validate_planner_reply(prose, points=points, named=named,
+                                           current_map="Pallet Town")
+    check.add("prose + set_target + ;", error is None
+              and result["target"]["label"] == "D1", f"{error}")
+    two = ('Note: a new map.\nset_objective("Go to Pallet Town")'
+           '\nset_target("D1");')
+    result, error = validate_planner_reply(two, points=points, named=named,
+                                           allow_objective=True,
+                                           current_map="Pallet Town")
+    check.add("prose + objective + target", error is None
+              and result["objective"]["text"] == "Go to Pallet Town"
+              and result["target"]["label"] == "D1", f"{error}")
+    plain = 'set_target("D1").'
+    result, error = validate_planner_reply(plain, points=points, named=named,
+                                           current_map="Pallet Town")
+    check.add("trailing period", error is None, f"{error}")
 
 
 def main() -> None:
@@ -338,6 +415,8 @@ def main() -> None:
     exhausted_and_place(check, emu)
     done_labels(check)
     region_endings(check, emu)
+    planner_prose(check)
+    place_and_reject(check, emu)
     print("H11 target planner:", "PASS" if check.ok else "FAIL")
     if not check.ok:
         raise SystemExit(1)

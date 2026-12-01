@@ -6,7 +6,7 @@ the Observation fields; it names no place, item or character from a walkthrough.
 
 from __future__ import annotations
 
-PROMPT_VERSION = "0.9-provisional"
+PROMPT_VERSION = "0.10-provisional"
 GOAL = "Earn your first gym badge."
 INTENT_MAX_CHARS = 120
 # Legacy 0.8 planner limits, kept for reading old logs and checks.
@@ -28,9 +28,9 @@ EXECUTOR_SYSTEM = [
 
 PLANNER_SYSTEM = [
     "You plan for an agent playing Pokemon FireRed. You do not press buttons; you name one target the executor should reach and say why.",
-    'Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")',
-    "The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.",
-    "The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.",
+    'Reply with one or two lines. Always end with set_target("<label>"); only after a reconsider trigger may a first line set_objective("<text>", clue="C3") appear.',
+    "set_target takes one label from CHECKLIST (not a blocked edge), or a place that is the current map. The objective is the why and is shown until replaced, at most 200 characters, and only after the trigger shown in OBJECTIVE TRIGGER.",
+    "The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when that direction has nothing unseen left, or you change map; a place only on the current map.",
     "Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.",
     "Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.",
 ]
@@ -122,8 +122,9 @@ TOOL_SPECS = {
 
 # Tool names offered per situation label. Only names in TOOL_SPECS may appear.
 TOOL_SETS = {
-    "free": ["walk_to", "walk_to_map", "go_to", "talk_to", "explore",
-             "interact", "face", "close_menu", "target_blocked"],
+    # The model never acts in free movement in 0.10; the harness executes the
+    # target with these tools internally.
+    "free": [],
     "battle_menu": ["fight", "switch", "use_item", "run"],
     "battle_moves": ["fight"],
     "battle": ["advance"],

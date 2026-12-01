@@ -21,7 +21,8 @@ import urllib.request
 from .maps import MAPS, resolve
 from .observation import Observation
 from .output import (ToolCall, validate_planner_output,
-                     validate_set_target, validate_tool_call)
+                     validate_planner_reply, validate_set_target,
+                     validate_tool_call)
 from .plan import Plan
 from .policy import Policy
 
@@ -193,27 +194,32 @@ class LLMPolicy(Policy):
         text = self._chat(prompt, max_new_tokens=self.planner_max_new_tokens)
         self.last_raw = text
         points = list(getattr(obs, "point_items", None) or [])
-        named = set(getattr(obs, 'named', None) or [])
+        context = dict(getattr(self, "objective_context", {}) or {})
+        context.pop("reason", None)
+        context.pop("objective_trigger", None)
+        named = set(getattr(obs, "named", None) or [])
 
         def parse(reply: str):
-            return validate_set_target(
+            return validate_planner_reply(
                 reply, points=points, named=named,
                 failed=getattr(self, "failed_targets", set()),
+                done=getattr(self, "done_labels", {}),
                 exhausted=getattr(self, "exhausted_targets", {}),
-                done=getattr(self, "done_labels", {}))
+                **context)
 
-        target, error = parse(text)
+        result, error = parse(text)
         if error is not None:
             repair = (f"{prompt}\n\n== REJECTED ==\n{error}\n"
-                      'Reply again with one set_target("<label or place>", '
-                      '"<intent>") call. Fix only what the error names and '
-                      "change nothing else.")
+                      'Reply again with one or two lines: '
+                      'set_target("<label>") or set_objective("<text>", '
+                      'clue="C3") then set_target("<label>"). Fix only what '
+                      "the error names.")
             reply = self._chat(repair,
                                max_new_tokens=self.planner_max_new_tokens)
             self.last_repaired = True
             self.last_raw = reply
-            target, error = parse(reply)
+            result, error = parse(reply)
         if error is not None:
             self.rejected = error
             return None
-        return target
+        return result

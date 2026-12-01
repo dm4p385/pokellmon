@@ -11,7 +11,7 @@ from __future__ import annotations
 from .data import ITEMS, MOVES, SPECIES
 from .emu import Emu
 from .maps import MAPS
-from .text import read_current_text
+from .text import TEXT_PRINTERS, PRINTER_STATE, read_current_text
 
 # IWRAM globals, fixed for US v1.0.
 SAVE_BLOCK1_PTR = 0x03005008
@@ -456,6 +456,10 @@ def read_state(emu: Emu) -> dict:
         "text_source": text_source,
         "text_page": text_page,
         "text_valid": text_valid,
+        # The printer is done when its state byte is 0 and the box is open.
+        "text_ready": bool(
+            text_state != 0
+            and emu.read_u8(TEXT_PRINTERS + PRINTER_STATE) in (0, 2)),
         "flags": {
             "starter": read_flag(save1, FLAG_SYS_POKEMON_GET),
             "pokedex": read_flag(save1, FLAG_SYS_POKEDEX_GET),

@@ -23,6 +23,30 @@ KIND_ORDER = {"npc": 0, "sign": 1, "door": 2, "exit": 3, "edge": 4,
 
 
 @dataclass
+class Objective:
+    text: str
+    clue_id: str = ""
+    set_step: int = 0
+    trigger: str = ""
+    source_map: str = ""
+
+    def to_dict(self) -> dict:
+        return {"text": self.text, "clue_id": self.clue_id,
+                "set_step": self.set_step, "trigger": self.trigger,
+                "source_map": self.source_map}
+
+    @classmethod
+    def from_dict(cls, data: dict | None) -> "Objective | None":
+        if not data:
+            return None
+        return cls(text=str(data.get("text", "")),
+                   clue_id=str(data.get("clue_id", "")),
+                   set_step=int(data.get("set_step", 0)),
+                   trigger=str(data.get("trigger", "")),
+                   source_map=str(data.get("source_map", "")))
+
+
+@dataclass
 class Target:
     label: str
     intent: str
@@ -33,6 +57,9 @@ class Target:
     place: str | None = None
     frontier: list[list[int]] = field(default_factory=list)
     object_id: str | None = None
+    source_map_key: tuple[int, int] | None = None
+    source_map_name: str = ""
+    via: str | None = None
     set_step: int = 0
     calls: int = 0
     state: str = "open"          # open | done | expired | ended | blocked
@@ -45,6 +72,10 @@ class Target:
                 "tile": list(self.tile) if self.tile else None,
                 "direction": self.direction, "place": self.place,
                 "frontier": self.frontier, "object_id": self.object_id,
+                "source_map_key": (list(self.source_map_key)
+                                   if self.source_map_key else None),
+                "source_map_name": self.source_map_name,
+                "via": self.via,
                 "set_step": self.set_step,
                 "calls": self.calls, "state": self.state,
                 "outcome": self.outcome, "exec_calls": self.exec_calls}
@@ -60,6 +91,10 @@ class Target:
                    place=data.get("place"),
                    frontier=list(data.get("frontier") or []),
                    object_id=data.get("object_id"),
+                   source_map_key=(tuple(data["source_map_key"])
+                                   if data.get("source_map_key") else None),
+                   source_map_name=data.get("source_map_name", ""),
+                   via=data.get("via"),
                    set_step=int(data.get("set_step", 0)),
                    calls=int(data.get("calls", 0)),
                    state=data.get("state", "open"),
@@ -77,7 +112,8 @@ class TargetHistory:
 
     def add(self, target: Target, map_name: str) -> None:
         self.entries.append({
-            "label": target.label, "map": map_name,
+            "label": target.label,
+            "map": target.source_map_name or map_name,
             "outcome": target.outcome or target.state,
             "calls": target.exec_calls,
             "intent": target.intent,
