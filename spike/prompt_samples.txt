@@ -220,7 +220,7 @@ interact() -> ok
 advance() -> ok
 
 ### route_00_bedroom (free, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 67, 'local_map': 140, 'points': 57, 'history': 7, 'known': 16, 'journal': 3, 'recent': 37} total 670
+tokens {'system': 254, 'goal': 91, 'situation': 67, 'local_map': 140, 'points': 57, 'history': 7, 'known': 16, 'journal': 3, 'recent': 37} total 681
 
 prompt_version 0.9-provisional
 
@@ -228,7 +228,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -372,7 +372,7 @@ interact() -> ok
 advance() -> ok
 
 ### route_06_viridian (navigation, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 79, 'local_map': 137, 'points': 50, 'history': 7, 'known': 19, 'journal': 3, 'recent': 37} total 674
+tokens {'system': 254, 'goal': 91, 'situation': 79, 'local_map': 137, 'points': 50, 'history': 7, 'known': 19, 'journal': 3, 'recent': 37} total 685
 
 prompt_version 0.9-provisional
 
@@ -380,7 +380,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -522,7 +522,7 @@ interact() -> ok
 advance() -> ok
 
 ### debug_grind5 (forest, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 89, 'local_map': 135, 'points': 42, 'history': 7, 'known': 16, 'journal': 3, 'recent': 37} total 671
+tokens {'system': 254, 'goal': 91, 'situation': 89, 'local_map': 135, 'points': 42, 'history': 7, 'known': 16, 'journal': 3, 'recent': 37} total 682
 
 prompt_version 0.9-provisional
 
@@ -530,7 +530,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -677,7 +677,7 @@ interact() -> ok
 advance() -> ok
 
 ### debug_after_brock (gym, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 92, 'local_map': 133, 'points': 79, 'history': 7, 'known': 14, 'journal': 3, 'recent': 37} total 708
+tokens {'system': 254, 'goal': 91, 'situation': 92, 'local_map': 133, 'points': 79, 'history': 7, 'known': 14, 'journal': 3, 'recent': 37} total 719
 
 prompt_version 0.9-provisional
 
@@ -685,7 +685,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -829,7 +829,7 @@ interact() -> ok
 advance() -> ok
 
 ### wild_menu (battle menu, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 65, 'local_map': 136, 'points': 49, 'history': 7, 'known': 14, 'journal': 3, 'recent': 37} total 654
+tokens {'system': 254, 'goal': 91, 'situation': 65, 'local_map': 136, 'points': 49, 'history': 7, 'known': 14, 'journal': 3, 'recent': 37} total 665
 
 prompt_version 0.9-provisional
 
@@ -837,7 +837,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -980,7 +980,7 @@ interact() -> ok
 advance() -> ok
 
 ### battle_moves (move list, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 55, 'local_map': 154, 'points': 82, 'history': 7, 'known': 14, 'journal': 3, 'recent': 37} total 695
+tokens {'system': 254, 'goal': 91, 'situation': 55, 'local_map': 154, 'points': 82, 'history': 7, 'known': 14, 'journal': 3, 'recent': 37} total 705
 
 prompt_version 0.9-provisional
 
@@ -988,7 +988,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -1139,7 +1139,7 @@ interact() -> ok
 advance() -> ok
 
 ### battle_text (battle text, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 53, 'local_map': 154, 'points': 82, 'history': 7, 'known': 14, 'journal': 12, 'recent': 37} total 702
+tokens {'system': 254, 'goal': 91, 'situation': 53, 'local_map': 154, 'points': 82, 'history': 7, 'known': 14, 'journal': 12, 'recent': 37} total 712
 
 prompt_version 0.9-provisional
 
@@ -1147,7 +1147,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -1301,7 +1301,7 @@ interact() -> ok
 advance() -> ok
 
 ### sign_open (dialogue, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 32, 'local_map': 155, 'points': 109, 'history': 7, 'known': 15, 'journal': 17, 'recent': 37} total 714
+tokens {'system': 254, 'goal': 91, 'situation': 32, 'local_map': 155, 'points': 109, 'history': 7, 'known': 15, 'journal': 17, 'recent': 37} total 725
 
 prompt_version 0.9-provisional
 
@@ -1309,7 +1309,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -1466,7 +1466,7 @@ interact() -> ok
 advance() -> ok
 
 ### dialogue_yesno (choice, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 44, 'local_map': 133, 'points': 87, 'history': 7, 'known': 14, 'journal': 19, 'recent': 37} total 683
+tokens {'system': 254, 'goal': 91, 'situation': 44, 'local_map': 133, 'points': 87, 'history': 7, 'known': 14, 'journal': 19, 'recent': 37} total 693
 
 prompt_version 0.9-provisional
 
@@ -1474,7 +1474,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
@@ -1629,7 +1629,7 @@ interact() -> ok
 advance() -> ok
 
 ### menu_start (menu, planner, trigger start)
-tokens {'system': 244, 'goal': 91, 'situation': 168, 'local_map': 136, 'points': 88, 'history': 7, 'known': 18, 'journal': 3, 'recent': 37} total 800
+tokens {'system': 254, 'goal': 91, 'situation': 168, 'local_map': 136, 'points': 88, 'history': 7, 'known': 18, 'journal': 3, 'recent': 37} total 811
 
 prompt_version 0.9-provisional
 
@@ -1637,7 +1637,7 @@ You plan for an agent playing Pokemon FireRed. You do not press buttons; you nam
 Reply with one tool call and nothing else: set_target("<label or place>", "<intent>")
 The first argument is one label from CHECKLIST (not a blocked edge), or a place the game has named. The second is your intent in your own words, at most 120 characters; it is shown to the executor until the next target.
 The harness decides when the target is done, from its kind: a person when talked to, a sign when read, a door when entered, an edge when crossed, an unexplored area when reached, a place when you arrive there.
-Choose the target from what the CHECKLIST shows. Prefer an unchecked point, or a target that moves the run forward. Do not repeat a target that already failed or expired twice in this map visit.
+Choose the target that best advances the current goal. Do not pick a point just because it is unchecked; an unchecked sign or person is only useful if it serves the current intent. Do not re-target a point already done in this map visit.
 Use placeholders exactly as written in the reply format; never leave angle brackets in the arguments.
 
 == GOAL ==
