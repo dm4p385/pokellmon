@@ -118,8 +118,8 @@ MALFORMED_CALLS = [
      "fight(5)",
      "error: fight argument 1 (slot) must be between 1 and 4, got 5"),
     ("bad direction", "free", ["walk_to", "walk_to_map", "interact", "face"],
-     "face(north)",
-     "error: face argument 1 (direction) must be one of up, down, left, right, got 'north'"),
+     "face(northeast)",
+     "error: face argument 1 (direction) must be one of up, down, left, right, got 'northeast'"),
     ("bad target", "battle_menu", ["fight", "switch", "use_item", "run"],
      'use_item("POTION", "bench")',
      "error: use_item argument 2 (target) must be active, enemy or 1 to 6, got 'bench'"),
@@ -382,8 +382,11 @@ def check_calls(emu: Emu) -> bool:
     emu.step(4)
     state = read_state(emu)
     world = WorldMemory().update(state)
-    ok = True
     print("\nvalid tool calls:")
+    # The model executor chooses every free-movement call.
+    ok = TOOLS["free"] == ["walk_to", "walk_to_map", "go_to", "talk_to",
+                           "explore", "interact", "face", "close_menu",
+                           "target_blocked"]
     for label, situation, text in VALID_CALLS:
         call, error = validate_tool_call(
             text, situation=situation, offered=TOOLS[situation],

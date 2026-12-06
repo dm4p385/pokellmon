@@ -22,6 +22,12 @@ DIRS = {
 }
 
 FACING = {1: "down", 2: "up", 3: "left", 4: "right"}
+SIGN_OPEN_FRAMES = 30  # a walked-into sign opens its text within this
+BATTLE_START_FRAMES = 180  # an encounter sets the battle flag within this
+TEXT_FLAG_FRAMES = 60  # a text flag this long in a door hold is a real text
+# Walking stops when the game takes over: the model reads, chooses or fights.
+INTERRUPTS = {"dialogue": "a text opened", "choice": "a choice prompt opened",
+              "battle": "a battle started"}
 
 # Metatile behaviors that only warp when entered in a specific direction.
 # Values are from pret include/constants/metatile_behaviors.h.
@@ -39,13 +45,16 @@ ENTRY_DIRECTION = {
 
 class Navigator:
     def __init__(self, emu: Emu, world: WorldMemory | None = None,
-                 enforce_seen: bool = True) -> None:
+                 enforce_seen: bool = True, hand_over: bool = False) -> None:
         self.emu = emu
         self.tools = Tools(emu)
         self.world = world
         # Model calls may only target seen tiles; recorded and oracle routes
         # are walkthrough data and keep their scripted targets.
         self.enforce_seen = enforce_seen
+        # For a model, walking stops when text, a choice or a battle opens:
+        # the model reads, chooses and fights. Scripted routes press through.
+        self.hand_over = hand_over
 
     def _state(self) -> dict:
         return read_state(self.emu)
@@ -109,6 +118,50 @@ class Navigator:
                 queue.append(((nx, ny), next_path))
         return None
 
+    def _interrupt(self, state: dict) -> str | None:
+        """The interruption the game shows now, if any."""
+        if state["in_battle"]:
+            return "battle"
+        if state["situation"] in ("dialogue", "choice"):
+            return state["situation"]
+        return None
+
+    def _lasting_interrupt(self, state: dict) -> str | None:
+        """The interruption, if it is still there once the game settles.
+
+        A door's animation or a walking person can raise the text flag for a
+        frame; that is not something the model has to deal with.
+        """
+        if not self._interrupt(state):
+            return None
+        for _ in range(BATTLE_START_FRAMES // 30):
+            state = self._state()
+            if state["in_battle"] or not self._interrupt(state):
+                break
+            self.emu.step(30)
+        return self._interrupt(self._state())
+
+    def _interruption(self) -> str:
+        """What took over, e.g. 'a battle started (situation battle)'."""
+        # A wild encounter shows the old text box for a moment before the
+        # battle flag sets: wait so it is reported as the battle it is.
+        for _ in range(BATTLE_START_FRAMES // 30):
+            if self._state()["in_battle"]:
+                break
+            self.emu.step(30)
+        state = self._state()
+        what = self._interrupt(state) or state["situation"]
+        return f"{INTERRUPTS.get(what, what)} (situation {state['situation']})"
+
+    def _interrupted(self) -> str:
+        what = self._interruption()
+        state = self._state()
+        return f"ok: stopped at ({state['x']}, {state['y']}); {what}"
+
+    @staticmethod
+    def _is_interrupted(result: str) -> bool:
+        return result.startswith("ok: stopped at")
+
     def _clear_battle(self) -> str:
         """Run from a wild battle, advancing text until free movement."""
         for _ in range(30):
@@ -126,24 +179,41 @@ class Navigator:
             self.emu.step(90)
         return "error: battle did not end"
 
+    def _press_through(self, before_map: tuple[int, int]) -> str | None:
+        """Scripted routes only: advance open text; report what ended it."""
+        for _ in range(12):
+            self.emu.press("a")
+            self.emu.step(90)
+            state = self._state()
+            if state["in_battle"]:
+                return "battle"
+            if (state["map_group"], state["map_num"]) != before_map:
+                return "map"
+            if state["situation"] != "dialogue":
+                break
+        return "choice" if self._state()["situation"] == "choice" else None
+
     def _step(self, direction: str) -> str:
         before = self._state()
-        if before["in_battle"]:
-            result = self._clear_battle()
-            if not result.startswith("ok"):
-                return result
-            before = self._state()
-        if before["situation"] == "dialogue":
-            for _ in range(12):
-                self.emu.press("a")
-                self.emu.step(90)
+        if self.hand_over:
+            # The model's text and battles are never cleared for it.
+            if self._interrupt(before):
+                interrupt = self._lasting_interrupt(before)
+                if interrupt:
+                    return interrupt
                 before = self._state()
-                if before["in_battle"]:
-                    return "battle"
-                if before["situation"] != "dialogue":
-                    break
-            if before["situation"] == "choice":
-                return "choice"
+        else:
+            if before["in_battle"]:
+                result = self._clear_battle()
+                if not result.startswith("ok"):
+                    return result
+                before = self._state()
+            if before["situation"] == "dialogue":
+                ended = self._press_through((before["map_group"],
+                                             before["map_num"]))
+                if ended in ("battle", "choice"):
+                    return ended
+                before = self._state()
         before_map = (before["map_group"], before["map_num"])
         before_pos = (before["x"], before["y"])
         self.emu.hold(direction)
@@ -151,6 +221,18 @@ class Navigator:
         self.emu.release(direction)
         self.emu.step(20)
         after = self._state()
+        if self.hand_over:
+            if (after["map_group"], after["map_num"]) != before_map:
+                return "map"
+            interrupt = self._lasting_interrupt(after)
+            if interrupt:
+                return interrupt
+            after = self._state()
+            if (after["map_group"], after["map_num"]) != before_map:
+                return "map"
+            if (after["x"], after["y"]) == before_pos:
+                return "blocked"
+            return "ok"
         if after["in_battle"]:
             moved = (after["x"], after["y"]) != before_pos
             cleared = self._clear_battle()
@@ -160,28 +242,13 @@ class Navigator:
         if (after["map_group"], after["map_num"]) != before_map:
             return "map"
         if (after["x"], after["y"]) == before_pos:
+            # A wall, or a talk or sign opened on the tile ahead.
             return "blocked"
         if after["situation"] == "dialogue":
-            for _ in range(12):
-                self.emu.press("a")
-                self.emu.step(90)
-                after = self._state()
-                if after["in_battle"]:
-                    return "battle"
-                if (after["map_group"], after["map_num"]) != before_map:
-                    return "map"
-                if after["situation"] != "dialogue":
-                    break
-            if after["situation"] == "choice":
-                return "choice"
-            # A talk or sign opened on the tile ahead: no movement happened.
-            return "blocked"
+            # Text opened after the move: press through, then re-plan.
+            return self._press_through(before_map) or "blocked"
         if after["situation"] == "choice":
             return "choice"
-        if ((after["x"], after["y"]) == before_pos
-                and (after["map_group"], after["map_num"]) == before_map):
-            # A dialogue opened on the tile ahead; the player did not move.
-            return "blocked"
         return "ok"
 
     def _walk_path(self, path: list[str], allow_map: tuple[int, int] | None = None) -> str:
@@ -200,6 +267,8 @@ class Navigator:
                     break
                 if result.startswith("error:"):
                     return result
+                if result in INTERRUPTS and self.hand_over:
+                    return self._interrupted()
                 if result == "choice":
                     return "error: a choice prompt interrupted movement"
                 if result == "battle":
@@ -230,6 +299,8 @@ class Navigator:
             if path is None:
                 return f"error: no path from ({state['x']}, {state['y']}) to {target}"
             result = self._walk_path(path)
+            if self._is_interrupted(result):
+                return result
             if result.startswith("ok"):
                 continue
             if result.startswith("error: movement blocked"):
@@ -262,7 +333,8 @@ class Navigator:
                 return f"ok: entered {current['map_name']}"
             if result == "ok":
                 return f"ok: reached ({x}, {y})"
-            if result and result.startswith("error:"):
+            if result and (result.startswith("error:")
+                           or self._is_interrupted(result)):
                 return result
             return f"error: the warp at ({x}, {y}) did not fire"
         if (x, y) in mapdata["objects"]:
@@ -275,7 +347,7 @@ class Navigator:
             return f"error: target ({x}, {y}) is blocked"
         extra = self._dynamic_objects(state)
         result = self._walk_to_tile(mapdata, (x, y), extra)
-        if result.startswith("ok"):
+        if result.startswith("ok") and not self._is_interrupted(result):
             return f"ok: reached ({x}, {y})"
         return result
 
@@ -301,6 +373,7 @@ class Navigator:
                          source: tuple[int, int], frames: int = 150) -> str:
         """Hold a direction until the map changes or the hold runs out."""
         self.emu.hold(direction)
+        flagged = 0
         try:
             for _ in range(frames):
                 self.emu.step(1)
@@ -310,13 +383,32 @@ class Navigator:
                     return "ok"
                 if current != source:
                     return "other"
+                if self.hand_over and self._interrupt(state):
+                    # A door's mat raises the text flag for a few frames
+                    # before it warps: hold on unless the text lasts.
+                    flagged += 1
+                    if flagged < TEXT_FLAG_FRAMES:
+                        continue
+                    break
+                flagged = 0
                 if state["in_battle"]:
                     return "error: a wild battle interrupted the warp"
                 if state["situation"] == "choice":
                     return "error: a choice prompt interrupted the warp"
-            return "no"
+            else:
+                return "no"
         finally:
             self.emu.release(direction)
+        # Settle with the direction released, so the player is never walked on
+        # past a doorway while the game decides what opened.
+        interrupted = self._interrupted()
+        state = self._state()
+        current = (state["map_group"], state["map_num"])
+        if current == target:
+            return "ok"
+        if current != source:
+            return "other"
+        return interrupted if self._interrupt(state) else "no"
 
     def _neighbor_candidates(self, mapdata: dict, warp: dict, state: dict,
                              extra: set[tuple[int, int]]) -> list[tuple[str, int, int]]:
@@ -378,6 +470,8 @@ class Navigator:
                 return "ok"
             if current != source:
                 return "other"
+            if self._is_interrupted(walked):
+                return walked
             if not walked.startswith("ok"):
                 if walked.startswith("error: left"):
                     continue
@@ -385,7 +479,7 @@ class Navigator:
             held = self._hold_until_warp(direction, target, source)
             if held == "ok":
                 return "ok"
-            if held.startswith("error:"):
+            if held.startswith("error:") or self._is_interrupted(held):
                 return held
             if held == "other":
                 return "other"
@@ -394,7 +488,7 @@ class Navigator:
             held = self._hold_until_warp(direction, target, source, frames=180)
             if held == "ok":
                 return "ok"
-            if held.startswith("error:"):
+            if held.startswith("error:") or self._is_interrupted(held):
                 return held
             if held == "other":
                 return "other"
@@ -425,6 +519,8 @@ class Navigator:
             if result == "other":
                 return (f"error: a warp led to {current['map_name']}, "
                         f"not {name}")
+            if result and self._is_interrupted(result):
+                return result
             if result and result.startswith("error:") \
                     and not result.startswith("error: left"):
                 return result
@@ -448,6 +544,8 @@ class Navigator:
                 if path is None:
                     continue
                 reached = self._walk_to_tile(mapdata, tile, extra)
+                if self._is_interrupted(reached):
+                    return reached
                 if not reached.startswith("ok"):
                     continue
                 if (self._state()["map_group"], self._state()["map_num"]) == target:
@@ -458,6 +556,8 @@ class Navigator:
                     if (current["map_group"], current["map_num"]) == target:
                         return f"ok: entered {name}"
                     continue
+                if step in INTERRUPTS and self.hand_over:
+                    return self._interrupted()
                 if step in ("battle", "choice"):
                     return f"error: movement interrupted by {step}"
         return f"error: no visible exit from {state['map_name']} to {name}"
@@ -514,12 +614,22 @@ class Navigator:
             return f"error: no way to stand next to {point['label']}"
         _, direction, nx, ny = best
         walked = self._walk_to_tile(mapdata, (nx, ny), extra)
-        if not walked.startswith("ok"):
+        if not walked.startswith("ok") or self._is_interrupted(walked):
             return walked
+        # FireRed opens a sign's text when the player walks or turns into it.
+        opened = f"ok: at ({nx}, {ny}); its text opened (situation dialogue)"
+        if self._settled_situation() == "dialogue":
+            return opened
         faced = self.face(direction)
         if not faced.startswith("ok"):
             return faced
+        if self._settled_situation() == "dialogue":
+            return opened
         return f"ok: at ({nx}, {ny}) facing {direction}"
+
+    def _settled_situation(self) -> str:
+        self.emu.step(SIGN_OPEN_FRAMES)
+        return self._state()["situation"]
 
     def _cross_exit(self, word: str) -> str:
         """Walk across a named map-edge connection into the next map."""
@@ -548,6 +658,8 @@ class Navigator:
                 if path is None:
                     continue
                 reached = self._walk_to_tile(mapdata, tile, extra)
+                if self._is_interrupted(reached):
+                    return reached
                 if not reached.startswith("ok"):
                     continue
                 step = self._step(connection["direction"])
@@ -559,6 +671,8 @@ class Navigator:
                             DIRECTION_WORDS[connection["direction"]]]
                         self.world.mark_crossed(state, f"X{letter}")
                     return f"ok: entered {current['map_name']}"
+                if step in INTERRUPTS and self.hand_over:
+                    return self._interrupted()
                 if step in ("battle", "choice"):
                     return f"error: movement interrupted by {step}"
             return f"error: could not cross the {word} edge"
@@ -572,7 +686,11 @@ class Navigator:
             return self._point_error(label, points)
         kind = point["kind"]
         if kind in ("npc", "sign"):
-            return self._approach(point)
+            result = self._approach(point)
+            if result.startswith("ok") and "text opened" not in result:
+                verb = "read it" if kind == "sign" else "talk to them"
+                result += f'; use talk_to("{label}") to {verb}'
+            return result
         if kind == "door":
             before = self._state()
             result = self.walk_to(point["tile"][0], point["tile"][1])
@@ -590,7 +708,7 @@ class Navigator:
                 return f"error: no map data for {state['map_name']}"
             extra = self._dynamic_objects(state)
             result = self._walk_to_tile(mapdata, point["tile"], extra)
-            if result.startswith("ok"):
+            if result.startswith("ok") and not self._is_interrupted(result):
                 return f"ok: reached the {point['text']}"
             return result
         return f"error: cannot go to {kind} label {label!r}"
@@ -604,16 +722,33 @@ class Navigator:
         if point["kind"] not in ("npc", "sign"):
             return self._wrong_kind(label, point["kind"], "talk_to")
         approached = self._approach(point)
-        if not approached.startswith("ok"):
+        if not approached.startswith("ok") or "text opened" in approached:
             return approached
+        # Talk and read memory are credited when the conversation ends, from
+        # the journal's fully printed pages (Runner._credit_conversations).
         result = self.interact()
-        if result.startswith("ok:") and self.world is not None:
-            after = self._state()
-            text = after.get("text") or ""
-            if point["kind"] == "sign":
-                self.world.record_read(after, label, text)
-            else:
-                self.world.record_talk(after, label, text)
+        if result.startswith("error: nothing") and self.hand_over:
+            # The game can ignore the first A just after the player arrives
+            # (seen with Oak's aide): press once more after it settles.
+            self.emu.step(SIGN_OPEN_FRAMES)
+            result = self.interact()
+        before = (0 if self.world is None
+                  else self.world.read_count(state, label)
+                  if point["kind"] == "sign"
+                  else self.world.talk_info(state, label)["count"])
+        if result.startswith("ok") and before:
+            verb = "read this" if point["kind"] == "sign" else "talked to them"
+            result += (f"; you have {verb} {before} "
+                       f"time{'s' if before > 1 else ''} before")
+        if result.startswith("error: nothing") and point["kind"] == "npc":
+            # People walk about: say where this one stands now.
+            now = next((item for item in self._point_list(self._state())
+                        if item["label"] == label), None)
+            if now is None:
+                result += f"; {label} is no longer in view"
+            elif tuple(now["tile"]) != tuple(point["tile"]):
+                result += (f"; {label} moved to "
+                           f"({now['tile'][0]}, {now['tile'][1]})")
         return result
 
     def explore(self, direction: str) -> str:
@@ -634,6 +769,9 @@ class Navigator:
             if (current["map_group"], current["map_num"]) != start:
                 reason = "a map change"
                 break
+            if self._warp_ahead(current, direction):
+                reason = "a door or warp"
+                break
             result = self._step(direction)
             if result.startswith("error:"):
                 return result
@@ -646,6 +784,9 @@ class Navigator:
             if result == "blocked":
                 reason = "a wall"
                 break
+            if result in INTERRUPTS and self.hand_over:
+                return (f"ok: explored {moved} tiles {direction}; "
+                        f"{self._interruption()}")
             if result == "battle":
                 reason = "a battle"
                 break
@@ -659,6 +800,28 @@ class Navigator:
             return (f"ok: explored {moved} tiles {direction}; map changed to "
                     f"{current['map_name']}")
         return f"ok: explored {moved} tiles {direction}; stopped at {reason}"
+
+    def _warp_ahead(self, state: dict, direction: str) -> bool:
+        """True if one more step this way would enter a door, stairs or arrow.
+
+        explore() walks straight on; it must not go through a warp the
+        planner did not target.
+        """
+        mapdata = self._map(state)
+        if mapdata is None:
+            return False
+        dx, dy = DIRS[direction]
+        here = (state["x"], state["y"])
+        for warp in mapdata["warps"]:
+            tile = (warp["x"], warp["y"])
+            if tile == (here[0] + dx, here[1] + dy):
+                return True
+            behavior = warp.get("behavior", 0)
+            if isinstance(behavior, str):
+                behavior = int(behavior, 0)
+            if tile == here and ENTRY_DIRECTION.get(behavior) == direction:
+                return True
+        return False
 
     def interact(self) -> str:
         before = self._state()

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import subprocess
 import threading
 import time
@@ -19,29 +21,70 @@ from pathlib import Path
 from .checkpoints import observe_checkpoints
 from .journal import Journal
 from .maps import MAPS
+from .monitor import RunMonitor
 from .navigation import Navigator
 from .observation import Observation, estimate_tokens
+from .output import resolve_target
 from .plan import CheckContext, Plan, Subgoal
 from .target import (FailureCounter, Objective, Target, TargetHistory,
                      target_done)
 from .policy import Policy
 from .progress import progress_events
 from .prompts import PROMPT_VERSION, TOOL_SETS
-from .state import read_state
+from .state import (NEW_GAME, intro_menu, read_naming, read_state)
 from .tools import Tools
 from .triggers import (LOOP_TILES, LOOP_WINDOW, TALK_REPEAT, StallGuard,
                        Trigger, action_signature, choose_primary, failed_twice,
                        loop_trigger, party_wiped, progress_triggers,
-                       stall_trigger, target_key, whiteout_trigger)
-from .target import TARGET_EXPIRY, TARGET_EXPIRY_PLACE, TARGET_HISTORY
+                       round_trip_trigger, stall_trigger, target_key, whiteout_trigger)
+from .target import (QUIET_VISITS_SHOWN, TARGET_EXPIRY, TARGET_EXPIRY_PLACE,
+                     TARGET_HISTORY)
 from .world import WorldMemory
 
 ROOT = Path(__file__).resolve().parents[2]
 AUTO_SITUATIONS = {"dialogue", "battle"}
+# The intro's animations and fades take no input; wait them out in slices.
+INTRO_WAIT_FRAMES = 600
+INTRO_WAIT_SLICE = 10
 MODEL_TOOLS = {"walk_to", "walk_to_map", "go_to", "talk_to", "explore",
                "interact", "fight", "switch", "use_item", "run", "choose",
                "close_menu", "step_blocked", "target_blocked"}
 RAW_ACTIONS = {"wait", "hold_step", "press_a"}
+# Each planner call already includes one repair retry, so three rejected calls
+# in a row are six bad replies: stop and keep the evidence.
+# After a door or stairs warp the text byte flickers on for up to ~17 frames
+# with no box on screen (measured on house and Pallet Town doors). A real box
+# stays up until A is pressed, so text that lasts REAL_TEXT_FRAMES is real.
+WARP_SETTLE_FRAMES = 120
+REAL_TEXT_FRAMES = 30
+# Manifest tag for this settle. Logs without it used the old settle (stop at
+# the first text frame within 12 frames) and replay with that one.
+WARP_SETTLE = "text-30"
+OLD_WARP_SETTLE_FRAMES = 12
+
+
+def settle_after_warp(emu, mode: str = WARP_SETTLE) -> dict:
+    """Let a new map settle; stop at a battle or a text box that stays."""
+    if mode != WARP_SETTLE:
+        for _ in range(OLD_WARP_SETTLE_FRAMES):
+            emu.step(1)
+            if read_state(emu)["situation"] in ("dialogue", "choice",
+                                                "battle"):
+                break
+        return read_state(emu)
+    text_frames = 0
+    for _ in range(WARP_SETTLE_FRAMES):
+        probe = read_state(emu)
+        if probe["situation"] == "battle":
+            return probe
+        if probe["situation"] in ("dialogue", "choice"):
+            text_frames += 1
+            if text_frames >= REAL_TEXT_FRAMES:
+                return probe
+        else:
+            text_frames = 0
+        emu.step(1)
+    return read_state(emu)
 
 
 def _sha256(path: str | Path) -> str:
@@ -61,6 +104,24 @@ def _git_commit() -> str:
     except (OSError, subprocess.SubprocessError):
         return "unknown"
 
+NOTES_KEPT = 10
+# Planner turns shown back to the planner, newest last.
+THREAD_KEPT = 6
+THREAD_EVENTS_SHOWN = 6
+OUTCOME_CHARS = 90  # of a reply or sign quoted in the thread
+# The executor carries out the planner's target; calls that serve something
+# else are refused with this prefix (they never count against the target).
+OFF_PLAN = "error: the target is "
+# A plan step ends this way and the next step is taken without a call.
+PLAN_CONTINUES = ("target done", "ended by map change")
+
+
+def _aim(line: str) -> str:
+    """The forward-looking part of a planner line: what it means to do next,
+    without its own claim about what the last plan achieved."""
+    match = re.search(r"(?i)\b(i will|i'll|i need to|i must|next,|now)\b", line)
+    return line[match.start():].strip() if match else line
+
 
 @dataclass
 class RunConfig:
@@ -76,12 +137,18 @@ class RunConfig:
     sampling: dict = field(default_factory=lambda: {
         "temperature": 0.0, "top_p": 1.0, "max_new_tokens": 256})
     real_time: bool = False
+    # How a new map settles after a warp; a replay passes its log's value
+    # (empty for logs recorded before the field existed).
+    warp_settle: str = WARP_SETTLE
     fps: int = 60
     game_clock: str = "run"
     # Safety cap for a run; D11 has no formal budget yet.
     max_seconds: float | None = None
     endpoint: str = ""
     refuse_done_targets: bool = True
+    # Off: the model makes every free-movement call. On: the harness executes
+    # the target itself and the model gets no free tools (0.10 section E).
+    harness_walks: bool = False
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -107,6 +174,8 @@ class RunCounters:
     target_blocked: int = 0
     harness_exec_calls: int = 0
     harness_exec_errors: int = 0
+    off_target: int = 0
+    planner_rejects: int = 0
 
 
 class Pacer:
@@ -128,6 +197,25 @@ class Pacer:
             self.late += 1
 
 
+def speaker_for(call, result: str, points: list[dict], after: dict) -> str:
+    """Who opened the text a free-movement call ended in."""
+    if "stopped at" in result and "a text opened" in result:
+        # The walk was cut short: the text is not the label's (seen: go_to
+        # N2 ran into the lab sign, qwen35_9b_v030 step 226).
+        if after.get("text_source") != "sign":
+            return "no speaker"
+        signs = [item["label"] for item in points if item["kind"] == "sign"
+                 and item.get("tile") and abs(item["tile"][0] - after["x"])
+                 + abs(item["tile"][1] - after["y"]) == 1]
+        return f"sign {signs[0]}" if len(signs) == 1 else "no speaker"
+    label = (str(call.args[0])
+             if call.name in ("talk_to", "go_to") and call.args else "")
+    kind = next((item["kind"] for item in points if item["label"] == label),
+                "")
+    return {"npc": f"person {label}", "sign": f"sign {label}"}.get(
+        kind, "no speaker")
+
+
 class Runner:
     def __init__(self, emu, policy: Policy, config: RunConfig | None = None,
                  log_path: str | Path | None = None,
@@ -141,7 +229,8 @@ class Runner:
         self.tools = Tools(emu)
         self.world = WorldMemory()
         self.nav = Navigator(emu, self.world,
-                             enforce_seen=policy.is_model)
+                             enforce_seen=policy.is_model,
+                             hand_over=policy.is_model)
         self.journal = Journal()
         self.initial_plan = (Plan.from_dict(initial_plan.to_dict())
                              if initial_plan is not None else None)
@@ -169,6 +258,8 @@ class Runner:
         self._log_file = None
         self._events_file = None
         self.live = live
+        # What the watching person sees; display only.
+        self.monitor = RunMonitor()
         self.extra_frame_hook = frame_hook
         self.pacer = Pacer(self.config.fps)
         self.checkpoint_hit: set[str] = set()
@@ -199,15 +290,20 @@ class Runner:
         self.target: Target | None = None
         self.objective: Objective | None = None
         self.objective_history: list[dict] = []
-        self.objective_clue_count = 0
-        self.objective_maps = 0
-        self.objective_snapshot = ""
+        # The planner's own notes, newest last, shown in every planner prompt.
+        self.notes: list[dict] = []
+        # The planner's turns: what it planned, said, and what came of it.
+        self.thread: list[dict] = []
+        # Labels of the current plan after the target, taken in order.
+        self.plan_queue: list[str] = []
+        # The plan label taken this step without a planner call, for the log.
+        self.plan_step_taken = ""
+        self.new_text_pending = False
         self.targets_since_progress = 0
         self.done_places: set[str] = set()
         self.last_speaker = "no speaker"
-        self.last_reject_key = ""
-        self.reject_count = 0
         self.started = False
+        self.off_target = False
         self.target_history = TargetHistory()
         self.target_failures = FailureCounter()
         self.target_trigger = ""
@@ -224,7 +320,8 @@ class Runner:
         self.start_ram_hash = self.emu.ram_hash()
         self._reset_memory()
         state = read_state(self.emu)
-        self.world.update(state)
+        if state["map_name"] != NEW_GAME:
+            self.world.update(state)
         self.checkpoint_hit = set()
         observe_checkpoints(state, self.checkpoint_hit)
         if self.plan is not None and not self.plan.maps_at_plan:
@@ -264,9 +361,9 @@ class Runner:
                        if data.get("target") else None)
         self.objective = Objective.from_dict(data.get("objective"))
         self.objective_history = list(data.get("objective_history", []))
-        self.objective_clue_count = int(data.get("objective_clue_count", 0))
-        self.objective_maps = int(data.get("objective_maps", 0))
-        self.objective_snapshot = str(data.get("objective_snapshot", ""))
+        self.notes = list(data.get("notes", []))
+        self.thread = list(data.get("thread", []))
+        self.plan_queue = list(data.get("plan_queue", []))
         self.targets_since_progress = int(data.get("targets_since_progress", 0))
         self.target_history = TargetHistory.from_dict(
             data.get("target_history"))
@@ -336,9 +433,9 @@ class Runner:
             "objective": (self.objective.to_dict()
                           if self.objective is not None else None),
             "objective_history": list(self.objective_history),
-            "objective_clue_count": self.objective_clue_count,
-            "objective_maps": self.objective_maps,
-            "objective_snapshot": self.objective_snapshot,
+            "notes": list(self.notes),
+            "thread": list(self.thread),
+            "plan_queue": list(self.plan_queue),
             "targets_since_progress": self.targets_since_progress,
             "target_history": self.target_history.to_dict(),
             "target_failures": self.target_failures.to_dict(),
@@ -386,8 +483,6 @@ class Runner:
         self.pending_planner = None
         self.plan = self.initial_plan
         self.target = None
-        self.last_reject_key = ""
-        self.reject_count = 0
         self.started = False
         self.checkpoint_hit = set()
         self.recent_calls = []
@@ -539,14 +634,32 @@ class Runner:
         before = read_state(self.emu)
         frame = self.emu.frame_counter
         visited_before = set(self.world.visited)
-        self.journal.conversation_speaker = self.last_speaker
+        if not self.journal.conversation:
+            self.journal.conversation_speaker = self.last_speaker
+        self.off_target = False
         entry = self.journal.add(before, step)
+        self._credit_conversations(before)
         new_entries = [{"map": entry.map, "text": entry.text}] if entry else []
+        if entry:
+            self.world.note_new_text(before, self.step)
         seen_before = sum(len(tiles) for tiles in self.world.seen.values())
-        self.world.update(before, step)
+        if before["map_name"] != NEW_GAME:
+            self.world.update(before, step)
         self.new_tiles = (sum(len(tiles) for tiles in self.world.seen.values())
                           - seen_before)
         situation = before["situation"]
+        if situation == "non_gameplay" and before["map_name"] == NEW_GAME:
+            # Nothing on screen takes input: let it play out, ask no one.
+            waited = 0
+            while (waited < INTRO_WAIT_FRAMES and read_state(self.emu)[
+                    "situation"] == "non_gameplay"):
+                self.emu.step(INTRO_WAIT_SLICE)
+                waited += INTRO_WAIT_SLICE
+            self._record(step, frame, situation, True, "wait",
+                         f"ok: waited {waited} frames", 0, 0, None, "", [],
+                         planner_called=False)
+            self.step += 1
+            return
 
         planner_called = False
         planner_idle = 0
@@ -554,9 +667,14 @@ class Runner:
         planner_reasons: list[str] = []
         planner_trigger_step = None
         if (self.plan is None and self.target is None
-                and not self.pending_triggers and not self.started):
+                and not self.pending_triggers and not self.started
+                and before["map_name"] != NEW_GAME):
             self.pending_triggers = [Trigger("start", "start", "start")]
             self.pending_trigger_step = step
+        if before["map_name"] == NEW_GAME:
+            # No target or plan exists before the bedroom: the intro is
+            # answered by the executor alone, and planning starts there.
+            self.pending_triggers = []
         if self.pending_triggers:
             pending = self.pending_triggers
             self.pending_triggers = []
@@ -565,11 +683,40 @@ class Runner:
             primary = choose_primary(pending)
             planner_trigger = primary.planner_value
             planner_reasons = [trigger.reason for trigger in pending]
-            if self._budget_left():
+            if self.plan_queue and primary.planner_value not in PLAN_CONTINUES:
+                self._thread_event(f"rest of plan dropped ({primary.reason})")
+                self.plan_queue = []
+            if self.plan_queue and self._next_plan_step(step, before):
+                pass
+            elif self._budget_left():
                 planner_called, planner_idle = self._replan_step(
                     step, before, primary, planner_reasons, planner_trigger_step)
             else:
                 self.planner_suppressed = "budget"
+            if planner_idle:
+                # The game clock ran while the planner thought: act on what
+                # is on screen now, not on the state read before the call,
+                # and read the page that finished printing meanwhile before
+                # anything presses A on it.
+                seen = before
+                before = read_state(self.emu)
+                situation = before["situation"]
+                if ((seen["map_group"], seen["map_num"])
+                        != (before["map_group"], before["map_num"])):
+                    # A warp or a blackout happened while it thought: the
+                    # plan was made for a map the player has left, so end
+                    # it and plan again here (deepseek_flash_v030 step 295).
+                    before = settle_after_warp(self.emu,
+                                               self.config.warp_settle)
+                    self._moved_while_planning(step, frame, seen, before,
+                                               planner_called, planner_idle,
+                                               planner_trigger, planner_reasons,
+                                               planner_trigger_step)
+                    return
+                entry = self.journal.add(before, step)
+                if entry:
+                    new_entries.append({"map": entry.map, "text": entry.text})
+                    self.world.note_new_text(before, self.step)
 
         obs = self._observation(before)
         rendered = obs.render()
@@ -577,6 +724,23 @@ class Runner:
 
         if self.config.auto and situation in AUTO_SITUATIONS \
                 and peek in (None, "advance", "press_a"):
+            if before["map_name"] == NEW_GAME and not before["text_ready"]:
+                # The intro types slowly and some pages clear themselves:
+                # read each page once complete, before any A can skip it.
+                for _ in range(INTRO_WAIT_FRAMES):
+                    self.emu.step(1)
+                    before = read_state(self.emu)
+                    if before["text_ready"] or before["situation"] != situation:
+                        break
+                entry = self.journal.add(before, step)
+                if entry:
+                    new_entries.append({"map": entry.map, "text": entry.text})
+                if before["situation"] != situation:
+                    self._record(step, frame, situation, True, "wait",
+                                 "ok: waited for the page", 0, 0, None, "",
+                                 [], planner_called=False)
+                    self.step += 1
+                    return
             call = self.policy.act(obs) if peek is not None else None
             rendered_call = call.render() if call is not None else "advance()"
             started = time.perf_counter()
@@ -604,7 +768,8 @@ class Runner:
 
         if not self._budget_left():
             raise StopIteration
-        if situation == "free" and self.policy.is_model:
+        if (situation == "free" and self.policy.is_model
+                and self.config.harness_walks):
             started = time.perf_counter()
             if self.target is None:
                 if not self.pending_triggers:
@@ -616,6 +781,7 @@ class Runner:
                 self._record(step, frame, situation, True, call_text, result,
                              time.perf_counter() - started, 0, rendered, "",
                              [], planner_called=planner_called,
+                             planner_idle_frames=planner_idle,
                              planner_trigger=planner_trigger,
                              planner_reasons=planner_reasons,
                              planner_trigger_step=planner_trigger_step)
@@ -625,12 +791,7 @@ class Runner:
             after = read_state(self.emu)
             if (after["map_group"], after["map_num"]) != \
                     (before["map_group"], before["map_num"]):
-                for _ in range(12):
-                    self.emu.step(1)
-                    probe = read_state(self.emu)
-                    if probe["situation"] in ("dialogue", "choice", "battle"):
-                        break
-                after = read_state(self.emu)
+                after = settle_after_warp(self.emu, self.config.warp_settle)
             target_trigger = self._advance_target(
                 before, after, self._target_call(call_text), result)
             progress = progress_events(before, after, new_entries=[],
@@ -645,6 +806,7 @@ class Runner:
             self._record(step, frame, situation, True, call_text, result,
                          time.perf_counter() - started, 0, rendered, "",
                          progress, planner_called=planner_called,
+                         planner_idle_frames=planner_idle,
                          planner_trigger=planner_trigger,
                          planner_reasons=planner_reasons,
                          planner_trigger_step=planner_trigger_step)
@@ -653,6 +815,9 @@ class Runner:
         started = time.perf_counter()
         call, idle_frames = self._policy_call(self.policy.act, obs)
         latency = time.perf_counter() - started
+        self.off_target = self._off_target(call, situation)
+        if self.off_target:
+            self.counters.off_target += 1
         self.counters.latency_ms += latency * 1000
         if call is None:
             self.stop_reason = "policy returned no call"
@@ -689,25 +854,20 @@ class Runner:
                       f"(now {executed['map_name']})")
             self.counters.interrupted += 1
         else:
-            result = rejected or self._execute(call, situation)
+            result = (rejected or self._off_plan(call, executed, situation)
+                      or self._execute(call, situation))
+        if (call.name == "choose" and result.startswith("ok")
+                and str(call.args[0]).lower() == "no"):
+            self.journal.declined()
         after = read_state(self.emu)
         if (after["map_group"], after["map_num"]) != \
                 (executed["map_group"], executed["map_num"]):
-            # Let the new map settle, but stop before any dialogue opens.
-            for _ in range(12):
-                self.emu.step(1)
-                probe = read_state(self.emu)
-                if probe["situation"] in ("dialogue", "choice", "battle"):
-                    break
-            after = read_state(self.emu)
-        if result.startswith("ok") and call.name == "talk_to" and call.args:
-            label = str(call.args[0])
-            kind = next((item["kind"] for item in self.world.points(before)
-                         if item["label"] == label), "npc")
-            self.last_speaker = (f"sign {label}" if kind == "sign"
-                                 else f"person {label}")
-        elif call.name == "interact":
-            self.last_speaker = "no speaker"
+            after = settle_after_warp(self.emu, self.config.warp_settle)
+        if situation == "free":
+            # A conversation belongs to the free-movement call that opened it,
+            # including a go_to that walks into a sign.
+            self.last_speaker = speaker_for(call, result,
+                                            self.world.points(before), after)
         self.history.append(f"{call.render()} -> {result}")
         self.history = self.history[-6:]
         if result.startswith("error:"):
@@ -744,12 +904,62 @@ class Runner:
                      if "frame" in executed and "frame" in before else 0)
         self.step += 1
 
+    def _moved_while_planning(self, step: int, frame: int, seen: dict,
+                              now: dict, planner_called: bool,
+                              planner_idle: int, planner_trigger: str,
+                              planner_reasons: list[str],
+                              planner_trigger_step: int | None) -> None:
+        self._thread_event(f"entered {now['map_name']}")
+        self.world.set_arrival(seen, now, "", step)
+        whiteout = whiteout_trigger(seen, now, None,
+                                    self.party_fainted or party_wiped(seen))
+        self.party_fainted = False
+        if whiteout is not None:
+            self.whiteouts += 1
+            self.counters.whiteouts += 1
+            if self.plan_queue:
+                self._thread_event(f"rest of plan dropped ({whiteout.reason})")
+                self.plan_queue = []
+        trigger = whiteout or Trigger(
+            "ended by map change", f"map changed to {now['map_name']} "
+            "while planning", "ended by map change", {"map": now["map_name"]})
+        self._finish_target("ended: left map", now, trigger)
+        self.pending_triggers = [trigger]
+        self.pending_trigger_step = step
+        self._record(step, frame, now["situation"], True, "wait",
+                     f"ok: the map changed to {now['map_name']} while the "
+                     "planner thought", 0, 0, None, "", [],
+                     planner_called=planner_called,
+                     planner_idle_frames=planner_idle,
+                     planner_trigger=planner_trigger,
+                     planner_reasons=planner_reasons,
+                     planner_trigger_step=planner_trigger_step)
+        self.step += 1
+
     def _replan_step(self, step: int, state: dict, primary: Trigger,
                      reasons: list[str], trigger_step: int | None):
         """Call the planner once for the current state; return (called, idle)."""
         self.plan_done_fired = False
         self.planner_stall = primary.planner_value == "stall"
         self.policy.previous_targets = set()
+        key = (state["map_group"], state["map_num"])
+        self._refusal_context(state)
+        objective_context = self._objective_context(state)
+        self.policy.objective_context = objective_context
+        planner_obs = self._observation(state)
+        rendered = planner_obs.render_planner(primary.planner_value)
+        self.policy.planner_prompt = rendered.text
+        self.policy.planner_trigger = primary.planner_value
+        started = time.perf_counter()
+        spec, idle = self._policy_call(self.policy.plan, planner_obs)
+        latency = time.perf_counter() - started
+        self.policy.planner_trigger = ""
+        self.counters.latency_ms += latency * 1000
+        return self._planner_reply(step, state, key, spec, idle, latency,
+                                   rendered, primary, reasons, trigger_step)
+
+    def _refusal_context(self, state: dict) -> None:
+        """Set what the planner may not target now on the policy."""
         key = (state["map_group"], state["map_num"])
         self.policy.failed_targets = self.target_failures.blocked_targets(key)
         exhausted = {}
@@ -763,70 +973,109 @@ class Runner:
                     and self.world.read_nothing_new(state, label):
                 exhausted[label] = ("the last two reads were the same text "
                                     "and nothing changed since")
+            elif kind == "door":
+                quiet = self.world.door_exhausted(state, label,
+                                                  QUIET_VISITS_SHOWN)
+                if quiet:
+                    exhausted[label] = (f"nothing new was read there in the "
+                                        f"last {quiet} visits and nothing "
+                                        "new anywhere since")
         self.policy.exhausted_targets = exhausted
         done = {}
         for item in self.world.points(state):
             label, kind = item["label"], item["kind"]
-            if kind == "npc" and self.world.talk_count(key, label):
+            if kind == "npc" and self.world.talk_done(key, label):
                 done[label] = "talked to"
             elif kind == "sign" and self.world.read_count(state, label):
                 done[label] = "read"
-            # Doors and edges are reusable traversal, not one-time points.
-            elif kind == "region" and self.world.reached(state, label):
-                done[label] = "reached"
+            # Doors, edges and regions are not one-time points: a listed
+            # region still has unseen ground beside the player's path.
         self.policy.done_labels = (done if self.config.refuse_done_targets
                                    else {})
         self.policy.done_places = set(self.done_places)
-        objective_context = self._objective_context(state)
-        self.policy.objective_context = objective_context
-        self.policy.objective_context["objective_trigger"] = (
-            objective_context["reason"] if objective_context["allow_objective"]
-            else "")
-        planner_obs = self._observation(state)
-        rendered = planner_obs.render_planner(primary.planner_value)
-        self.policy.planner_prompt = rendered.text
-        self.policy.planner_trigger = primary.planner_value
-        started = time.perf_counter()
-        spec, idle = self._policy_call(self.policy.plan, planner_obs)
-        latency = time.perf_counter() - started
-        self.policy.planner_trigger = ""
-        self.counters.latency_ms += latency * 1000
+
+    def _planner_reply(self, step: int, state: dict, key, spec, idle: int,
+                       latency: float, rendered, primary: Trigger,
+                       reasons: list[str], trigger_step: int | None):
         if spec is None:
-            print(f"planner rejected: {self.policy.rejected!r} "
-                  f"raw={self.policy.last_raw[:400]!r}", flush=True)
-            key = (getattr(self.policy, "last_raw", "") or "")[:80]
-            if key and key == self.last_reject_key:
-                self.reject_count += 1
-            else:
-                self.last_reject_key = key
-                self.reject_count = 1
-            if self.reject_count >= 3:
-                self.stop_reason = (
-                    "planner repeated the same rejected reply 3 times: "
-                    + (getattr(self.policy, "rejected", "") or "no target"))
-                raise StopIteration
+            # A rejected reply is still a model call: count it, log it on this
+            # step's row, and ask again next step.
+            rejected = getattr(self.policy, "rejected", "") or "error: no reply"
+            print(f"planner rejected: {rejected!r} "
+                  f"raw={(getattr(self.policy, 'last_raw', '') or '')[:400]!r}",
+                  flush=True)
+            self._count_planner_call(rendered)
+            self.counters.planner_rejects += 1
+            self._remember_refusal(state, rejected)
+            self.planner_first_total += 1
+            self.pending_planner = self._planner_record(
+                rendered, latency, primary, reasons, trigger_step, None)
             self.planner_stall = False
             self.pending_triggers = [Trigger("no target", "no target",
                                              "no target", {})]
             self.pending_trigger_step = step
-            return False, idle
+            return True, idle
         objective_spec = (spec.get("objective")
                           if isinstance(spec, dict) else None)
+        if isinstance(spec, dict) and spec.get("note"):
+            self.notes.append({"step": step, "map": state["map_name"],
+                               "text": spec["note"]})
+            self.notes = self.notes[-NOTES_KEPT:]
         if objective_spec:
             self._adopt_objective(objective_spec, state,
                                   primary.planner_value)
+        elif isinstance(spec, dict) and spec.get("objective_error"):
+            reason = spec["objective_error"].removeprefix("error: ")
+            failed = self.failures.setdefault(state["map_name"], [])
+            entry = f"set_objective refused: {reason}"
+            if entry not in failed:
+                failed.append(entry)
         if isinstance(spec, dict) and "target" in spec:
+            self.plan_queue = list(spec.get("queued", []))
+            self.thread.append({
+                "step": step, "map": state["map_name"],
+                "planned": [spec["target"]["label"], *self.plan_queue],
+                "said": _aim(spec.get("said") or spec.get("note") or ""),
+                "events": [], "texts": 0})
+            self.thread = self.thread[-THREAD_KEPT:]
             spec = spec.get("target")
         if isinstance(spec, Plan):  # old scripted/replay plans stay readable
             self.plan = spec
             self.planner_stall = False
             return True, idle
 
+        target = self._adopt_target(spec, state, step)
+        self.plan = None
+        self.no_target_fired = False
+        self._count_planner_call(rendered)
+        self.replans += 1
+        self.counters.replans += 1
+        self.planner_first_total += 1
+        if not getattr(self.policy, "last_repaired", False) \
+                and not getattr(self.policy, "rejected", ""):
+            self.planner_first_ok += 1
+        self.pending_planner = self._planner_record(
+            rendered, latency, primary, reasons, trigger_step, target)
+        self.last_planner_trigger = primary.planner_value
+        self.started = True
+        self.triggers.extend(reasons)
+        self.triggers = self.triggers[-20:]
+        if primary.planner_value == "start":
+            self._write_manifest()
+        if primary.planner_value == "stall":
+            self.attempts = []
+            self.decision_history = []
+            self.loop_history = []
+        self.planner_stall = False
+        return True, idle
+
+    def _adopt_target(self, spec: dict, state: dict, step: int) -> Target:
+        """Make the resolved target current; a place already reached is done."""
+        key = (state["map_group"], state["map_num"])
         target = Target(label=spec["label"], intent=spec.get("intent", ""),
                         map_key=key, kind=spec["kind"],
                         source_map_key=key,
                         source_map_name=state["map_name"],
-                        via=spec.get("via"),
                         tile=tuple(spec["tile"]) if spec.get("tile") else None,
                         direction=spec.get("direction"),
                         place=spec.get("place"),
@@ -846,54 +1095,175 @@ class Runner:
             self.pending_trigger_step = step
         else:
             self.target = target
+        return target
+
+    def _next_plan_step(self, step: int, state: dict) -> bool:
+        """Take the plan's next label on this map, without a planner call.
+
+        Refused for the same reasons a planner reply is; then the rest of the
+        plan is dropped and the planner is called with the reason shown.
+        """
+        label = self.plan_queue.pop(0)
+        self._refusal_context(state)
+        obs = self._observation(state)
+        spec, error = resolve_target(
+            label, points=list(obs.point_items or []), named=set(obs.named),
+            failed=self.policy.failed_targets,
+            done=self.policy.done_labels,
+            exhausted=self.policy.exhausted_targets,
+            current_map=state["map_name"], done_places=set(self.done_places))
+        if error is not None:
+            dropped = " and the rest" if self.plan_queue else ""
+            self._thread_event(f"next step {label}{dropped} dropped: "
+                               f"{error.removeprefix('error: ')[:100]}")
+            self.plan_queue = []
+            return False
+        spec["intent"] = self.objective.text if self.objective else ""
+        self._thread_event(f"next step {label} started in {state['map_name']}")
+        self.plan_step_taken = label
+        self._adopt_target(spec, state, step)
         self.plan = None
         self.no_target_fired = False
-        self.last_reject_key = ""
-        self.reject_count = 0
+        self.plan_done_fired = False
+        return True
 
-        tokens_out = int(getattr(self.policy, "last_tokens_out", 0) or 0)
-        tokens_in = int(getattr(self.policy, "last_tokens_in", 0) or 0)
-        if not tokens_in:
-            tokens_in = rendered.total_tokens
+    def _outcome_words(self, target: Target, state: dict) -> str:
+        """What a person said or a sign read, in the game's words."""
+        if target.kind == "npc":
+            text = self.world.talk_info(state, target.label).get("last", "")
+            verb = "they said"
+        elif target.kind == "sign":
+            text = (self.world.read_marks.get(self.world.key(state), {})
+                    .get(target.label, {}).get("last", ""))
+            verb = "it reads"
+        else:
+            return ""
+        text = " ".join(str(text).split())
+        if not text:
+            return ""
+        if len(text) > OUTCOME_CHARS:
+            text = text[:OUTCOME_CHARS - 3].rstrip() + "..."
+        return f': {verb} "{text}"'
+
+    def _off_plan(self, call, state: dict, situation: str) -> str:
+        """Refuse a movement call that serves something other than the target,
+        in any situation (a go_to sent while a text box closes still walks).
+        The planner chose the target; the executor carries it out or says it
+        is blocked. Dialogue, battle and menu calls are never refused."""
+        target = self.target
+        if (call is None or target is None or target.state != "open"
+                or call.name not in ("go_to", "talk_to", "walk_to",
+                                     "walk_to_map")
+                or target.kind == "place" or not self.policy.is_model
+                # A target left behind on another map cannot be worked toward
+                # here (deepseek_flash_v030 step 296: the house door refused).
+                or tuple(target.map_key) != (state["map_group"],
+                                             state["map_num"])):
+            return ""
+        label = target.label
+        way = ("talk_to" if target.kind in ("npc", "sign") else "go_to")
+        refusal = (f'{OFF_PLAN}{label}; work toward it, for example '
+                   f'{way}("{label}"), or call target_blocked(reason)')
+        if call.name in ("go_to", "talk_to") and call.args \
+                and str(call.args[0]) != label:
+            return refusal
+        if call.name == "walk_to_map":
+            return refusal
+        if call.name == "walk_to" and len(call.args) == 2:
+            tile = (int(call.args[0]), int(call.args[1]))
+            doors = {tuple(item["tile"]) for item in self.world.points(state)
+                     if item["kind"] == "door" and item.get("tile")}
+            if tile in doors and tile != target.tile:
+                return refusal
+        return ""
+
+    def _thread_event(self, text: str) -> None:
+        if self.thread:
+            self.thread[-1]["events"].append(text)
+
+    def _thread_lines(self) -> list[str]:
+        lines = []
+        for turn in self.thread:
+            events = turn["events"][-THREAD_EVENTS_SHOWN:]
+            if len(turn["events"]) > THREAD_EVENTS_SHOWN:
+                events = ["..."] + events
+            texts = turn["texts"]
+            events.append(f"{texts} new text{'s' if texts > 1 else ''} read"
+                          if texts else "no new text read")
+            said = f' You aimed to: "{turn["said"]}".' if turn["said"] else ""
+            lines.append(f"[step {turn['step']}, {turn['map']}] You planned: "
+                         f"{', '.join(turn['planned'])}.{said} Since then: "
+                         + "; ".join(events))
+        return lines
+
+    def _count_planner_call(self, rendered) -> None:
+        """Count one planner call, plus its repair retry, in the budget."""
         if self.policy.is_model:
-            self.counters.model_calls += 1
-            self.counters.tokens_in += tokens_in
-            self.counters.tokens_out += tokens_out
+            repaired = bool(getattr(self.policy, "last_repaired", False))
+            tokens_in = int(getattr(self.policy, "last_tokens_in", 0) or 0)
+            self.counters.model_calls += 2 if repaired else 1
+            self.counters.tokens_in += tokens_in or rendered.total_tokens
+            self.counters.tokens_out += int(
+                getattr(self.policy, "last_tokens_out", 0) or 0)
         self.counters.rendered_prompts += 1
         self.counters.rendered_prompt_tokens += rendered.total_tokens
         self.model_calls_needed += 1
-        self.replans += 1
-        self.counters.replans += 1
-        self.planner_first_total += 1
-        if not getattr(self.policy, "last_repaired", False) \
-                and not getattr(self.policy, "rejected", ""):
-            self.planner_first_ok += 1
-        self.pending_planner = {
+
+    def _remember_refusal(self, state: dict, rejected: str) -> None:
+        """Keep a refused planner target in this map's tried-and-failed list,
+        so the next planner turn sees it too."""
+        raw = getattr(self.policy, "last_raw", "") or ""
+        labels = re.findall(r'set_target\(\s*"([^"]*)"', raw)
+        if not labels:
+            return
+        reason = rejected.removeprefix("error: ")
+        reason = re.split(r"; |\. Valid targets", reason)[0][:70]
+        entry = f'set_target("{labels[-1]}") refused: {reason}'
+        failed = self.failures.setdefault(state["map_name"], [])
+        if entry not in failed:
+            failed.append(entry)
+
+    def _credit_conversations(self, state: dict) -> None:
+        """Credit each finished conversation to the person or sign that
+        opened it, with its whole text."""
+        for conversation in self.journal.finished:
+            kind, _, label = conversation["speaker"].partition(" ")
+            if (kind not in ("person", "sign") and conversation.get("new")
+                    and conversation["key"]):
+                self.world.note_scene(tuple(conversation["key"]))
+            if (kind not in ("person", "sign") or not label
+                    or conversation.get("declined")):
+                continue
+            where = dict(state)
+            if conversation["key"]:
+                where["map_group"], where["map_num"] = conversation["key"]
+            if kind == "sign":
+                self.world.record_read(where, label, conversation["text"])
+            else:
+                self.world.record_talk(where, label, conversation["text"])
+        self.journal.finished = []
+
+    def _planner_record(self, rendered, latency: float, primary: Trigger,
+                        reasons: list[str], trigger_step: int | None,
+                        target: Target | None) -> dict:
+        """What the step row logs about this planner call, accepted or not."""
+        return {
             "prompt": rendered.text,
             "tokens": rendered.total_tokens,
-            "tokens_in": tokens_in,
-            "tokens_out": tokens_out,
+            "tokens_in": int(getattr(self.policy, "last_tokens_in", 0) or 0)
+            or rendered.total_tokens,
+            "tokens_out": int(getattr(self.policy, "last_tokens_out", 0) or 0),
             "latency_ms": round(latency * 1000, 3),
             "raw": getattr(self.policy, "last_raw", ""),
             "rejected": getattr(self.policy, "rejected", ""),
             "repaired": bool(getattr(self.policy, "last_repaired", False)),
-            "target": target.to_dict(),
+            "first_raw": getattr(self.policy, "first_raw", ""),
+            "first_rejected": getattr(self.policy, "first_rejected", ""),
+            "target": target.to_dict() if target is not None else None,
             "trigger": primary.planner_value,
             "reasons": reasons,
             "trigger_step": trigger_step,
         }
-        self.last_planner_trigger = primary.planner_value
-        self.started = True
-        self.triggers.extend(reasons)
-        self.triggers = self.triggers[-20:]
-        if primary.planner_value == "start":
-            self._write_manifest()
-        if primary.planner_value == "stall":
-            self.attempts = []
-            self.decision_history = []
-            self.loop_history = []
-        self.planner_stall = False
-        return True, idle
 
     def _finish_target(self, outcome: str, state: dict,
                        trigger: Trigger | None) -> Trigger | None:
@@ -904,28 +1274,21 @@ class Runner:
             ("done", "expired", "ended", "blocked")) else "ended")
         target.outcome = outcome
         self.target_history.add(target, state["map_name"])
-        if outcome.startswith(("expired", "blocked", "failed")):
+        # Quote the game's words only for a done step: a blocked person's
+        # last reply is from an earlier talk.
+        self._thread_event(f"{target.label} {outcome}"
+                           + (self._outcome_words(target, state)
+                              if outcome == "done" else ""))
+        # A target the executor never went for has not failed: its expiry
+        # must not lock the point (seen: the lab's only door locked).
+        if outcome.startswith(("blocked", "failed")) or (
+                outcome.startswith("expired") and target.attempts):
             self.target_failures.bump(target.map_key, target.label)
         self.target = None
         return trigger
 
     def _objective_context(self, state: dict) -> dict:
-        reasons = []
-        if self.objective is None:
-            reasons.append("no objective yet")
-        else:
-            if len(self.journal.clues) > self.objective_clue_count:
-                reasons.append("a new clue was added")
-            if len(self.world.visited) > self.objective_maps:
-                reasons.append("a new map was visited")
-            if self.world._snapshot(state) != self.objective_snapshot:
-                reasons.append("a flag, item or party member changed")
-            if self.targets_since_progress >= 3:
-                reasons.append("3 targets without progress")
-        return {"allow_objective": bool(reasons),
-                "done_places": set(self.done_places),
-                "place_links": self._place_links(state),
-                "reason": "; ".join(reasons),
+        return {"done_places": set(self.done_places),
                 "objective_text": (self.objective.text
                                    if self.objective else ""),
                 "clues": list(self.journal.clues),
@@ -934,32 +1297,6 @@ class Runner:
                                  if key in MAPS],
                 "current_map": state["map_name"]}
 
-    def _objection_trigger_for(self, state: dict) -> str:
-        context = self._objective_context(state)
-        return context["reason"] if context["allow_objective"] else ""
-
-    def _place_links(self, state: dict) -> dict[str, list[str]]:
-        mapdata = self.world.mapdata(state)
-        links: dict[str, list[str]] = {}
-        if mapdata is None:
-            return links
-        door_order = sorted((w["x"], w["y"]) for w in mapdata["warps"])
-        for warp in mapdata["warps"]:
-            target = MAPS.get(warp["to"])
-            if target is None:
-                continue
-            label = f"D{door_order.index((warp['x'], warp['y'])) + 1}"
-            links.setdefault(target["name"], []).append(label)
-        for connection in mapdata["connections"]:
-            target = MAPS.get(connection["to"])
-            if target is None:
-                continue
-            word = {"up": "north", "down": "south", "left": "west",
-                    "right": "east"}[connection["direction"]]
-            links.setdefault(target["name"], []).append(
-                f"X{word[0].upper()}")
-        return links
-
     def _adopt_objective(self, spec: dict, state: dict, trigger: str) -> None:
         objective = Objective(text=spec["text"],
                               clue_id=spec.get("clue_id", ""),
@@ -967,10 +1304,24 @@ class Runner:
                               source_map=state["map_name"])
         self.objective = objective
         self.objective_history.append(objective.to_dict())
-        self.objective_clue_count = len(self.journal.clues)
-        self.objective_maps = len(self.world.visited)
-        self.objective_snapshot = self.world._snapshot(state)
         self.targets_since_progress = 0
+
+    def _off_target(self, call, situation: str) -> bool:
+        """True when a free-movement call names something other than the open
+        target. Only go_to, talk_to and explore can be told apart; place
+        targets have no label to compare with."""
+        target = self.target
+        if (call is None or target is None or target.state != "open"
+                or situation != "free" or not call.args):
+            return False
+        first = str(call.args[0])
+        if call.name in ("go_to", "talk_to") and target.kind != "place":
+            return first != target.label
+        if call.name == "explore" and target.kind == "region":
+            word = {"N": "up", "S": "down", "E": "right",
+                    "W": "left"}.get(target.label[1:2], "")
+            return first != word
+        return False
 
     @staticmethod
     def _target_call(text: str):
@@ -989,10 +1340,6 @@ class Runner:
         if target.kind in ("door", "exit"):
             text = f'go_to("{label}")'
             return text, self.nav.go_to(label)
-        if target.kind == "place" and target.__dict__.get("via"):
-            via = target.__dict__["via"]
-            text = f'go_to("{via}")'
-            return text, self.nav.go_to(via)
         if target.kind == "region":
             word = {"N": "up", "S": "down", "E": "right",
                     "W": "left"}.get(label[1:2], "up")
@@ -1013,6 +1360,8 @@ class Runner:
                 and not getattr(call, "name", "").startswith("invalid"):
             target.calls += 1
             target.exec_calls += 1
+            if not self.off_target:
+                target.attempts += 1
         if (target.kind == "npc" and target.object_id
                 and self.world.npc_object(key, target.object_id) is None):
             return self._finish_target(
@@ -1038,7 +1387,7 @@ class Runner:
                     and (int(call.args[0]), int(call.args[1])) == target.tile:
                 through = True
 
-        if result.startswith("error:"):
+        if result.startswith("error:") and not result.startswith(OFF_PLAN):
             label = target.label
             related = False
             if call is not None and call.args:
@@ -1048,7 +1397,10 @@ class Runner:
                 if call.name == "walk_to" and target.tile and len(call.args) == 2:
                     related = ((int(call.args[0]), int(call.args[1]))
                                == target.tile)
-                if f"occupied by {label}" in result or label in result:
+                # Only the error's own words: its "valid labels now" list
+                # names every point, the target among them.
+                said = result.split("valid labels now")[0]
+                if f"occupied by {label}" in said or label in said:
                     related = True
             if call is not None and call.name == "interact" \
                     and target.kind in ("npc", "sign"):
@@ -1080,6 +1432,16 @@ class Runner:
         if target.kind == "region":
             word = {"N": "north", "S": "south", "E": "east",
                     "W": "west"}.get(target.label[1:2], "")
+            if not map_changed:
+                # The area moves on as it is seen: follow the label's
+                # current tile, so the target shows where it now is.
+                now = next((item for item in self.world.points(after)
+                            if item["kind"] == "region"
+                            and item["label"] == target.label), None)
+                if now is not None:
+                    target.tile = tuple(now["tile"])
+                    target.frontier = [list(tile) for tile in
+                                       now.get("frontier", [])]
             if map_changed:
                 return self._finish_target(
                     "done", after,
@@ -1087,6 +1449,7 @@ class Runner:
                             "target done", {"label": target.label}))
             if call is not None and call.name == "explore" \
                     and ("stopped at a wall" in result
+                         or "stopped at a door or warp" in result
                          or result.startswith("error:")):
                 return self._finish_target(
                     "blocked", after,
@@ -1094,6 +1457,11 @@ class Runner:
                             f"target blocked: {target.label} (way blocked)",
                             "target_blocked",
                             {"label": target.label, "reason": result[:80]}))
+            if target_done(target, after, self.world):
+                return self._finish_target(
+                    "done", after,
+                    Trigger("target done", f"target done: {target.label}",
+                            "target done", {"label": target.label}))
             if target.calls >= target.expired_after:
                 return self._finish_target(
                     "expired", after,
@@ -1120,9 +1488,6 @@ class Runner:
                         f"target ended by map change: {target.label}",
                         "ended by map change", {"label": target.label}))
         if target_done(target, after, self.world):
-            if target.kind == "region":
-                self.world.reached_regions.setdefault(
-                    target.map_key, {})[target.label] = True
             return self._finish_target(
                 "done", after,
                 Trigger("target done", f"target done: {target.label}",
@@ -1147,6 +1512,21 @@ class Runner:
         triggers: list[Trigger] = []
         map_changed = ((after["map_group"], after["map_num"])
                        != (before["map_group"], before["map_num"]))
+        if map_changed:
+            self._thread_event(f"entered {after['map_name']}")
+        new_mons = ([mon["name"] for mon in after.get("party", [])][
+            len(before.get("party", [])):])
+        for name in new_mons:
+            self._thread_event(f"got Pokemon {name}")
+        for event in progress:
+            if event["type"] == "new_item":
+                self._thread_event(f"got item {event['item']}")
+            elif event["type"] == "new_badge":
+                self._thread_event("got a badge")
+        if self.thread:
+            self.thread[-1]["texts"] += sum(
+                len(event.get("entries", [])) for event in progress
+                if event["type"] == "new_journal")
         fainted_now = party_wiped(after)
         if fainted_now:
             self.party_fainted = True
@@ -1203,13 +1583,23 @@ class Runner:
             stall = stall_trigger(self.decision_history, step)
             if stall:
                 triggers.append(stall)
-            loop = loop_trigger(self.loop_history, step)
+            loop = (loop_trigger(self.loop_history, step)
+                    or round_trip_trigger(self.world, step))
             if loop:
                 triggers.append(loop)
             if call.name == "target_blocked":
                 triggers.append(Trigger(
                     "target_blocked", f"target blocked: {result}",
                     "target_blocked", {"reason": str(result)}))
+
+        # New text read in a conversation asks the planner again once the
+        # player can move: a plan made before a scene must not run through it
+        # unexamined (v028: Oak's starter offer, then 12 tries at the exit).
+        if any(event["type"] == "new_journal" for event in progress):
+            self.new_text_pending = True
+        if self.new_text_pending and after["situation"] == "free":
+            self.new_text_pending = False
+            triggers.append(Trigger("new text", "new text read", "new text"))
 
         progress_events_found = progress_triggers(progress, after)
         progress_seen = bool(newly or progress_events_found or whiteout)
@@ -1273,7 +1663,7 @@ class Runner:
         status = "not done yet"
         done = {"npc": "you talk to them", "sign": "you read it",
                 "door": "you go through it", "exit": "you cross it",
-                "region": "you stand in that area",
+                "region": "nothing unseen is left in that direction",
                 "place": "you arrive there"}.get(target.kind, "")
         if target.state != "open":
             status = target.state
@@ -1284,7 +1674,8 @@ class Runner:
         elif target.kind == "region" and target.state == "open":
             status = "not reached"
         return {"label": target.label, "kind": target.kind,
-                "tile": target.tile, "status": status, "done": done}
+                "tile": target.tile, "status": status, "done": done,
+                "then": list(self.plan_queue)}
 
     def _loop_line(self) -> str:
         window = [item for item in self.loop_history
@@ -1296,7 +1687,7 @@ class Runner:
         return f"Last {len(window)} calls: {len(tiles)} tiles, {new} new tiles"
 
     def _observation(self, state: dict) -> Observation:
-        return Observation.from_state(
+        obs = Observation.from_state(
             state, self.world, self.journal, self.step,
             recent=list(self.history), failures=self.failures,
             plan_obj=None if self.target is not None else self.plan,
@@ -1304,10 +1695,23 @@ class Runner:
             target=self._target_view(),
             objective=(self.objective.text if self.objective is not None
                        else ""),
-            objective_trigger=(self._objection_trigger_for(state)),
+            notes=[f"[step {note['step']}, {note['map']}] {note['text']}"
+                   for note in self.notes],
+            thread=self._thread_lines(),
+            objective_clue=(self.objective.clue_id
+                            if self.objective is not None else ""),
             intent=self.target.intent if self.target is not None else "",
             history=self.target_history.lines(),
             loop_line=self._loop_line())
+        if self.config.harness_walks and obs.situation == "free":
+            obs.tools = []
+        if obs.situation == "intro_menu":
+            obs.screen = "Menu options: " + ", ".join(intro_menu(self.emu))
+        elif obs.situation == "naming":
+            keyboard = read_naming(self.emu)
+            obs.screen = (f"Naming keyboard: {keyboard['title']} (up to "
+                          f"{keyboard['max_chars']} letters)")
+        return obs
 
     def _execute(self, call, situation: str) -> str:
         try:
@@ -1337,7 +1741,7 @@ class Runner:
                              "explore", "interact", "face"):
                 return getattr(self.nav, call.name)(*call.args)
             if call.name in ("fight", "switch", "use_item", "run", "advance",
-                             "choose", "close_menu"):
+                             "choose", "close_menu", "pick", "type_name"):
                 return getattr(self.tools, call.name)(*call.args)
             return f"error: unknown tool {call.name}"
         except Exception as exc:  # a tool bug must not lose the log
@@ -1369,6 +1773,7 @@ class Runner:
         checkpoints = observe_checkpoints(state, self.checkpoint_hit)
         row = {
             "step": step,
+            "off_target": self.off_target,
             "harness": bool(self.config.policy_name != "scripted" and auto
                             and situation == "free"),
             "frame": frame,
@@ -1384,6 +1789,7 @@ class Runner:
             "latency_ms": round(latency * 1000, 3),
             "tokens_out": tokens_out,
             "planner_called": planner_called,
+            "plan_step": self.plan_step_taken,
             "planner_trigger": planner_trigger,
             "planner_reasons": planner_reasons or [],
             "planner_trigger_step": planner_trigger_step,
@@ -1411,6 +1817,7 @@ class Runner:
             "checkpoints": checkpoints,
             "progress": progress,
         }
+        self.plan_step_taken = ""
         self.step_blocked_reason = ""
         if self.config.store_prompts and prompt:
             row["prompt"] = prompt
@@ -1425,12 +1832,17 @@ class Runner:
             row["planner_raw"] = self.pending_planner["raw"]
             row["planner_rejected"] = self.pending_planner.get("rejected", "")
             row["planner_repaired"] = self.pending_planner.get("repaired", False)
+            if self.pending_planner.get("first_rejected"):
+                row["planner_first_raw"] = self.pending_planner["first_raw"]
+                row["planner_first_rejected"] = (
+                    self.pending_planner["first_rejected"])
             row["planner_idle_frames"] = planner_idle_frames
             row["planner_plan"] = self.pending_planner.get("target")
         self.recent_calls.append({"step": step, "call": call,
                                   "result": result, "auto": auto})
         self.recent_calls = self.recent_calls[-10:]
         self.rows.append(row)
+        self.monitor.update(row)
         if self._log_file is not None:
             self._log_file.write(json.dumps(row) + "\n")
             self._log_file.flush()
@@ -1550,6 +1962,12 @@ class Runner:
             "prompt_version": row["prompt_version"],
             "run_seconds": round(time.time() - getattr(self, "run_started",
                                                        time.time()), 1),
+            "monitor": self.monitor.snapshot(
+                run_seconds=time.time() - getattr(self, "run_started",
+                                                  time.time()),
+                gpu_rate_per_second=float(
+                    os.environ.get("POKELLMON_GPU_RATE_PER_S", 0) or 0),
+                batch=os.environ.get("POKELLMON_BATCH", "")),
         }
 
     def _manifest(self, final: bool = False) -> dict:
@@ -1566,7 +1984,10 @@ class Runner:
             "target_rules": {"expiry": TARGET_EXPIRY,
                              "expiry_place": TARGET_EXPIRY_PLACE,
                              "history": TARGET_HISTORY},
-            "tools": {label: list(names) for label, names in TOOL_SETS.items()},
+            "harness_walks": self.config.harness_walks,
+            "tools": {label: ([] if label == "free"
+                              and self.config.harness_walks else list(names))
+                      for label, names in TOOL_SETS.items()},
             "model": self.config.model,
             "adapter_hash": self.config.adapter_hash,
             "seed": self.config.seed,
@@ -1584,6 +2005,7 @@ class Runner:
             "live": self.live is not None,
             "game_clock": self.config.game_clock,
             "fps": self.config.fps,
+            "warp_settle": self.config.warp_settle,
             "real_time": self.config.real_time,
             "price_in_per_million": self.config.price_in_per_million,
             "price_out_per_million": self.config.price_out_per_million,
@@ -1640,6 +2062,7 @@ class Runner:
             "step_blocked": self.counters.step_blocked,
             "harness_exec_calls": self.counters.harness_exec_calls,
             "harness_exec_errors": self.counters.harness_exec_errors,
+            "off_target": self.counters.off_target,
             "stall_counts": dict(self.stall_counts),
             "stall_recovered": self.stall_recovered,
             "target_blocked": self.counters.target_blocked,
@@ -1652,7 +2075,8 @@ class Runner:
                 if self.planner_first_total else None),
             "planner_first_ok": self.planner_first_ok,
             "planner_first_total": self.planner_first_total,
-            "planner_calls": self.counters.replans,
+            "planner_calls": self.counters.replans + self.counters.planner_rejects,
+            "planner_rejects": self.counters.planner_rejects,
             "stalled": self.stalled,
             "latency_ms": round(self.counters.latency_ms, 3),
             "avg_think_ms": round(

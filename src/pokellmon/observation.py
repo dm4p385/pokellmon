@@ -18,22 +18,25 @@ from dataclasses import dataclass, field
 from .journal import Journal
 from .maps import MAPS
 from .plan import Plan, named_places
+from .state import NEW_GAME
 from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS, PLANNER_TRIGGERS,
                       PROMPT_VERSION, TOOL_SETS, executor_system,
                       planner_system, signature)
-from .target import KIND_WORDS, checklist_lines
+from .target import KIND_WORDS, checklist_lines, unchecked_labels
 from .world import WorldMemory
 
 CAPS = {
     "system": 540,
     "goal": 250,
+    "notes": 520,  # ten notes of at most 160 characters
+    "thread": 700,  # six planner turns with what came of each
     "situation": 360,
     "local_map": 500,
     "points": 320,
     "history": 160,
-    "known": 150,
+    "known": 400,
     "journal": 300,
-    "clues": 220,
+    "clues": 600,
     "recent": 250,
 }
 TOTAL_CAP = sum(CAPS.values())
@@ -92,7 +95,7 @@ class Observation:
     checklist: list[str]
     target_line: str
     objective: str
-    objective_trigger: str
+    notes: list[str]
     intent: str
     history: list[str]
     named: list[str]
@@ -107,9 +110,15 @@ class Observation:
     recent: list[str]
     strategy: str = ""
     enemy: str = ""
+    # A screen the situation alone does not describe (an intro menu, the
+    # naming keyboard): the game's own words.
+    screen: str = ""
     prompt_version: str = PROMPT_VERSION
     caps: dict[str, int] = field(default_factory=lambda: dict(CAPS))
     plan_obj: Plan | None = None
+    # TEXT READ for the prompt: entries whose words are not already in CLUES.
+    thread: list[str] = field(default_factory=list)
+    text_read_prompt: list[str] = field(default_factory=list)
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -121,7 +130,9 @@ class Observation:
                    plan_obj: Plan | None = None,
                    progress: str = "",
                    target: dict | None = None,
-                   objective: str = "", objective_trigger: str = "",
+                   objective: str = "", notes: list[str] | None = None,
+                   thread: list[str] | None = None,
+                   objective_clue: str = "",
                    intent: str = "",
                    history: list[str] | None = None,
                    loop_line: str = "", trail: str = "") -> "Observation":
@@ -140,7 +151,9 @@ class Observation:
                 bag.append(f"{slot['name']} x{slot['quantity']}")
         badges = sum(1 for flag in state["badges"] if flag)
         key = (state["map_group"], state["map_num"])
-        location = state["map_name"] if key in world.visited else "unknown"
+        location = (state["map_name"]
+                    if key in world.visited or state["map_name"] == NEW_GAME
+                    else "unknown")
         enemy = ""
         battle = state.get("battle")
         if battle and battle.get("enemy"):
@@ -150,10 +163,16 @@ class Observation:
         visited = [MAPS[key]["name"] for key in sorted(world.visited) if key in MAPS]
         tried = (failures or {}).get(state["map_name"], [])
         text_read = []
+        text_read_new = []
         if journal is not None:
+            clue_words = [" ".join(clue["text"].split()).lower()
+                          for clue in journal.clues]
             for _score, entry in journal.retrieve(
                     state, step, field_only=not state["in_battle"]):
                 text_read.append(f"[{entry.map}] {entry.text}")
+                words = " ".join(entry.text.split()).lower()
+                if not any(words in clue for clue in clue_words):
+                    text_read_new.append(text_read[-1])
         if plan_obj is not None:
             subgoals = [subgoal.text for subgoal in plan_obj.subgoals]
             plan = list(plan_obj.steps)
@@ -161,16 +180,27 @@ class Observation:
         point_items = world.points(state)
         points = world.point_lines(state)
         target_line = ""
-        if target is not None:
+        # Only choose() answers a yes/no box: a place to walk to there only
+        # invites talk_to (qwen35_9b_v030 step 308).
+        if target is not None and situation != "choice":
             kind = KIND_WORDS.get(target.get("kind", ""), target.get("kind", ""))
             tile = target.get("tile")
             pos = f" ({tile[0]},{tile[1]})" if tile else ""
             status = target.get("status", "open")
+            then = target.get("then") or []
             target_line = (f"TARGET: {target.get('label', '')} · {kind}{pos} · "
-                           f"{status} · done when: {target.get('done', '')}")
+                           f"{status} · done when: {target.get('done', '')}"
+                           + (f" · then: {', '.join(then)}" if then else ""))
         known = [f"Visited: {', '.join(visited)}",
                  "Tried and failed here: " + ("; ".join(tried) if tried else "none")]
         known.extend(world.edge_fact_lines(state))
+        here = (state["map_group"], state["map_num"])
+        elsewhere = [f"{MAPS[key]['name']}: {', '.join(labels)}"
+                     for key in sorted(world.visited)
+                     if key != here and key in MAPS
+                     for labels in [unchecked_labels(world, key)] if labels]
+        if elsewhere:
+            known.append("Not done on other maps: " + "; ".join(elsewhere))
         return cls(
             goal=GOAL,
             subgoals=subgoals or [],
@@ -187,7 +217,8 @@ class Observation:
             checklist=checklist_lines(state, world),
             target_line=target_line,
             objective=objective,
-            objective_trigger=objective_trigger,
+            notes=list(notes or []),
+            thread=list(thread or []),
             intent=intent,
             history=history or [],
             named=sorted(named_places(world, journal)),
@@ -198,6 +229,7 @@ class Observation:
             known=known,
             failures=tried,
             journal=text_read,
+            text_read_prompt=text_read_new,
             clues=(journal.clue_lines() if journal is not None else []),
             recent=(recent or [])[-6:],
             strategy=(plan_obj.strategy if plan_obj is not None else ""),
@@ -210,8 +242,6 @@ class Observation:
         lines = ["== GOAL ==", self.goal]
         if self.objective:
             lines.append(f"OBJECTIVE: {self.objective}")
-        if self.objective_trigger:
-            lines.append(f"OBJECTIVE TRIGGER: {self.objective_trigger}")
         if self.target_line:
             lines.append(self.target_line)
         if self.intent and not self.objective:
@@ -253,14 +283,19 @@ class Observation:
             lines.append(self.trail)
         if self.enemy:
             lines.append(self.enemy)
+        if self.screen:
+            lines.append(self.screen)
         return lines
 
     def _render(self, blocks: list[tuple[str, list[str]]]) -> "Rendered":
         rendered = []
         block_tokens = {}
         for name, lines in blocks:
-            if name == "recent":
-                text = _fit_tail(lines, self.caps.get(name, 10000))
+            if name in ("recent", "clues", "thread"):
+                # Keep the newest lines: a capped clue list must not hide the
+                # clue just heard, nor a capped thread the last plan.
+                text = _fit_tail(lines[1:], self.caps.get(name, 10000))
+                text = "\n".join([lines[0], text]) if text else lines[0]
             else:
                 text = _fit(lines, self.caps.get(name, 10000))
             block_tokens[name] = estimate_tokens(text) if text else 0
@@ -320,7 +355,7 @@ class Observation:
             ("local_map", self.local_map.splitlines()),
             ("points", ["== CHECKLIST ==", *self.checklist]),
             ("known", ["== KNOWN ==", *self.known]),
-            ("journal", ["== TEXT READ ==", *self.journal]),
+            ("journal", ["== TEXT READ ==", *self.text_read_prompt]),
             ("clues", ["== CLUES ==", *self.clues]),
             ("recent", self._recent_lines(True)),
         ])
@@ -331,6 +366,9 @@ class Observation:
         blocks = [
             ("system", planner_system()),
             ("goal", self._goal_lines()),
+            ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),
+            ("thread", ["== YOUR LAST PLANS ==",
+                        *(self.thread or ["- none yet"])]),
             ("situation", self._situation_lines(trigger=trigger,
                                                include_tools=True)),
             ("local_map", self.local_map.splitlines()),
@@ -338,7 +376,7 @@ class Observation:
             ("history", ["== TARGET HISTORY ==",
                          *(self.history or ["- none yet"])]),
             ("known", ["== KNOWN ==", *self.known]),
-            ("journal", ["== TEXT READ ==", *self.journal]),
+            ("journal", ["== TEXT READ ==", *self.text_read_prompt]),
             ("clues", ["== CLUES ==", *self.clues]),
             ("recent", self._recent_lines(False)),
         ]

@@ -101,10 +101,11 @@ OLD_RULE = ("Choose the target from what the CHECKLIST shows. Prefer an "
             "unchecked point, or a target that moves the run forward. Do not "
             "repeat a target that already failed or expired twice in this "
             "map visit.")
-NEW_RULE = ("Choose the target that best advances the current goal. Do not "
-            "pick a point just because it is unchecked; an unchecked sign or "
-            "person is only useful if it serves the current intent. Do not "
-            "re-target a point already done in this map visit.")
+NEW_RULE = ("Choose the target that best advances the objective and the "
+            "goal. Do not pick a point just because it is unchecked; an "
+            "unchecked sign or person is only useful if it serves the "
+            "objective. Do not re-target a point already done in this map "
+            "visit.")
 
 
 def prompt_variant(prompt: str, variant: str) -> str:
@@ -213,8 +214,7 @@ def main() -> None:
                 (target["kind"] == "npc" and world.talk_count(key, label))
                 or (target["kind"] == "sign" and world.read_count_key(key, label))
                 or (target["kind"] == "door" and world.entered_key(key, label))
-                or (target["kind"] == "exit" and world.crossed_key(key, label))
-                or (target["kind"] == "region" and world.reached_key(key, label)))
+                or (target["kind"] == "exit" and world.crossed_key(key, label)))
             checked += 1 if unchecked else 0
             old = {entry["label"]: entry["outcome"]
                    for entry in case["history"].entries}

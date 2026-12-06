@@ -9,9 +9,23 @@ from __future__ import annotations
 
 from .data import ITEMS
 from .emu import Emu
-from .state import BATTLE_TYPE_FLAGS, CB2_PARTY_MENU, read_state
+from .progress import OUTCOME_WORDS
+from .state import (BATTLE_TYPE_FLAGS, CB2_NAMING_SCREEN, CB2_PARTY_MENU,
+                    GMAIN_CALLBACK2, intro_menu, read_naming, read_state)
 
 BATTLE_TYPE_TRAINER = 1 << 3
+# Naming keyboard letter pages (pret naming_screen.c sKeyboardChars): rows of
+# columns; the cursor starts on the upper page at (0, 0).
+KEYBOARD_PAGES = {
+    1: ("ABCDEF .", "GHIJKL ,", "MNOPQRS", "TUVWXYZ"),
+    2: ("abcdef .", "ghijkl ,", "mnopqrs", "tuvwxyz"),
+}
+NAME_CHARS = "".join(
+    char for rows in KEYBOARD_PAGES.values() for char in "".join(rows)
+    if char.isalpha())
+KEY_FRAMES = 10          # one d-pad or A press on the keyboard
+PAGE_SWAP_FRAMES = 40    # the page-swap animation ignores input meanwhile
+NAMING_EXIT_FRAMES = 300  # the keyboard fades out after OK
 
 
 class Tools:
@@ -22,6 +36,15 @@ class Tools:
 
     def _state(self) -> dict:
         return read_state(self.emu)
+
+    @staticmethod
+    def _ended(before: dict, after: dict) -> str:
+        """'; battle ended: you <outcome>' when this call ended a battle,
+        in the game's own outcome (gBattleOutcome)."""
+        if not before.get("in_battle") or after.get("in_battle"):
+            return ""
+        word = OUTCOME_WORDS.get(after.get("battle_outcome"), "")
+        return f"; battle ended: you {word}" if word else "; battle ended"
 
     def _tap(self, key: str, wait: int = 24) -> None:
         self.emu.press(key)
@@ -117,7 +140,11 @@ class Tools:
                     if mon["species"] == player["species"]:
                         after_moves = mon["moves"]
                         break
+        ended = self._ended(state, settled)
         if len(after_moves) < move_slot or after_moves[move_slot - 1]["pp"] >= before_pp:
+            if ended:  # fainted or fled before the move went off
+                return (f"ok: {move['name']} was not used{ended}; "
+                        f"situation {settled['situation']}")
             return f"error: move slot {move_slot} did not consume PP"
 
         enemy = settled["battle"]["enemy"] if settled.get("battle") else None
@@ -125,7 +152,7 @@ class Tools:
         enemy_text = f"{before_enemy}->{after_enemy}" if before_enemy is not None else "gone"
         return (
             f"ok: used {move['name']} (PP {after_moves[move_slot - 1]['pp']}/{move['max_pp']}); "
-            f"enemy HP {enemy_text}; situation {settled['situation']}"
+            f"enemy HP {enemy_text}{ended}; situation {settled['situation']}"
         )
 
     def run(self) -> str:
@@ -255,8 +282,9 @@ class Tools:
                 return "error: this is a choice prompt; use choose"
             return "error: advance is only legal on battle or dialogue text"
         self._tap("a", 90)
-        after = self._state()["situation"]
-        return f"ok: advanced {before} -> {after}"
+        settled = self._state()
+        return (f"ok: advanced {before} -> {settled['situation']}"
+                f"{self._ended(state, settled)}")
 
     def target_blocked(self, reason: str) -> str:
         """The runner records the trigger; this keeps the tool callable."""
@@ -281,6 +309,74 @@ class Tools:
             return f"ok: closed the menu; situation {state['situation']}"
         return (f"error: the menu did not close (situation "
                 f"{state['situation']})")
+
+    def pick(self, option: str) -> str:
+        """Choose an option of a list menu by its words."""
+        options = intro_menu(self.emu)
+        if not options:
+            return "error: pick is only legal on a menu with options"
+        wanted = option.strip().upper()
+        if wanted not in options:
+            return (f"error: {option!r} is not an option; options: "
+                    f"{', '.join(options)}")
+        # The game opens these menus with the cursor on the first option.
+        for _ in range(options.index(wanted)):
+            self._tap("down", KEY_FRAMES)
+        self._tap("a", 90)
+        after = self._state()
+        if intro_menu(self.emu) == options:
+            return "error: the menu did not close"
+        return f"ok: picked {wanted}; situation {after['situation']}"
+
+    @staticmethod
+    def _key_position(char: str) -> tuple[int, int, int]:
+        for page, rows in KEYBOARD_PAGES.items():
+            for row, letters in enumerate(rows):
+                if char in letters:
+                    return page, letters.index(char), row
+        raise ValueError(char)
+
+    def type_name(self, name: str) -> str:
+        """Type a name on the naming keyboard and press OK."""
+        if self._state()["situation"] != "naming":
+            return "error: type_name is only legal on the naming keyboard"
+        keyboard = read_naming(self.emu)
+        limit = keyboard["max_chars"]
+        if not 1 <= len(name) <= limit:
+            return f"error: a name here is 1 to {limit} characters"
+        bad = sorted({char for char in name if char not in NAME_CHARS})
+        if bad:
+            return f"error: a name uses letters only, got {''.join(bad)!r}"
+        for _ in keyboard["typed"]:  # clear any letters already there
+            self._tap("b", KEY_FRAMES)
+        for char in name:
+            page, column, row = self._key_position(char)
+            for _ in range(3):
+                if read_naming(self.emu)["page"] == page:
+                    break
+                self._tap("select", PAGE_SWAP_FRAMES)
+            here = read_naming(self.emu)
+            if here["page"] != page:
+                return "error: could not switch the keyboard page"
+            x, y = here["cursor"]
+            for _ in range(abs(column - x)):
+                self._tap("right" if column > x else "left", KEY_FRAMES)
+            for _ in range(abs(row - y)):
+                self._tap("down" if row > y else "up", KEY_FRAMES)
+            typed = read_naming(self.emu)["typed"]
+            self._tap("a", KEY_FRAMES)
+            if read_naming(self.emu)["typed"] != typed + char:
+                return (f"error: typing {char!r} failed; the name shows "
+                        f"{read_naming(self.emu)['typed']!r}")
+        self._tap("start", KEY_FRAMES)  # moves the cursor to OK
+        self._tap("a", KEY_FRAMES)
+        for _ in range(NAMING_EXIT_FRAMES // KEY_FRAMES):
+            if self.emu.read_u32(GMAIN_CALLBACK2) != CB2_NAMING_SCREEN:
+                break
+            self.emu.step(KEY_FRAMES)
+        if self.emu.read_u32(GMAIN_CALLBACK2) == CB2_NAMING_SCREEN:
+            return "error: the keyboard did not close after OK"
+        return f"ok: entered {name!r}; situation {self._state()['situation']}"
 
     def choose(self, answer: str) -> str:
         state = self._state()

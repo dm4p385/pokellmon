@@ -21,7 +21,12 @@ FIELD_SIZE = 0x400
 BATTLE_SIZE = 0x400
 TEXT_PRINTERS = 0x02020034  # sTextPrinters[0]
 PRINTER_CURRENT_CHAR = 0x00
+PRINTER_ACTIVE = 0x1B  # TextPrinter.active: 1 while letters are still typing
 PRINTER_STATE = 0x1C
+# RENDER_STATE_WAIT and RENDER_STATE_CLEAR: the page is typed, waiting for A.
+PRINTER_WAITING = (1, 2)
+PRINTER_SIZE = 0x24  # sizeof(struct TextPrinter)
+SCREEN_PRINTER = 1   # the printer full-screen messages (the blackout's) use
 MAX_KEY = max(len(key) for key in TEXT_CHARS)
 
 # 0xFC is the line-scroll control (\l). It is not a glyph, but it is valid

@@ -28,10 +28,11 @@ from pokellmon.journal import Journal  # noqa: E402
 from pokellmon.observation import Observation  # noqa: E402
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.liveview import LiveView  # noqa: E402
+from pokellmon.monitor import RunMonitor  # noqa: E402
 from pokellmon.navigation import Navigator  # noqa: E402
 from pokellmon.output import parse_tool_call  # noqa: E402
 from pokellmon.plan import CheckContext, Plan  # noqa: E402
-from pokellmon.runner import Pacer  # noqa: E402
+from pokellmon.runner import Pacer, settle_after_warp  # noqa: E402
 from pokellmon.state import read_state  # noqa: E402
 from pokellmon.world import WorldMemory  # noqa: E402
 from pokellmon.tools import Tools  # noqa: E402
@@ -224,11 +225,7 @@ class ReplayControl:
         if (after["map_group"], after["map_num"]) != \
                 (before["map_group"], before["map_num"]):
             # The runner settles a new map the same way.
-            for _ in range(12):
-                self.emu.step(1)
-                probe = read_state(self.emu)
-                if probe["situation"] in ("dialogue", "choice", "battle"):
-                    break
+            settle_after_warp(self.emu, self.manifest.get("warp_settle", ""))
 
     def _adopt_plan(self, row: dict) -> None:
         """Adopt the plan recorded with a successful planner call."""
@@ -339,7 +336,17 @@ class ReplayControl:
             "meta": self.manifest,
             "prompt_version": self.manifest.get("prompt_version", ""),
             "run_seconds": round(row["frame"] / 60, 1),
+            "monitor": self._monitor(row),
         }
+
+    def _monitor(self, row: dict) -> dict:
+        """The watcher's summary as it stood after this row."""
+        monitor = RunMonitor()
+        for earlier in self.rows:
+            monitor.update(earlier)
+            if earlier is row:
+                break
+        return monitor.snapshot()
 
     def seek(self, step: int, announce: bool = True) -> dict:
         # One replay at a time: the HTTP server is threaded and the play

@@ -34,8 +34,8 @@ RUN_DIR = STATES / "llm"
 OUT = ROOT / "spike/llm_check.txt"
 KEY = "test-key-not-a-secret"
 
-VALID_PLAN = 'set_target("D1", "leave the room and look outside")'
-BAD_PLAN = 'set_target("ZZ9", "leave")'
+VALID_PLAN = 'set_target("D1")'
+BAD_PLAN = 'set_target("ZZ9")'
 
 
 class FakeServer:
@@ -43,6 +43,10 @@ class FakeServer:
 
     def __init__(self) -> None:
         self.replies: list[str] = []
+        # When set, planner prompts (and their repair turns) take replies
+        # from here, so a scenario need not know how many executor calls
+        # the game's timing needs.
+        self.planner_replies: list[str] = []
         self.statuses: list[int] = []
         self.requests: list[dict] = []
         self.headers: list[dict] = []
@@ -63,7 +67,11 @@ class FakeServer:
                     self.end_headers()
                     self.wfile.write(raw)
                     return
-                text = server.replies.pop(0) if server.replies else "advance()"
+                if server.planner_replies and "Trigger: " in json.dumps(body):
+                    text = server.planner_replies.pop(0)
+                else:
+                    text = (server.replies.pop(0) if server.replies
+                            else "advance()")
                 payload = {
                     "choices": [{"message": {"role": "assistant",
                                              "content": text},
@@ -194,7 +202,8 @@ def policy_checks(server: FakeServer, check: Check) -> None:
     server.replies = [VALID_PLAN]
     target = policy.plan(fake_obs())
     check.add("valid planner reply",
-              isinstance(target, dict) and target.get("label") == "D1"
+              isinstance(target, dict)
+              and target.get("target", {}).get("label") == "D1"
               and policy.rejected == "", f"target={target}")
 
     server.replies = [BAD_PLAN, BAD_PLAN]
@@ -242,10 +251,15 @@ def runner_check(server: FakeServer, check: Check) -> None:
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
     policy = LLMPolicy(server.base_url, KEY, "Qwen/Qwen3.5-4B",
                        max_new_tokens=64)
-    server.replies = [VALID_PLAN, "definitely not a tool call", "interact()"]
+    # Planner sets D1, the executor enters it (target done), then the next
+    # planner reply is rejected twice. The walk may stop at the stairs'
+    # notice first (game timing), so the executor may need a second go_to.
+    server.planner_replies = [VALID_PLAN, "definitely not a tool call",
+                              "advance()"]
+    server.replies = ['go_to("D1")', 'go_to("D1")']
     runner = Runner(
         emu, policy,
-        RunConfig(policy_name="llm", store_prompts=True, max_steps=2,
+        RunConfig(policy_name="llm", store_prompts=True, max_steps=4,
                   model="Qwen/Qwen3.5-4B", max_seconds=120,
                   endpoint=server.base_url,
                   sampling={"temperature": 0.0, "top_p": 1.0,
@@ -257,11 +271,15 @@ def runner_check(server: FakeServer, check: Check) -> None:
     rows = [json.loads(line) for line in
             (RUN_DIR / "fake_run.jsonl").read_text().splitlines() if line]
     first = rows[0] if rows else {}
-    check.add("runner logs a rejection as the result",
-              first.get("call") == "invalid()"
-              and str(first.get("result", "")).startswith("error:")
-              and first.get("raw") == "definitely not a tool call",
-              f"call={first.get('call')} result={first.get('result')!r}")
+    second = next((row for row in rows[1:] if row.get("planner_called")), {})
+    check.add("runner logs a rejected planner reply",
+              second.get("planner_called") is True
+              and str(second.get("planner_rejected", "")).startswith("error:")
+              and second.get("planner_first_raw")
+              == "definitely not a tool call"
+              and second.get("planner_raw") == "advance()",
+              f"rejected={second.get('planner_rejected')!r} "
+              f"raw={second.get('planner_raw')!r}")
     check.add("runner uses server token usage",
               summary["tokens_in"] == 1234 * summary["model_calls"]
               and summary["tokens_out"] == 7 * summary["model_calls"],

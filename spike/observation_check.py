@@ -243,6 +243,18 @@ def main() -> None:
     print(f"points: shown={points_ok} frontier_gone={frontier_gone} "
           f"labels={sorted(labels)}")
     print(f"visit marks: glyph={visited_ok} planner_parity={planner_ok}")
+
+    # A long clue list keeps its header and the clue just heard.
+    many = Journal()
+    many.clues = [{"id": f"C{n}", "map": "Oak's lab", "source": f"person N{n}",
+                   "text": "A long line of dialogue that fills the budget " * 3,
+                   "seen": 1} for n in range(1, 41)]
+    crowded = Observation.from_state(state, world, many, 0).render().text
+    clues_block = crowded.split("== CLUES ==", 1)[-1]
+    newest_ok = ("== CLUES ==" in crowded and "C40 [Oak's lab]" in clues_block
+                 and "C1 [Oak's lab]" not in clues_block)
+    ok = ok and newest_ok
+    print(f"capped clues keep the newest: {newest_ok}")
     print("H3 observation:", "PASS" if ok else "FAIL")
     if not ok:
         raise SystemExit(1)

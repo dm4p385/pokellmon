@@ -6,6 +6,9 @@ start state can be regenerated. Run with:
     .venv/bin/python spike/make_start_state.py
 
 It writes states/bedroom.state and prints its frame and SHA-256.
+With --new-game it writes states/new_game.state instead: the first frame of
+Oak's speech, from which the model plays the intro and names both players.
+The controls guide before it draws no readable text, so it is pressed through.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from pokellmon.emu import Emu  # noqa: E402
-from pokellmon.state import read_state  # noqa: E402
+from pokellmon.state import intro_text_shown, read_state  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 
@@ -34,6 +37,17 @@ def main() -> None:
     emu.step(870)                      # title screen
     emu.press("start")
     emu.step(60)
+    if "--new-game" in sys.argv:
+        while not intro_text_shown(emu):  # controls guide, then Oak appears
+            emu.press("a")
+            for _ in range(40):
+                emu.step(1)
+                if intro_text_shown(emu):
+                    break
+        path = emu.save_state("new_game")
+        print("frame", emu.frame_counter)
+        print("sha256", hashlib.sha256(path.read_bytes()).hexdigest())
+        return
 
     mash(emu, 16, 50)                  # controls + Oak intro
     mash(emu, 80, 25)                  # Oak speech

@@ -21,10 +21,19 @@ def _bag(state: dict) -> dict[int, tuple[str, int]]:
     return items
 
 
+# pret include/constants/battle.h B_OUTCOME_*.
+OUTCOME_WORDS = {1: "won", 2: "lost", 3: "drew", 4: "ran", 5: "teleported",
+                 6: "enemy fled", 7: "caught", 9: "forfeited",
+                 10: "enemy teleported"}
+
+
 def battle_outcome(before: dict, after: dict) -> str | None:
-    """Best-effort win/loss label when a battle ends, from state alone."""
+    """The game's own outcome when a battle ends (gBattleOutcome); a guess
+    from HP only for states that do not carry it."""
     if not before.get("in_battle") or after.get("in_battle"):
         return None
+    if after.get("battle_outcome") in OUTCOME_WORDS:
+        return OUTCOME_WORDS[after["battle_outcome"]]
     party = after.get("party", [])
     wiped = bool(party) and all(mon["hp"] <= 0 for mon in party)
     moved = after.get("map_name") != before.get("map_name")

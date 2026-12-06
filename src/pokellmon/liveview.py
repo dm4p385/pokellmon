@@ -54,9 +54,9 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word}
 #counters .v.bad{color:#ff8a80}#counters .v.gold{color:var(--gold)}
 #audioChip{font-family:Silkscreen,monospace;font-size:12px;color:var(--cream);border:2px solid #4a4470;background:#262340;border-radius:6px;padding:6px 10px;cursor:pointer;margin-left:6px}
 /* feed */
-#bezel{position:absolute;left:24px;top:76px;width:1224px;height:824px;background:#0a0914;border:4px solid #3b3660;border-radius:14px;padding:8px;box-shadow:0 8px 0 #0a0914}
-#feed{position:relative;width:1200px;height:800px;overflow:hidden;border-radius:4px;background:#000}
-#screen{width:1200px;height:800px;image-rendering:pixelated;display:block}
+#bezel{position:absolute;left:24px;top:76px;width:744px;height:504px;background:#0a0914;border:4px solid #3b3660;border-radius:14px;padding:8px;box-shadow:0 8px 0 #0a0914}
+#feed{position:relative;width:720px;height:480px;overflow:hidden;border-radius:4px;background:#000}
+#screen{width:720px;height:480px;image-rendering:pixelated;display:block}
 .scan{position:absolute;inset:0;background:repeating-linear-gradient(to bottom,rgba(10,9,20,.06) 0 2px,transparent 2px 5px);pointer-events:none}
 #feedInfo,#feedPacing{position:absolute;top:18px;font-family:Silkscreen,monospace;font-size:13px;color:var(--cream);background:rgba(10,9,20,.82);border:2px solid var(--cream);border-radius:6px;padding:5px 10px}
 #feedInfo{left:18px}#feedPacing{right:18px}
@@ -70,6 +70,26 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word}
 #thinkingOverlay{align-items:center;gap:14px;background:var(--cream);border:4px solid var(--ink);border-radius:10px;box-shadow:inset 0 0 0 3px var(--cream),inset 0 0 0 5px var(--ring),0 5px 0 #0a0914;padding:12px 22px}
 #thinkingOverlay .big{font-size:26px;font-weight:700}
 #thinkingOverlay .sub{font-family:Silkscreen,monospace;font-size:13px;color:var(--muted)}
+/* monitor panels: for the person watching, never shown to the model */
+#planner{position:absolute;left:792px;top:90px;width:456px;height:500px;padding:22px 16px 10px;display:flex;flex-direction:column;gap:6px}
+#choices{position:absolute;left:792px;top:614px;width:456px;height:284px;padding:22px 16px 10px;display:flex;flex-direction:column;gap:4px}
+#health{position:absolute;left:24px;top:604px;width:744px;height:126px;padding:22px 16px 8px;display:flex;flex-direction:column;gap:6px}
+#clues{position:absolute;left:24px;top:754px;width:744px;height:144px;padding:22px 16px 8px}
+.mk{font-family:Silkscreen,monospace;font-size:10px;color:var(--muted);letter-spacing:1px}
+.mono{font-family:'JetBrains Mono',monospace;font-size:11.5px;line-height:1.3;color:var(--ink);white-space:pre-wrap;word-break:break-word;overflow:auto}
+#planner .mk{flex:0 0 auto}
+#objText{font-size:14px;font-weight:700;line-height:1.25;flex:0 0 auto}
+#plansText{flex:1 1 0;min-height:70px;overflow:auto;background:#eef6ff;border:2px solid var(--ring);border-radius:4px;padding:4px}
+#notesText{flex:0 0 auto;max-height:70px;overflow:auto;background:#fffbe6;border:2px solid var(--ring);border-radius:4px;padding:4px}
+#thinkText{flex:0 0 auto;height:58px;overflow:auto;background:#fff;border:2px solid var(--ring);border-radius:4px;padding:5px}
+#refusalList{flex:0 0 auto;max-height:44px;overflow:auto;background:#fff1ef;border:2px solid #f2b8b0;border-radius:4px;padding:4px 5px}
+#checklistText{flex:1;min-height:0;background:#fff;border:2px solid var(--ring);border-radius:4px;padding:5px}
+#notDoneText{max-height:44px;font-size:11px;color:#4a4466}
+#measureRow{display:flex;gap:6px;flex-wrap:wrap}
+.ms{font-family:Silkscreen,monospace;font-size:10px;background:var(--ink);color:var(--cream);border-radius:4px;padding:3px 7px}
+.ms.warn{background:var(--red);color:#fff}
+#alertRow{font-size:13px;font-weight:700;color:var(--red);min-height:16px;max-height:34px;overflow:hidden}
+#cluesText{height:110px}
 /* right column */
 #right{position:absolute;left:1272px;top:90px;width:624px;height:966px;display:flex;flex-direction:column;gap:24px}
 #now{height:150px;padding:22px 20px 14px;display:flex;gap:18px;align-items:center}
@@ -143,8 +163,8 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word}
 #promptOverlay pre{font-family:'JetBrains Mono',monospace;font-size:11px;background:#fff;border:2px solid var(--ring);border-radius:4px;padding:6px;max-height:300px;overflow:auto}
 #debugOverlay{position:absolute;left:24px;top:76px;width:1224px;height:824px;display:none;z-index:41;padding:28px 24px 20px;overflow:auto}
 #debugOverlay pre{font-family:'JetBrains Mono',monospace;font-size:12px;background:#fff;border:2px solid var(--ring);border-radius:4px;padding:10px;max-height:720px;overflow:auto}
-#replaybar{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:none;align-items:center;gap:8px;background:var(--cream);border:4px solid var(--ink);border-radius:8px;box-shadow:0 4px 0 #0a0914;padding:6px 10px;z-index:5}
-#replaybar input[type=range]{width:420px}
+#replaybar{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);width:696px;display:none;flex-wrap:wrap;align-items:center;gap:6px;background:var(--cream);border:4px solid var(--ink);border-radius:8px;box-shadow:0 4px 0 #0a0914;padding:6px 10px;z-index:5}
+#replaybar input[type=range]{flex:1;min-width:200px}
 #replaybar .lbl{font-family:Silkscreen,monospace;font-size:11px;color:var(--muted)}
 #filters{display:flex;gap:4px}
 </style></head><body><div id="stage"><div id="app">
@@ -158,7 +178,7 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word}
 <div class="m"><span class="k">TOKENS</span><span class="v" id="cTokens">0</span></div>
 <div class="m"><span class="k">AVG THINK</span><span class="v" id="cThink">0.0s</span></div>
 <div class="m"><span class="k">INVALID</span><span class="v bad" id="cInvalid">0</span></div>
-<div class="m"><span class="k">EST COST</span><span class="v" id="cCost">$0.00</span></div>
+<div class="m"><span class="k" id="costLabel">EST COST</span><span class="v" id="cCost">$0.00</span></div>
 <div class="m"><span class="k">RUN TIME</span><span class="v gold" id="cRuntime">00:00:00</span></div>
 </div>
 <button class="btn" id="audioChip">SOUND OFF</button>
@@ -171,6 +191,10 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word}
 <div id="thinkingOverlay"><span class="big">QWEN IS THINKING<span class="pk-blink">…</span></span><span class="sub" id="thinkSub">GAME RUNNING · 0.0s</span></div>
 <div id="replaybar"><button class="btn" id="playBtn">PLAY</button><button class="btn" id="prevBtn">-1</button><button class="btn" id="nextBtn">+1</button><input id="slider" type="range" min="0" max="0" value="0"><span class="lbl" id="sliderLabel">STEP -</span><div id="filters"></div></div>
 </div></div>
+<div class="panel" id="planner"><div class="tab gold" id="plannerTab">PLANNER</div><div class="mk">OBJECTIVE</div><div id="objText">-</div><div class="mk" id="plansLabel">YOUR LAST PLANS · WHAT THE PLANNER SEES</div><pre class="mono" id="plansText">none yet</pre><div class="mk" id="notesLabel">NOTES · THE MODEL'S OWN</div><pre class="mono" id="notesText">none yet</pre><div class="mk" id="thinkLabel">LAST PLANNER REPLY</div><pre class="mono" id="thinkText">-</pre><div class="mk" id="refusalLabel">REFUSALS</div><pre class="mono" id="refusalList">none</pre></div>
+<div class="panel" id="choices"><div class="tab blue">CHOICES THE MODEL SEES</div><pre class="mono" id="checklistText">-</pre><pre class="mono" id="notDoneText"></pre></div>
+<div class="panel" id="health"><div class="tab red">LOOP &amp; HARNESS HEALTH</div><div id="alertRow"></div><div id="measureRow"></div></div>
+<div class="panel" id="clues"><div class="tab lilac" id="cluesTab">CLUES</div><pre class="mono" id="cluesText">-</pre></div>
 <div id="right">
 <div class="panel" id="now"><div class="tab red">NOW</div><div id="nowIcon"></div><div id="nowBody"><div id="nowStep">STEP 0 · START</div><div id="nowCallRow"><span id="nowCall">-</span><span class="chip" id="nowTag">WAIT</span></div><div id="nowResult">-</div></div></div>
 <div class="panel" id="goal"><div class="tab gold">GOAL &amp; TARGET</div><div id="replan">START</div><div class="rowline"><span class="k">GOAL</span><span id="goalText">Earn your first gym badge.</span></div><div class="rowline"><span class="k">TARGET</span><span id="strategyText"></span></div><div class="rowline"><span class="k">INTENT</span><span id="intentText"></span></div><div id="subgoals"></div><div id="stepRow" style="display:none"></div></div>
@@ -219,7 +243,7 @@ function updateStatus(){
   if(th)sub.textContent='GAME RUNNING · '+Math.max(0,(Date.now()-status.thinking_since*1000)/1000).toFixed(1)+'s';
   if(meta.model)$('chipModel').textContent=String(meta.model).toUpperCase();
   if(meta.policy)$('chipLevel').textContent=String(meta.policy).toUpperCase()+' · L2';
-  if(meta.seed!=null)$('chipSeed').textContent='SEED '+meta.seed;
+  if(meta.seed!=null)$('chipSeed').textContent='SEED '+meta.seed+(currentEvent&&currentEvent.monitor&&currentEvent.monitor.batch?' · BATCH '+currentEvent.monitor.batch:'');
   if(meta.prompt_version)$('chipPrompt').textContent='PROMPT '+String(meta.prompt_version).toUpperCase();
   const rt=(currentEvent&&currentEvent.run_seconds)||(status.stats?performance.now()/1000:0);
   $('cRuntime').textContent=timeStr(currentEvent&&currentEvent.run_seconds||0);
@@ -253,7 +277,35 @@ function renderEvent(ev){
   $('promptText').textContent=ev.prompt||'';$('rawText').textContent=ev.raw||'';$('debugText').textContent=JSON.stringify(ev.debug||{},null,2);
   const hist=(ev.planner_history||[]).map(h=>'STEP '+h.step+' · '+String(h.trigger||'').toUpperCase()+(h.strategy?' · PROPOSED: '+h.strategy:'')+(h.rejected?' · REJECTED: '+h.rejected:' · ADOPTED')+(h.reasons&&h.reasons.length?' · '+h.reasons.join('; '):'')).join('\n');
   $('triggerText').textContent=hist||'none';$('journalText').textContent=(ev.journal||[]).join('\n\n');
+  renderMonitor(ev.monitor||null,c);
   updateStatus();
+}
+function renderMonitor(m,c){
+  if(!m)return;
+  $('objText').textContent=m.objective||'none set yet'
+  const log=m.planner_log||[];const last=log[log.length-1];
+  $('thinkLabel').textContent=last?('LAST PLANNER REPLY · STEP '+last.step+' · '+String(last.trigger||'').toUpperCase()+(last.refused?' · REFUSED':' · ACCEPTED')):'LAST PLANNER REPLY';
+  $('thinkText').textContent=last?last.raw:'-';$('thinkText').scrollTop=1e6;
+  const ms=m.measures||{};
+  $('plannerTab').textContent='PLANNER · '+(ms.planner_calls||0)+' CALLS · '+Math.round((ms.refusal_rate||0)*100)+'% REFUSED';
+  const refs=(m.refusals||[]).slice().reverse();
+  $('refusalLabel').textContent='REFUSALS'+(ms.refusal_streak?' · '+ms.refusal_streak+' IN A ROW':'');
+  $('refusalList').textContent=refs.length?refs.map(r=>r.step+'  '+r.reply+'\n    '+r.reason.replace(/ Valid targets now:.*/,'')).join('\n'):'none';
+  const sec=m.sections||{};
+  $('checklistText').textContent=sec.CHECKLIST||'-';
+  const notes=(sec.NOTES||'').trim();const nn=notes&&notes!=='- none yet'?notes.split('\n').length:0;
+  const plans=(sec['YOUR LAST PLANS']||'').trim();$('plansText').textContent=plans&&plans!=='- none yet'?plans:'none yet';$('plansText').scrollTop=1e6;
+  $('notesLabel').textContent='NOTES · THE MODEL\'S OWN · '+nn+' OF 10';$('notesText').textContent=nn?notes:'none yet';$('notesText').scrollTop=1e6;
+  const known=(sec.KNOWN||'').split('\n').filter(l=>l.startsWith('Not done on other maps')||l.startsWith('Tried and failed'));
+  $('notDoneText').textContent=known.join('\n');
+  const clues=(sec.CLUES||'').trim();const n=(clues.match(/^C\d+ /gm)||[]).length;
+  $('cluesTab').textContent='CLUES · '+n;$('cluesText').textContent=clues||'none yet';$('cluesText').scrollTop=1e6;
+  const h=m.health||{};const chip=(k,v,warn)=>'<span class="ms'+(warn?' warn':'')+'">'+esc(k)+' '+esc(v)+'</span>';
+  let row=chip('ON MAP',ms.map_steps||0,(ms.map_steps||0)>=60)+chip('NO NEW TEXT',ms.quiet_steps||0,(ms.quiet_steps||0)>=40)+chip('BACK-FORTH',ms.back_forth||0,false)+chip('RE-READS',ms.rereads||0,false)+chip('TILES STOOD',ms.tiles_stood||0,false)+chip('MAPS',ms.maps||0,false);
+  for(const k in h)row+=chip(k.toUpperCase(),h[k],h[k]>0);
+  $('measureRow').innerHTML=row;
+  $('alertRow').textContent=(m.alerts||[]).map(a=>'⚠ '+a).join('   ');
+  if(m.gpu_cost||m.batch){$('costLabel').textContent='GPU $ (THIS RUN)';$('cCost').textContent='$'+Number(m.gpu_cost||0).toFixed(2);}
 }
 function renderNowIcon(ev){const el=$('nowIcon');if(!el)return;el.innerHTML='';const text=String(ev.call||'')+String(ev.result||'');let seed=0;for(let i=0;i<text.length;i++)seed=(seed*31+text.charCodeAt(i))%997;const good=String(ev.result||'').startsWith('ok');for(let i=0;i<64;i++){const cell=document.createElement('i');const on=((i*7+seed)%9)<3;cell.style.background=on?(good?'var(--green)':'var(--gold)'):'#3b3660';el.appendChild(cell);}}
 function renderHistory(list,note){

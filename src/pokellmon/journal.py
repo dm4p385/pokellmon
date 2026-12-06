@@ -14,7 +14,6 @@ from dataclasses import dataclass
 # Frozen instruction vocabulary. Do not add event-specific words here.
 INSTRUCTION = re.compile(
     r"\b(need|must|have to|deliver|take (this|it)|bring|can't)\b", re.IGNORECASE)
-SPEAKER = re.compile(r"^([A-Z][A-Za-z0-9 .'\-]{0,20}):\s*")
 # Situations whose visible text is a message box, not a menu.
 MESSAGE_BOX_SITUATIONS = {"dialogue", "choice", "battle"}
 PINNED_INSTRUCTIONS = 2
@@ -38,18 +37,30 @@ class Journal:
         self.clues: list[dict] = []
         self.conversation: list[str] = []
         self.conversation_map = ""
+        self.conversation_key: tuple[int, int] | None = None
         self.conversation_speaker = "no speaker"
+        self.conversation_declined = False
+        # Conversations finished since the runner last took them: the one
+        # source for talk and read memory.
+        self.finished: list[dict] = []
 
     def add(self, state: dict, step: int) -> JournalEntry | None:
-        if state.get("situation") != "dialogue" and self.conversation:
-            self._finish_conversation()
+        # A yes/no box is the end of the talk's last page, not its end: the
+        # talk is not done until it is answered (qwen35_9b_v030 step 308).
+        talking = state.get("situation") in ("dialogue", "choice")
+        if not talking and self.conversation:
+            self._finish_conversation(state.get("situation", ""))
         text = state.get("text")
-        if (state.get("situation") == "dialogue" and text
+        if (talking and text
                 and state.get("text_valid")
                 and state.get("text_ready", True)):
             if not self.conversation:
                 self.conversation_map = state.get("map_name", "")
-            if text not in self.conversation:
+                self.conversation_key = (state.get("map_group"),
+                                         state.get("map_num"))
+            if self.conversation and text.startswith(self.conversation[-1]):
+                self.conversation[-1] = text
+            elif text not in self.conversation:
                 self.conversation.append(text)
         if not text or not state.get("text_active"):
             return None
@@ -72,7 +83,6 @@ class Journal:
                 self.seen.discard(last.text)
                 self.seen.add(text)
                 last.text = text
-                self._note_clue(last)
                 return None
         self.seen.add(text)
         entry = JournalEntry(
@@ -85,47 +95,53 @@ class Journal:
             text=text,
         )
         self.entries.append(entry)
-        self._note_clue(entry)
         return entry
 
-    def _finish_conversation(self) -> None:
+    def declined(self) -> None:
+        """The open talk's yes/no box was answered no: its offer is still
+        open, so the talk must not count as done."""
+        self.conversation_declined = True
+
+    def _finish_conversation(self, ended_in: str = "") -> None:
         pages = [page for page in self.conversation if page.strip()]
+        declined = self.conversation_declined
         self.conversation = []
+        self.conversation_declined = False
         if not pages:
             return
         text = " ".join(pages).strip()
+        record = {"key": self.conversation_key,
+                  "speaker": self.conversation_speaker, "text": text,
+                  "declined": declined, "new": True}
+        self.finished.append(record)
+        if ended_in == "menu":
+            # A prompt that opens a menu (a PC, a shop counter) is the game's
+            # UI, not something a person or sign said: counted as read, not
+            # filed as a clue, and not a scene.
+            record["new"] = False
+            return
         norm = " ".join(text.split()).lower()
         for clue in self.clues:
-            if " ".join(clue["text"].split()).lower() == norm:
+            known = " ".join(clue["text"].split()).lower()
+            if norm in known or known in norm:
+                # The same words again, whole or in part: count it, keep the ID
+                # and keep the longer text.
+                record["new"] = False
                 clue["seen"] = int(clue.get("seen", 1)) + 1
+                if len(norm) > len(known):
+                    clue["text"] = text
+                # A second source saying the same words must still show it
+                # was read, or the model re-reads it to find its text.
+                source = self.conversation_speaker
+                if self.conversation_map != clue.get("map"):
+                    source += f" in {self.conversation_map}"
+                if source not in clue.get("source", "").split(", "):
+                    clue["source"] = f'{clue.get("source", "no speaker")}, {source}'
                 return
         self.clues.append({"id": f"C{len(self.clues) + 1}",
                            "map": self.conversation_map,
                            "source": self.conversation_speaker,
                            "text": text, "seen": 1})
-
-    def _note_clue(self, entry: JournalEntry) -> None:
-        """Keep one permanent clue per complete line, game words only."""
-        match = SPEAKER.match(entry.text)
-        source = match.group(1).strip() if match else entry.source
-        text = entry.text.strip()
-        if not text:
-            return
-        if self.clues and (self.clues[-1]["source"] == source
-                           or (match is None
-                               and not self.clues[-1]["text"].endswith(
-                                   (".", "!", "?")))):
-            previous = self.clues[-1]["text"]
-            if previous == text:
-                return
-            if text.startswith(previous):
-                self.clues[-1]["text"] = text
-                return
-            if not previous.endswith((".", "!", "?")):
-                self.clues[-1]["text"] = f"{previous} {text}".strip()
-                return
-        self.clues.append({"id": f"C{len(self.clues) + 1}",
-                           "source": source, "text": text})
 
     def clue_lines(self) -> list[str]:
         lines = []
@@ -155,7 +171,10 @@ class Journal:
             "clues": list(self.clues),
             "conversation": list(self.conversation),
             "conversation_map": self.conversation_map,
+            "conversation_key": (list(self.conversation_key)
+                                 if self.conversation_key else None),
             "conversation_speaker": self.conversation_speaker,
+            "conversation_declined": self.conversation_declined,
         }
 
     @classmethod
@@ -166,8 +185,12 @@ class Journal:
         journal.clues = list(data.get("clues", []))
         journal.conversation = list(data.get("conversation", []))
         journal.conversation_map = str(data.get("conversation_map", ""))
+        key = data.get("conversation_key")
+        journal.conversation_key = tuple(key) if key else None
         journal.conversation_speaker = str(
             data.get("conversation_speaker", "no speaker"))
+        journal.conversation_declined = bool(
+            data.get("conversation_declined", False))
         return journal
 
     def instruction_indices(self, limit: int = PINNED_INSTRUCTIONS,

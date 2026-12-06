@@ -118,6 +118,23 @@ def main() -> None:
         emu.save_state("tool_use_item")
         emu.screenshot("tool_use_item")
 
+    # Losing the rival battle (GROWL only) heals the party, and the last
+    # fight() used to say "did not consume PP" (deepseek_flash_v030 step 243).
+    emu.load_state("rival_battle")
+    result = ""
+    for _ in range(80):
+        state = read_state(emu)
+        if not state["in_battle"]:
+            break
+        result = (tools.fight(2) if state["situation"] == "battle_menu"
+                  else tools.advance())
+        if "battle ended" in result:
+            break
+    ok = result.startswith("ok:") and "battle ended: you lost" in result
+    print(f"lost battle says so                    {ok}  {result!r}")
+    if not ok:
+        raise SystemExit(1)
+
 
 if __name__ == "__main__":
     main()

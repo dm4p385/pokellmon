@@ -189,6 +189,23 @@ def main() -> None:
     ok = ok and crossed_ok
     print(f"{'explore_map_change':26} {crossed_ok}  {crossed!r} -> {read_state(emu)['map_name']}")
 
+    # explore() walks straight on, but never through a door or stairs.
+    emu.load_state("bedroom")
+    nav.world = None
+    nav.walk_to(10, 2)
+    emu.step(30)
+    sync()
+    off_stairs = nav.explore("right")
+    stairs_ok = ("door or warp" in off_stairs
+                 and read_state(emu)["map_name"] == "Player's house 1F")
+    nav.walk_to(4, 7)
+    off_door = nav.explore("down")
+    door_ok = ("door or warp" in off_door
+               and read_state(emu)["map_name"] == "Player's house 1F")
+    ok = ok and stairs_ok and door_ok
+    print(f"{'explore_skips_warps':26} {stairs_ok and door_ok}  "
+          f"{off_stairs!r} / {off_door!r}")
+
     # Doors listed in the house and Pallet Town must fire.
     door_states = ["bedroom", "route_01_house1f", "route_02_pallet"]
     for state_name in door_states:

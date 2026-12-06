@@ -24,7 +24,7 @@ from pokellmon.liveview import LiveView  # noqa: E402
 from pokellmon.plan import ADVISORY, Plan, Subgoal  # noqa: E402
 from pokellmon.policy import ReplayPolicy, ScriptedPolicy  # noqa: E402
 from pokellmon.prompts import GOAL  # noqa: E402
-from pokellmon.runner import Runner, RunConfig  # noqa: E402
+from pokellmon.runner import WARP_SETTLE, Runner, RunConfig  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
@@ -87,8 +87,10 @@ def main() -> None:
     log = Path(args.log) if args.log else LIVE_DIR / f"{args.mode}.jsonl"
     runner = Runner(
         emu, policy,
+        # The recorded route replays with the settle it was recorded with.
         RunConfig(policy_name=args.mode, store_prompts=store_prompts,
-                  max_model_calls=10_000, max_tokens=10_000_000),
+                  max_model_calls=10_000, max_tokens=10_000_000,
+                  warp_settle="" if args.mode == "route" else WARP_SETTLE),
         log_path=log,
         manifest_path=LIVE_DIR / f"{args.mode}_manifest.json",
         initial_plan=plan, live=live)

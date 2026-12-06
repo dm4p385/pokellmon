@@ -2,6 +2,8 @@
 
 Read this first. It summarizes a long planning conversation so a new session can continue without the chat history. Items marked (unverified) came from web summaries or my own inference, so check them before relying on them.
 
+**Current status, what is done and what is pending: `STATUS.md`.** This note is the original planning summary. Where it disagrees with `STATUS.md`, `docs/situation-spec.md` or `docs/milestones.md` (for example the "Next step" section, which is done), those files win.
+
 ## What this project is
 A harness, eval suite and SFT pipeline for small open LLMs playing Pokémon FireRed.
 

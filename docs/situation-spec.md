@@ -19,7 +19,7 @@ Change from v1: the model now owns objective and target choice, not just battle.
 ## Fixed run conditions
 
 - Start: `states/bedroom.state` (`docs/milestones.md`).
-- **Starter: Bulbasaur**, chosen by the oracle every run. All existing saved states past the starter use it, and Grass should do well against Brock (type matchup from general knowledge, unverified here). Starter choice can be tested as a separate experiment later.
+- **Starter: Bulbasaur** for training and default runs, chosen by the oracle. Squirtle is the held-out starter for evaluation, and Charmander a separate stress test (`docs/milestones.md`, Generalisation tests). All existing saved states past the starter use Bulbasaur. Type matchups against Brock are from general knowledge, unverified here. The oracle must support Bulbasaur and Squirtle.
 
 ## Situation map
 

@@ -59,12 +59,13 @@ class Target:
     object_id: str | None = None
     source_map_key: tuple[int, int] | None = None
     source_map_name: str = ""
-    via: str | None = None
     set_step: int = 0
     calls: int = 0
     state: str = "open"          # open | done | expired | ended | blocked
     outcome: str = ""            # done, expired, ended: left map, blocked: ...
     exec_calls: int = 0
+    # Executor calls that went at this target (not named elsewhere).
+    attempts: int = 0
 
     def to_dict(self) -> dict:
         return {"label": self.label, "intent": self.intent,
@@ -75,10 +76,10 @@ class Target:
                 "source_map_key": (list(self.source_map_key)
                                    if self.source_map_key else None),
                 "source_map_name": self.source_map_name,
-                "via": self.via,
                 "set_step": self.set_step,
                 "calls": self.calls, "state": self.state,
-                "outcome": self.outcome, "exec_calls": self.exec_calls}
+                "outcome": self.outcome, "exec_calls": self.exec_calls,
+                "attempts": self.attempts}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Target":
@@ -94,12 +95,12 @@ class Target:
                    source_map_key=(tuple(data["source_map_key"])
                                    if data.get("source_map_key") else None),
                    source_map_name=data.get("source_map_name", ""),
-                   via=data.get("via"),
                    set_step=int(data.get("set_step", 0)),
                    calls=int(data.get("calls", 0)),
                    state=data.get("state", "open"),
                    outcome=data.get("outcome", ""),
-                   exec_calls=int(data.get("exec_calls", 0)))
+                   exec_calls=int(data.get("exec_calls", 0)),
+                   attempts=int(data.get("attempts", 0)))
 
     @property
     def expired_after(self) -> int:
@@ -112,6 +113,8 @@ class TargetHistory:
 
     def add(self, target: Target, map_name: str) -> None:
         self.entries.append({
+            "kind": target.kind,
+            "tile": list(target.tile) if target.tile else None,
             "label": target.label,
             "map": target.source_map_name or map_name,
             "outcome": target.outcome or target.state,
@@ -123,6 +126,19 @@ class TargetHistory:
     def lines(self) -> list[str]:
         out = []
         for item in self.entries:
+            if item.get("kind") == "region" or (
+                    item["label"][:1] == "E" and len(item["label"]) == 2):
+                # An area label is a direction whose tiles change: say where
+                # it went, never "EN done" for a later, different area.
+                word = {"N": "north", "S": "south", "E": "east",
+                        "W": "west"}.get(item["label"][1:2], "")
+                tile = item.get("tile")
+                where = f" to ({tile[0]},{tile[1]})" if tile else ""
+                outcome = ("" if item["outcome"] == "done"
+                           else f" · {item['outcome']}")
+                out.append(f"area {word}@{item['map']} · explored{where}"
+                           f"{outcome} · {item['calls']} calls")
+                continue
             out.append(f"{item['label']}@{item['map']} · {item['outcome']} "
                        f"· {item['calls']} calls")
         return out
@@ -186,38 +202,41 @@ def target_done(target: Target, state: dict, world) -> bool:
     if target.kind == "npc":
         if target.object_id and world.npc_object(key, target.object_id) is None:
             return False
-        info = world.talk_info(state, target.label)
-        return info["count"] > 0
+        return world.talk_done(key, target.label)
     if target.kind == "sign":
         return world.read_count(state, target.label) > 0
-    if target.kind == "door":
-        return world.entered(state, target.label)
-    if target.kind == "exit":
-        return world.crossed(state, target.label)
+    if target.kind in ("door", "exit"):
+        # Done only by going through, which changes map and is handled by the
+        # map-change ending. The entered/crossed marks remember earlier
+        # visits and must not end a new target (seen: the lab exit "done"
+        # one step after it was chosen, the player still inside).
+        return False
     if target.kind == "region":
-        tile = [state["x"], state["y"]]
-        return tile in (target.frontier or [])
+        # Done when that direction has nothing unseen left (its label is gone
+        # from the list), not on reaching the first border tile: v028 step
+        # 208 ended EN at (12,3), two rows short of the north edge.
+        return not any(item["kind"] == "region" and item["label"] == target.label
+                       for item in world.points(state))
     return False
 
 
-def unchecked_count(state: dict, world, map_key: tuple[int, int]) -> int:
-    """How many points on that map are still unchecked (checklist memory)."""
-    points = world.points_for_map(map_key)
-    total = 0
-    for item in points:
+def unchecked_labels(world, map_key: tuple[int, int]) -> list[str]:
+    """Points remembered from a map's last visit that are not done yet."""
+    labels = []
+    for item in world.points_for_map(map_key):
         label = item["label"]
         kind = item["kind"]
-        if kind == "npc" and world.talk_count(map_key, label) == 0:
-            total += 1
-        elif kind == "sign" and world.read_count_key(map_key, label) == 0:
-            total += 1
-        elif kind == "door" and not world.entered_key(map_key, label):
-            total += 1
-        elif kind == "exit" and not world.crossed_key(map_key, label):
-            total += 1
-        elif kind == "region" and not world.reached_key(map_key, label):
-            total += 1
-    return total
+        if ((kind == "npc" and not world.talk_done(map_key, label))
+                or (kind == "sign" and world.read_count_key(map_key, label) == 0)
+                or (kind == "door" and not world.entered_key(map_key, label)
+                    and "unvisited" in item.get("text", ""))
+                or (kind == "exit" and not world.crossed_key(map_key, label))
+                or kind == "region"):
+            labels.append(f"{KIND_WORDS[kind]} {label}")
+    return labels
+
+
+QUIET_VISITS_SHOWN = 2  # one quiet return is normal; two is a pattern
 
 
 def checklist_lines(state: dict, world) -> list[str]:
@@ -232,7 +251,7 @@ def checklist_lines(state: dict, world) -> list[str]:
         tile = item.get("tile")
         pos = f"({tile[0]},{tile[1]})" if tile else ""
         if kind == "npc":
-            text = f"N{label[1:]}  person   {pos}"
+            text = f"N{label[1:]}  {item.get('looks', 'person')}   {pos}"
             info = world.talk_info(state, label)
             if info["count"]:
                 last = info["last"][:60]
@@ -244,12 +263,16 @@ def checklist_lines(state: dict, world) -> list[str]:
                     text += " · same reply last 2 times"
                 if world.nothing_new(state, label):
                     text += " · nothing new since"
+                if world.talk_done(key, label):
+                    text += " · done"
+                else:
+                    text += " · a new scene played since"
             lines.append(text)
         elif kind == "sign":
             count = world.read_count(state, label)
             text = f"{label}  sign     {pos}"
             if count:
-                text += f"   read {count}x"
+                text += f"   read {count}x · done"
             lines.append(text)
         elif kind == "door":
             text = f"{label}  door     {pos}"
@@ -260,6 +283,16 @@ def checklist_lines(state: dict, world) -> list[str]:
             else:
                 text += (f"   -> {destination}" if destination
                          else "   not entered yet")
+            warp = world.warp_for(state, label)
+            target = tuple(warp["to"]) if warp and destination else None
+            if target and world.map_arrivals.get(target):
+                text += f" · visited {world.map_arrivals[target]}x"
+                quiet = world.quiet_visits(target)
+                if quiet >= QUIET_VISITS_SHOWN:
+                    text += f" · nothing new read there in the last {quiet} visits"
+            arrival = world.arrival_for(state)
+            if arrival and arrival.get("dest_label") == label:
+                text += " · you came out of here"
             lines.append(text)
         elif kind == "exit":
             crossed = world.crossed(state, label)
@@ -269,10 +302,7 @@ def checklist_lines(state: dict, world) -> list[str]:
         elif kind == "edge":
             lines.append(f"{label[0]}  {item['text']}")
         elif kind == "region":
-            reached = world.reached(state, label)
-            text = f"{label}  {item['text']} {pos}"
-            text += " · reached" if reached else " · not reached"
-            lines.append(text)
+            lines.append(f"{label}  {item['text']} {pos}")
     return lines
 
 

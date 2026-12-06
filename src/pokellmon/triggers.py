@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from .journal import INSTRUCTION
 from .maps import resolve
 from .output import ToolCall
+from .world import ROUND_TRIPS_SHOWN
 
 STALL_WINDOW = 12
 STALL_COUNT = 4
@@ -23,8 +24,8 @@ LOOP_WINDOW = 20
 LOOP_TILES = 3
 TALK_REPEAT = 3
 PLANNER_PRIORITY = ("whiteout", "target_blocked", "stall", "expired",
-                    "target done", "ended by map change", "no target",
-                    "start")
+                    "target done", "ended by map change", "new text",
+                    "no target", "start")
 
 
 @dataclass
@@ -243,6 +244,18 @@ def choose_primary(triggers: list[Trigger]) -> Trigger:
             if trigger.planner_value == value:
                 return trigger
     return triggers[0]
+
+
+def round_trip_trigger(world, step: int) -> Trigger | None:
+    """Each third round trip between the same two maps with no new text."""
+    trip = world.round_trip()
+    if (trip is None or trip["last"] != step
+            or trip["changes"] % (2 * ROUND_TRIPS_SHOWN)):
+        return None
+    return Trigger(
+        "stall", f"stall: back and forth {trip['from']} <-> {trip['to']} "
+        f"{trip['trips']} times, no new text", "stall",
+        {"condition": "round trip", "trips": trip["trips"], "step": step})
 
 
 @dataclass

@@ -22,6 +22,7 @@ import http.client
 import json
 import os
 import statistics
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -105,6 +106,67 @@ def stats(rows: list[dict], summary: dict) -> dict:
     }
 
 
+HTTP_SEE_OTHER = 303
+COLD_WAIT_SECONDS = 20
+COLD_WAITS = 18  # about six minutes, longer than a cold boot
+
+
+class OpencodePolicy(LLMPolicy):
+    """LLMPolicy whose replies come from a tool-free opencode agent.
+
+    Each call runs `opencode run` in an empty folder (so no AGENTS.md or
+    CLAUDE.md reaches the model) with an agent that has no tools and a
+    one-line prompt; the harness prompt goes in as the user message, exactly
+    as it does to vLLM. Validation is unchanged.
+    """
+
+    attempts = 3
+    folder = Path(os.environ.get("POKELLMON_OPENCODE_DIR", "/tmp/pokellmon_oc"))
+    config = {"$schema": "https://opencode.ai/config.json", "instructions": [],
+              "agent": {"player": {
+                  "mode": "primary",
+                  "description": "Answers one game prompt, no tools",
+                  "prompt": "Follow the user's message exactly.",
+                  "tools": {"*": False}, "permission": {"*": "deny"}}}}
+
+    def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / "opencode.json").write_text(json.dumps(self.config))
+        self.requests_made += 1
+        error = ""
+        for _ in range(self.attempts):
+            try:
+                done = subprocess.run(
+                    ["opencode", "run", "--standalone", "--archived",
+                     "--agent", "player", "-m", self.model,
+                     "--format", "json", prompt],
+                    cwd=self.folder, capture_output=True, text=True,
+                    timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                error = f"opencode timed out after {self.timeout:.0f}s"
+                continue
+            texts, tokens = [], {}
+            for line in done.stdout.splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("type") == "text":
+                    texts.append(event["part"]["text"])
+                elif event.get("type") == "step_finish":
+                    tokens = event["part"].get("tokens") or {}
+                elif event.get("type") == "error":
+                    error = str(event.get("error"))[:300]
+            if texts:
+                self.last_tokens_in = int(tokens.get("input") or 0)
+                self.last_tokens_out = int((tokens.get("output") or 0)
+                                           + (tokens.get("reasoning") or 0))
+                self.last_usage = tokens
+                return "".join(texts)
+            error = error or f"opencode gave no text: {done.stderr[-300:]}"
+        raise ModelRequestError(error)
+
+
 class TunnelPolicy(LLMPolicy):
     """LLMPolicy with a pooled connection and retries for the free tunnel.
 
@@ -142,7 +204,10 @@ class TunnelPolicy(LLMPolicy):
         }
         last: Exception | None = None
         self.last_attempts = 0
-        for attempt in range(self.attempts):
+        cold_waits = 0
+        attempt = -1
+        while attempt < self.attempts - 1:
+            attempt += 1
             self.last_attempts = attempt + 1
             try:
                 if self._conn is None:
@@ -155,6 +220,14 @@ class TunnelPolicy(LLMPolicy):
                                    headers=headers)
                 reply = self._conn.getresponse()
                 data = reply.read()
+                if reply.status == HTTP_SEE_OTHER and cold_waits < COLD_WAITS:
+                    # Modal answers 303 while a container starts (it had
+                    # scaled down or was replaced): wait for it, not a crash.
+                    cold_waits += 1
+                    attempt -= 1
+                    self._close()
+                    time.sleep(COLD_WAIT_SECONDS)
+                    continue
                 if reply.status >= 500:
                     raise OSError(f"HTTP {reply.status}: {data[:200]!r}")
                 if reply.status != 200:
@@ -181,6 +254,8 @@ def main() -> None:
     parser.add_argument("--model", default=env("POKELLMON_LLM_MODEL",
                                                "Qwen/Qwen3.5-4B"))
     parser.add_argument("--start", default="bedroom")
+    parser.add_argument("--resume", default="",
+                        help="states/resume/<name>, from save_resume_point.py")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--no-live", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
@@ -198,8 +273,11 @@ def main() -> None:
     parser.add_argument("--repetition-penalty", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--tag", default="qwen_base")
+    parser.add_argument("--opencode", action="store_true",
+                        help="--model is an opencode model, e.g. "
+                             "opencode-go/deepseek-v4.1-flash")
     args = parser.parse_args()
-    if not args.url:
+    if not args.url and not args.opencode:
         raise SystemExit("set POKELLMON_LLM_URL or pass --url")
     if args.smoke:
         print(json.dumps(smoke(args.url, args.key, args.model), indent=2))
@@ -211,7 +289,10 @@ def main() -> None:
     stats_path = PILOT_DIR / f"{args.tag}_stats.json"
 
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
-    policy = TunnelPolicy(args.url, args.key, args.model,
+    policy_class = OpencodePolicy if args.opencode else TunnelPolicy
+    if args.opencode:
+        args.url = args.url or f"opencode:{args.model}"
+    policy = policy_class(args.url, args.key, args.model,
                        temperature=args.temperature, top_p=args.top_p,
                        top_k=args.top_k, min_p=args.min_p,
                        presence_penalty=args.presence_penalty,
@@ -219,7 +300,7 @@ def main() -> None:
                        seed=args.seed,
                        max_new_tokens=args.max_new_tokens,
                        planner_max_new_tokens=args.planner_max_new_tokens,
-                       timeout=180)
+                       timeout=600 if args.opencode else 180)
     live = None
     live_file = LIVE_DIR / f"{args.tag}.json"
     if not args.no_live:
@@ -250,7 +331,11 @@ def main() -> None:
         game_clock="run", fps=60, endpoint=args.url)
     runner = Runner(emu, policy, config, log_path=log_path,
                     manifest_path=manifest_path, live=live)
-    runner.load_start(args.start)
+    if args.resume:
+        runner.load_memory(STATES / "resume" / args.resume)
+        runner.config.max_steps += runner.step
+    else:
+        runner.load_start(args.start)
     error = None
     try:
         summary = runner.run()

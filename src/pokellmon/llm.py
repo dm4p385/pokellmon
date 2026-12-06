@@ -188,6 +188,8 @@ class LLMPolicy(Policy):
         self.rejected = ""
         self.last_raw = ""
         self.last_repaired = False
+        self.first_raw = ""
+        self.first_rejected = ""
         self.last_tokens_in = 0
         self.last_tokens_out = 0
         prompt = self.planner_prompt or obs.render_planner("start").text
@@ -195,8 +197,6 @@ class LLMPolicy(Policy):
         self.last_raw = text
         points = list(getattr(obs, "point_items", None) or [])
         context = dict(getattr(self, "objective_context", {}) or {})
-        context.pop("reason", None)
-        context.pop("objective_trigger", None)
         named = set(getattr(obs, "named", None) or [])
 
         def parse(reply: str):
@@ -209,13 +209,15 @@ class LLMPolicy(Policy):
 
         result, error = parse(text)
         if error is not None:
+            self.first_raw, self.first_rejected = text, error
+            first_in, first_out = self.last_tokens_in, self.last_tokens_out
             repair = (f"{prompt}\n\n== REJECTED ==\n{error}\n"
-                      'Reply again with one or two lines: '
-                      'set_target("<label>") or set_objective("<text>", '
-                      'clue="C3") then set_target("<label>"). Fix only what '
+                      "Reply again in the reply format above. Fix only what "
                       "the error names.")
             reply = self._chat(repair,
                                max_new_tokens=self.planner_max_new_tokens)
+            self.last_tokens_in += first_in
+            self.last_tokens_out += first_out
             self.last_repaired = True
             self.last_raw = reply
             result, error = parse(reply)

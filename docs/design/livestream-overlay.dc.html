@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>pokellmon livestream overlay</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&amp;family=Pixelify+Sans:wght@400;500;600;700&amp;family=Silkscreen:wght@400;700&amp;display=swap">
+<style>
+body{margin:0;background:#1d1b2f}
+a{color:#f2c14e}a:hover{color:#fbf6e4}
+@keyframes pkblink{0%,49%{opacity:1}50%,100%{opacity:0}}
+@keyframes pkbob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+.pk-blink{animation:pkblink 1s steps(1) infinite}
+.pk-bob{animation:pkbob 1.2s ease-in-out infinite}
+</style>
+</helmet>
+<div style="position: relative; width: 1920px; height: 1080px; overflow: hidden; background: radial-gradient(#2c2848 1.5px, transparent 2px) 0 0 / 16px 16px, #1d1b2f; font-family: 'Pixelify Sans', system-ui, sans-serif; color: #2a2440">
+
+  <!-- TOP BAR -->
+  <div style="position: absolute; left: 24px; top: 0; width: 1872px; height: 64px; display: flex; align-items: center; gap: 14px">
+    <div style="font-family: 'Pixelify Sans', sans-serif; font-weight: 700; font-size: 38px; color: #fbf6e4; letter-spacing: 1px; text-shadow: 3px 3px 0 #0a0914">poke<span style="color: #f2c14e">llm</span>on</div>
+    <div style="display: flex; align-items: center; gap: 8px; background: #e0483e; border: 3px solid #0a0914; border-radius: 6px; padding: 4px 10px; font-family: Silkscreen, monospace; font-size: 15px; color: #ffffff; box-shadow: 0 3px 0 #0a0914">
+      <span class="pk-blink" style="display: block; width: 10px; height: 10px; background: #ffffff; border-radius: 50%"></span>LIVE
+    </div>
+    <div style="display: flex; gap: 8px; margin-left: 6px">
+      <div style="font-family: Silkscreen, monospace; font-size: 13px; color: #fbf6e4; border: 2px solid #4a4470; background: #262340; border-radius: 6px; padding: 5px 10px">QWEN3.5-4B · BASE</div>
+      <div style="font-family: Silkscreen, monospace; font-size: 13px; color: #fbf6e4; border: 2px solid #4a4470; background: #262340; border-radius: 6px; padding: 5px 10px">HARNESS L2</div>
+      <div style="font-family: Silkscreen, monospace; font-size: 13px; color: #fbf6e4; border: 2px solid #4a4470; background: #262340; border-radius: 6px; padding: 5px 10px">SEED 3</div>
+      <div style="font-family: Silkscreen, monospace; font-size: 13px; color: #fbf6e4; border: 2px solid #4a4470; background: #262340; border-radius: 6px; padding: 5px 10px">PROMPT V1.0</div>
+    </div>
+    <div style="flex: 1"></div>
+    <div style="display: flex; gap: 22px; align-items: flex-end">
+      <div style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: Silkscreen, monospace; font-size: 11px; color: #b9b0d6">STEP</span><span style="font-size: 26px; font-weight: 600; color: #fbf6e4; line-height: 1">1,284</span></div>
+      <div style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: Silkscreen, monospace; font-size: 11px; color: #b9b0d6">MODEL CALLS</span><span style="font-size: 26px; font-weight: 600; color: #fbf6e4; line-height: 1">214</span></div>
+      <div style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: Silkscreen, monospace; font-size: 11px; color: #b9b0d6">TOKENS</span><span style="font-size: 26px; font-weight: 600; color: #fbf6e4; line-height: 1">162K</span></div>
+      <div style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: Silkscreen, monospace; font-size: 11px; color: #b9b0d6">AVG THINK</span><span style="font-size: 26px; font-weight: 600; color: #fbf6e4; line-height: 1">1.8s</span></div>
+      <div style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: Silkscreen, monospace; font-size: 11px; color: #b9b0d6">INVALID</span><span style="font-size: 26px; font-weight: 600; color: #ff8a80; line-height: 1">3</span></div>
+      <div style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: Silkscreen, monospace; font-size: 11px; color: #b9b0d6">EST COST</span><span style="font-size: 26px; font-weight: 600; color: #fbf6e4; line-height: 1">$0.04</span></div>
+      <div style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: Silkscreen, monospace; font-size: 11px; color: #b9b0d6">RUN TIME</span><span style="font-size: 26px; font-weight: 600; color: #f2c14e; line-height: 1">01:12:37</span></div>
+    </div>
+  </div>
+
+  <!-- GAME FEED -->
+  <div style="position: absolute; left: 24px; top: 76px; width: 1224px; height: 824px; box-sizing: border-box; background: #0a0914; border: 4px solid #3b3660; border-radius: 14px; padding: 8px; box-shadow: 0 8px 0 #0a0914">
+    <div style="position: relative; width: 1200px; height: 800px; overflow: hidden; border-radius: 4px">
+      <div style="display: grid; grid-template-columns: repeat(15, 80px); grid-auto-rows: 80px">
+        <sc-for list="{{tiles}}" as="t" hint-placeholder-count="150">
+          <div style="position: relative; width: 80px; height: 80px; background: {{t.bg}}">
+            <sc-if value="{{t.player}}" hint-placeholder-val="{{false}}">
+              <div style="position: absolute; left: 0; top: -34px; width: 80px; display: flex; justify-content: center; z-index: 3">
+                <div class="pk-bob" style="font-family: Silkscreen, monospace; font-size: 12px; background: #f2c14e; color: #2a2440; border: 3px solid #2a2440; border-radius: 5px; padding: 1px 6px">QWEN</div>
+              </div>
+              <div style="position: absolute; left: 20px; top: 62px; width: 40px; height: 10px; background: rgba(10, 9, 20, 0.28); border-radius: 50%"></div>
+              <div style="position: absolute; left: 24px; top: 14px; width: 32px; height: 52px; box-sizing: border-box; border: 4px solid #2a2440; border-radius: 12px 12px 6px 6px; background: linear-gradient(to bottom, #3a5bd9 0 32%, #ffd9b0 32% 58%, #e0483e 58%)"></div>
+            </sc-if>
+            <sc-if value="{{t.npc}}" hint-placeholder-val="{{false}}">
+              <div style="position: absolute; left: 20px; top: 62px; width: 40px; height: 10px; background: rgba(10, 9, 20, 0.28); border-radius: 50%"></div>
+              <div style="position: absolute; left: 24px; top: 14px; width: 32px; height: 52px; box-sizing: border-box; border: 4px solid #2a2440; border-radius: 12px 12px 6px 6px; background: linear-gradient(to bottom, #6b4426 0 32%, #ffd9b0 32% 58%, #4aa3df 58%)"></div>
+            </sc-if>
+          </div>
+        </sc-for>
+      </div>
+      <div style="position: absolute; left: 0; top: 0; width: 1200px; height: 800px; background: repeating-linear-gradient(to bottom, rgba(10, 9, 20, 0.06) 0 2px, transparent 2px 5px); pointer-events: none"></div>
+
+      <div style="position: absolute; left: 18px; top: 18px; display: flex; gap: 8px; align-items: center">
+        <div style="font-family: Silkscreen, monospace; font-size: 13px; color: #fbf6e4; background: rgba(10, 9, 20, 0.82); border: 2px solid #fbf6e4; border-radius: 6px; padding: 5px 10px">ROUTE 1 · (7, 6) · FACING UP</div>
+      </div>
+      <div style="position: absolute; right: 18px; top: 18px; font-family: Silkscreen, monospace; font-size: 13px; color: #fbf6e4; background: rgba(10, 9, 20, 0.82); border: 2px solid #fbf6e4; border-radius: 6px; padding: 5px 10px">1× · 60 FPS · FRAME 412,388</div>
+
+      <sc-if value="{{notThinking}}" hint-placeholder-val="{{true}}">
+        <div style="position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; background: rgba(10, 9, 20, 0.86); border: 3px solid #f2c14e; border-radius: 8px; padding: 8px 16px; color: #fbf6e4">
+          <span style="font-family: Silkscreen, monospace; font-size: 13px; color: #f2c14e">RUNNING</span>
+          <span style="font-family: 'JetBrains Mono', monospace; font-size: 18px; font-weight: 600">walk_to(7, 2)</span>
+          <div style="width: 160px; height: 12px; border: 2px solid #fbf6e4; border-radius: 3px; background: #2a2440">
+            <div style="width: 53%; height: 100%; background: #f2c14e"></div>
+          </div>
+          <span style="font-family: Silkscreen, monospace; font-size: 12px">18 / 34 FRAMES</span>
+        </div>
+      </sc-if>
+      <sc-if value="{{thinking}}" hint-placeholder-val="{{false}}">
+        <div style="position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; background: #fbf6e4; border: 4px solid #2a2440; border-radius: 10px; box-shadow: inset 0 0 0 3px #fbf6e4, inset 0 0 0 5px #e2d6b0, 0 5px 0 #0a0914; padding: 12px 22px">
+          <span style="font-size: 26px; font-weight: 700">QWEN IS THINKING<span class="pk-blink">…</span></span>
+          <span style="font-family: Silkscreen, monospace; font-size: 13px; color: #6b6385">GAME RUNNING · 2.1s</span>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+
+  <!-- RIGHT COLUMN -->
+  <div style="position: absolute; left: 1272px; top: 90px; width: 624px; height: 966px; display: flex; flex-direction: column; gap: 24px">
+
+    <!-- NOW -->
+    <div style="position: relative; height: 150px; box-sizing: border-box; background: #fbf6e4; border: 4px solid #2a2440; border-radius: 10px; box-shadow: inset 0 0 0 3px #fbf6e4, inset 0 0 0 5px #e2d6b0, 0 5px 0 #0a0914; padding: 22px 20px 14px; display: flex; gap: 18px; align-items: center">
+      <div style="position: absolute; top: -16px; left: 16px; background: #e0483e; color: #ffffff; border: 3px solid #2a2440; border-radius: 6px; padding: 2px 10px; font-family: Silkscreen, monospace; font-size: 13px; letter-spacing: 1px">NOW</div>
+      <div style="width: 76px; height: 76px; flex-shrink: 0; background: #2a2440; border-radius: 10px; display: flex; align-items: center; justify-content: center">
+        <div style="display: grid; grid-template-columns: repeat(8, 7px); grid-auto-rows: 7px">
+          <sc-for list="{{pixels}}" as="px" hint-placeholder-count="64">
+            <div style="width: 7px; height: 7px; background: {{px.c}}"></div>
+          </sc-for>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1">
+        <div style="font-family: Silkscreen, monospace; font-size: 12px; color: #6b6385">STEP 1,284 · FREE MOVEMENT · ROUTE 1</div>
+        <sc-if value="{{notThinking}}" hint-placeholder-val="{{true}}">
+          <div style="display: flex; align-items: center; gap: 12px">
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 28px; font-weight: 700">walk_to(7, 2)</span>
+            <span style="font-family: Silkscreen, monospace; font-size: 12px; background: #f2c14e; border: 2px solid #2a2440; border-radius: 4px; padding: 1px 6px">RUNNING</span>
+          </div>
+          <div style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #6b6385">→ {"tool": "walk_to", "x": 7, "y": 2} · 1.6s</div>
+        </sc-if>
+        <sc-if value="{{thinking}}" hint-placeholder-val="{{false}}">
+          <div style="font-size: 30px; font-weight: 700">Thinking<span class="pk-blink">…</span></div>
+          <div style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #6b6385">game running · 2.1s · prompt 768 tokens</div>
+        </sc-if>
+      </div>
+    </div>
+
+    <!-- GOAL AND PLAN -->
+    <div style="position: relative; height: 292px; box-sizing: border-box; background: #fbf6e4; border: 4px solid #2a2440; border-radius: 10px; box-shadow: inset 0 0 0 3px #fbf6e4, inset 0 0 0 5px #e2d6b0, 0 5px 0 #0a0914; padding: 22px 20px 14px; display: flex; flex-direction: column; gap: 10px">
+      <div style="position: absolute; top: -16px; left: 16px; background: #f2c14e; color: #2a2440; border: 3px solid #2a2440; border-radius: 6px; padding: 2px 10px; font-family: Silkscreen, monospace; font-size: 13px; letter-spacing: 1px">GOAL &amp; PLAN</div>
+      <div style="position: absolute; top: 12px; right: 18px; font-family: Silkscreen, monospace; font-size: 11px; color: #6b6385">REPLANNED AT STEP 1,243</div>
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <span style="font-family: Silkscreen, monospace; font-size: 11px; color: #6b6385; width: 74px; flex-shrink: 0">GOAL</span>
+        <span style="font-size: 22px; font-weight: 700">Earn your first gym badge.</span>
+      </div>
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <span style="font-family: Silkscreen, monospace; font-size: 11px; color: #6b6385; width: 74px; flex-shrink: 0">STRATEGY</span>
+        <span style="font-size: 16px; line-height: 1.3">Rival beaten. Follow the path north, find somewhere to heal, and only fight wild battles while HP is above half.</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 2px">
+        <sc-for list="{{subgoals}}" as="s" hint-placeholder-count="4">
+          <div style="display: flex; align-items: center; gap: 10px; background: {{s.rowBg}}; border-radius: 6px; padding: 3px 6px">
+            <div style="width: 20px; height: 20px; flex-shrink: 0; box-sizing: border-box; border: 3px solid #2a2440; border-radius: 4px; background: {{s.iconBg}}; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #2a2440">{{s.icon}}</div>
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 14px; font-weight: 600">{{s.check}}</span>
+            <span style="font-size: 15px; color: #4a4466; flex: 1">{{s.text}}</span>
+            <sc-if value="{{s.hasTag}}" hint-placeholder-val="{{true}}">
+              <span style="font-family: Silkscreen, monospace; font-size: 10px; border: 2px solid #2a2440; border-radius: 4px; padding: 0 5px; background: {{s.tagBg}}">{{s.tag}}</span>
+            </sc-if>
+          </div>
+        </sc-for>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px; margin-top: auto">
+        <span style="font-family: Silkscreen, monospace; font-size: 11px; color: #6b6385; width: 74px; flex-shrink: 0">STEPS 3/6</span>
+        <div style="display: flex; gap: 6px">
+          <sc-for list="{{steps}}" as="p" hint-placeholder-count="6">
+            <div style="width: 30px; height: 18px; box-sizing: border-box; border: 3px solid #2a2440; border-radius: 4px; background: {{p.bg}}"></div>
+          </sc-for>
+        </div>
+        <span style="font-size: 15px; color: #4a4466">3. Walk north past the ledges</span>
+      </div>
+    </div>
+
+    <!-- PARTY -->
+    <div style="position: relative; height: 140px; box-sizing: border-box; background: #fbf6e4; border: 4px solid #2a2440; border-radius: 10px; box-shadow: inset 0 0 0 3px #fbf6e4, inset 0 0 0 5px #e2d6b0, 0 5px 0 #0a0914; padding: 22px 20px 14px; display: flex; flex-direction: column; gap: 10px">
+      <div style="position: absolute; top: -16px; left: 16px; background: #58b04a; color: #2a2440; border: 3px solid #2a2440; border-radius: 6px; padding: 2px 10px; font-family: Silkscreen, monospace; font-size: 13px; letter-spacing: 1px">PARTY</div>
+      <div style="display: flex; align-items: center; gap: 14px">
+        <span style="font-size: 24px; font-weight: 700">BULBASAUR</span>
+        <span style="font-family: Silkscreen, monospace; font-size: 13px">Lv7</span>
+        <div style="display: flex; align-items: center; gap: 6px; flex: 1">
+          <span style="font-family: Silkscreen, monospace; font-size: 11px; background: #2a2440; color: #f2c14e; border-radius: 3px; padding: 1px 5px">HP</span>
+          <div style="flex: 1; height: 14px; box-sizing: border-box; border: 3px solid #2a2440; border-radius: 5px; background: #4a4466; overflow: hidden">
+            <div style="width: 72%; height: 100%; background: linear-gradient(to bottom, #7ee08a 0 35%, #3fbf5f 35%)"></div>
+          </div>
+          <span style="font-family: 'JetBrains Mono', monospace; font-size: 15px; font-weight: 600">18/25</span>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px">
+        <sc-for list="{{moves}}" as="m" hint-placeholder-count="3">
+          <div style="display: flex; gap: 6px; align-items: baseline; border: 2px solid #2a2440; border-radius: 5px; padding: 2px 8px; background: #ffffff">
+            <span style="font-size: 14px; font-weight: 600">{{m.name}}</span>
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #6b6385">{{m.pp}}</span>
+          </div>
+        </sc-for>
+        <div style="flex: 1"></div>
+        <span style="font-family: Silkscreen, monospace; font-size: 11px; color: #6b6385">BADGES</span>
+        <div style="display: flex; gap: 4px">
+          <sc-for list="{{badges}}" as="b" hint-placeholder-count="8">
+            <div style="width: 14px; height: 14px; box-sizing: border-box; border: 2px dashed #8a83a3; border-radius: 50%"></div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+
+    <!-- TEXT READ -->
+    <div style="position: relative; height: 112px; box-sizing: border-box; background: #fbf6e4; border: 4px solid #2a2440; border-radius: 10px; box-shadow: inset 0 0 0 3px #fbf6e4, inset 0 0 0 5px #e2d6b0, 0 5px 0 #0a0914; padding: 22px 20px 12px">
+      <div style="position: absolute; top: -16px; left: 16px; background: #4aa3df; color: #2a2440; border: 3px solid #2a2440; border-radius: 6px; padding: 2px 10px; font-family: Silkscreen, monospace; font-size: 13px; letter-spacing: 1px">TEXT READ</div>
+      <div style="position: absolute; top: 12px; right: 18px; font-family: Silkscreen, monospace; font-size: 11px; color: #6b6385">SIGN · PALLET TOWN · STEP 1,102</div>
+      <div style="font-size: 21px; line-height: 1.3; white-space: pre-line">PALLET TOWN
+Shades of your journey await!</div>
+      <div class="pk-blink" style="position: absolute; right: 20px; bottom: 10px; font-size: 18px; color: #e0483e">▼</div>
+    </div>
+
+    <!-- LAST CALLS -->
+    <div style="position: relative; flex: 1; box-sizing: border-box; background: #fbf6e4; border: 4px solid #2a2440; border-radius: 10px; box-shadow: inset 0 0 0 3px #fbf6e4, inset 0 0 0 5px #e2d6b0, 0 5px 0 #0a0914; padding: 20px 20px 12px; display: flex; flex-direction: column; gap: 3px">
+      <div style="position: absolute; top: -16px; left: 16px; background: #b79cf0; color: #2a2440; border: 3px solid #2a2440; border-radius: 6px; padding: 2px 10px; font-family: Silkscreen, monospace; font-size: 13px; letter-spacing: 1px">LAST CALLS</div>
+      <sc-for list="{{calls}}" as="c" hint-placeholder-count="5">
+        <div style="display: flex; align-items: center; gap: 10px; height: 27px; border-bottom: 2px dotted #e2d6b0">
+          <span style="font-family: Silkscreen, monospace; font-size: 11px; color: #6b6385; width: 44px">{{c.step}}</span>
+          <span style="font-family: 'JetBrains Mono', monospace; font-size: 15px; font-weight: 600; flex: 1">{{c.call}}</span>
+          <span style="font-size: 14px; color: #4a4466">{{c.note}}</span>
+          <span style="font-family: Silkscreen, monospace; font-size: 10px; width: 96px; text-align: center; border: 2px solid #2a2440; border-radius: 4px; padding: 1px 0; background: {{c.chipBg}}; color: {{c.chipFg}}">{{c.chip}}</span>
+        </div>
+      </sc-for>
+    </div>
+  </div>
+
+  <!-- JOURNEY -->
+  <div style="position: absolute; left: 24px; top: 922px; width: 820px; height: 134px; box-sizing: border-box; background: #fbf6e4; border: 4px solid #2a2440; border-radius: 10px; box-shadow: inset 0 0 0 3px #fbf6e4, inset 0 0 0 5px #e2d6b0, 0 5px 0 #0a0914; padding: 18px 16px 8px">
+    <div style="position: absolute; top: -16px; left: 16px; background: #f2c14e; color: #2a2440; border: 3px solid #2a2440; border-radius: 6px; padding: 2px 10px; font-family: Silkscreen, monospace; font-size: 13px; letter-spacing: 1px">JOURNEY · C7 OF C14</div>
+    <div style="position: relative; width: 780px; height: 96px">
+      <div style="position: absolute; left: 26px; top: 29px; width: 728px; height: 4px; background: repeating-linear-gradient(to right, #8a83a3 0 8px, transparent 8px 14px)"></div>
+      <div style="position: absolute; left: 26px; top: 28px; width: 364px; height: 6px; background: #58b04a; border-top: 1px solid #2a2440; border-bottom: 1px solid #2a2440; box-sizing: border-box"></div>
+      <div style="position: relative; display: flex; justify-content: space-between">
+        <sc-for list="{{stops}}" as="st" hint-placeholder-count="15">
+          <div style="width: 52px; display: flex; flex-direction: column; align-items: center; gap: 3px">
+            <div style="height: 14px; display: flex; align-items: center">
+              <sc-if value="{{st.hasH}}" hint-placeholder-val="{{false}}">
+                <span style="font-family: Silkscreen, monospace; font-size: 10px; background: #2a2440; color: #f2c14e; border-radius: 3px; padding: 0 4px; line-height: 14px">{{st.h}}</span>
+              </sc-if>
+            </div>
+            <div style="width: 26px; height: 26px; box-sizing: border-box; border: 3px {{st.borderStyle}} #2a2440; border-radius: 50%; background: {{st.bg}}; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: #2a2440">{{st.mark}}</div>
+            <div style="font-family: Silkscreen, monospace; font-size: 10px; line-height: 1.15; text-align: center; color: {{st.labelColor}}">{{st.label}}</div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAP MEMORY -->
+  <div style="position: absolute; left: 868px; top: 922px; width: 380px; height: 134px; box-sizing: border-box; background: #fbf6e4; border: 4px solid #2a2440; border-radius: 10px; box-shadow: inset 0 0 0 3px #fbf6e4, inset 0 0 0 5px #e2d6b0, 0 5px 0 #0a0914; padding: 20px 16px 10px; display: flex; gap: 14px">
+    <div style="position: absolute; top: -16px; left: 16px; background: #4aa3df; color: #2a2440; border: 3px solid #2a2440; border-radius: 6px; padding: 2px 10px; font-family: Silkscreen, monospace; font-size: 13px; letter-spacing: 1px">MAP MEMORY · 31% SEEN</div>
+    <div style="display: grid; grid-template-columns: repeat(24, 8px); grid-auto-rows: 8px; gap: 1px; padding: 3px; background: #2a2440; border-radius: 4px; align-self: flex-start">
+      <sc-for list="{{mini}}" as="mc" hint-placeholder-count="240">
+        <div style="width: 8px; height: 8px; background: {{mc.c}}"></div>
+      </sc-for>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; align-content: start; font-family: Silkscreen, monospace; font-size: 10px; color: #2a2440">
+      <sc-for list="{{legend}}" as="lg" hint-placeholder-count="6">
+        <div style="display: flex; align-items: center; gap: 4px"><span style="width: 9px; height: 9px; border: 1px solid #2a2440; background: {{lg.c}}"></span>{{lg.label}}</div>
+      </sc-for>
+    </div>
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"thinking":{"editor":"boolean","default":false},"$preview":{"width":1920,"height":1080}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const thinking = this.props.thinking ?? false;
+
+    const TILE = {
+      '.': 'radial-gradient(#7fc25a 2px, transparent 3px) 0 0 / 20px 20px, #93d36c',
+      'p': 'radial-gradient(#d9c27f 2px, transparent 3px) 0 0 / 16px 16px, #ecd9a0',
+      'G': 'repeating-linear-gradient(115deg, #3d8a2f 0 6px, transparent 6px 14px), repeating-linear-gradient(65deg, #62b54d 0 5px, transparent 5px 16px), #4c9c3c',
+      'T': 'radial-gradient(circle at 50% 42%, #4a9a4c 0 16px, #3a823f 17px 26px, #25602e 27px 32px, #1b3f22 33px 36px, transparent 37px), linear-gradient(to right, transparent 34px, #6b4426 34px 46px, transparent 46px) 0 56px / 80px 24px no-repeat, #93d36c',
+      'L': 'linear-gradient(to bottom, #93d36c 0 56%, #2a2440 56% 60%, #c79b52 60% 78%, #93d36c 78%)',
+      'F': 'radial-gradient(circle, #fff7e0 0 4px, #e0483e 5px 8px, transparent 9px) 0 0 / 40px 40px, radial-gradient(circle, #fff7e0 0 4px, #f2c14e 5px 8px, transparent 9px) 20px 20px / 40px 40px, #93d36c',
+      'S': 'linear-gradient(#6b4426, #6b4426) 36px 44px / 8px 28px no-repeat, linear-gradient(#a8743f, #a8743f) 14px 14px / 52px 30px no-repeat, linear-gradient(#2a2440, #2a2440) 10px 10px / 60px 38px no-repeat, #93d36c'
+    };
+    const MAP = [
+      'TTTTTTpppTTTTTT',
+      'TGGGTTpppTGGGGT',
+      'TGGGG.ppp.GGGGT',
+      'TGGGG.ppp..GGGT',
+      'T....Fppp.....T',
+      'LLLLLLpppLLLLLL',
+      'T.....pppF....T',
+      'TF....ppp...GGT',
+      'TT..S.ppp..GGGT',
+      'TTTTTTpppTTTTTT'
+    ];
+    const tiles = [];
+    MAP.forEach((row, y) => row.split('').forEach((ch, x) => {
+      tiles.push({ bg: TILE[ch] || TILE['.'], player: x === 7 && y === 6, npc: x === 10 && y === 4 });
+    }));
+
+    const MINI_C = { '?': '#3b3660', '#': '#2f6b35', '.': '#f3e9c6', 'G': '#5aa845', 'P': '#e0483e', 'D': '#f2c14e', 'N': '#4aa3df' };
+    const MINI = [
+      '????????##...##',
+      '???????#GG...GG#',
+      '??????##GG...GGG#',
+      '?????#..GG...GGG.#',
+      '????#....N.....G..#',
+      '????#####...#######',
+      '????#.....P....GG.#',
+      '????#.G.......GGG.#',
+      '????##..#.....GG..#',
+      '?????######DDD######'
+    ];
+    const mini = [];
+    MINI.forEach((row) => row.padEnd(24, '?').slice(0, 24).split('').forEach((ch) => mini.push({ c: MINI_C[ch] })));
+    const legend = [
+      { label: 'YOU', c: MINI_C.P }, { label: 'SEEN', c: MINI_C['.'] },
+      { label: 'WALL', c: MINI_C['#'] }, { label: 'GRASS', c: MINI_C.G },
+      { label: 'EXIT', c: MINI_C.D }, { label: 'NPC', c: MINI_C.N },
+      { label: 'UNSEEN', c: MINI_C['?'] }
+    ];
+
+    const PX_C = { '.': 'transparent', 'g': '#f2c14e', 'k': '#fbf6e4', 'b': '#4aa3df', 'w': '#2a2440' };
+    const BOT = ['...gg...', '...kk...', '.kkkkkk.', 'kbbbbbbk', 'kbwbbwbk', 'kbbbbbbk', 'kbbwwbbk', '.kkkkkk.'];
+    const pixels = [];
+    BOT.forEach((row) => row.split('').forEach((ch) => pixels.push({ c: PX_C[ch] })));
+
+    const names = ['BED', 'DOWN STAIRS', 'OUT SIDE', 'LAB', 'STARTER', 'RIVAL', 'LEAVE LAB', 'ROUTE 1', 'VIRIDIAN', 'HEAL', 'FOREST', 'ROUTE 2', 'PEWTER', 'GYM', 'BADGE'];
+    const H = { 4: 'H1', 5: 'H2', 8: 'H3', 12: 'H4', 14: 'H5' };
+    const current = 7;
+    const stops = names.map((label, i) => {
+      const done = i < current;
+      const now = i === current;
+      return {
+        label,
+        h: H[i] || '',
+        hasH: Boolean(H[i]),
+        bg: done ? '#58b04a' : (now ? '#f2c14e' : '#fbf6e4'),
+        mark: done ? '✓' : (now ? '▶' : ''),
+        borderStyle: done || now ? 'solid' : 'dashed',
+        labelColor: done || now ? '#2a2440' : '#6b6385'
+      };
+    });
+
+    const subgoals = [
+      { icon: '✓', iconBg: '#58b04a', check: 'battle_won', text: 'rival in the lab', rowBg: 'transparent', hasTag: true, tag: 'DONE', tagBg: '#58b04a' },
+      { icon: '▶', iconBg: '#f2c14e', check: 'reach_new_map', text: 'north of Route 1', rowBg: '#fff0c2', hasTag: true, tag: 'NOW', tagBg: '#f2c14e' },
+      { icon: '', iconBg: '#fbf6e4', check: 'party_hp_full', text: 'at the next place to heal', rowBg: 'transparent', hasTag: false, tag: '', tagBg: '#fbf6e4' },
+      { icon: '◇', iconBg: '#e9e0ff', check: 'advisory', text: 'catch a second Pokémon if I find balls', rowBg: 'transparent', hasTag: true, tag: 'ADVISORY', tagBg: '#e9e0ff' }
+    ];
+    const steps = [0, 1, 2, 3, 4, 5].map((i) => ({ bg: i < 2 ? '#58b04a' : (i === 2 ? '#f2c14e' : '#fbf6e4') }));
+
+    const moves = [
+      { name: 'TACKLE', pp: '31/35' },
+      { name: 'GROWL', pp: '38/40' },
+      { name: 'LEECH SEED', pp: '10/10' }
+    ];
+    const badges = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ i }));
+
+    const calls = [
+      { step: '1284', call: 'walk_to(7, 2)', note: '18/34 frames', chip: 'RUNNING', chipBg: '#f2c14e', chipFg: '#2a2440' },
+      { step: '1283', call: 'run()', note: 'got away safely', chip: 'OK', chipBg: '#58b04a', chipFg: '#2a2440' },
+      { step: '1282', call: 'walk_to(7, 6)', note: 'wild PIDGEY', chip: 'INTERRUPTED', chipBg: '#4aa3df', chipFg: '#2a2440' },
+      { step: '1276', call: 'walk_to(3, 0)', note: 'tile not seen yet', chip: 'ERROR', chipBg: '#e0483e', chipFg: '#ffffff' },
+      { step: '1243', call: '▲ replan', note: 'subgoal done', chip: 'TRIGGER', chipBg: '#b79cf0', chipFg: '#2a2440' }
+    ];
+
+    return { thinking, notThinking: !thinking, tiles, mini, legend, pixels, stops, subgoals, steps, moves, badges, calls };
+  }
+}
+</script>
+</body>
+</html>

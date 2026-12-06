@@ -1,25 +1,25 @@
-H5 route feed: PASS
+H5 route feed: FAIL
 route_rows: 1394
 skipped: {'checkpoint': 21, 'load_state': 1, 'route_end': 1}
 fed_calls: 1371
 runner_steps: 1371
-auto_text: 594
+auto_text: 242
 raw_waits_holds_a: 649
 executor_face: 13
 action_calls: 192
-planner_calls: 38
-model_calls_needed: 230
+planner_calls: 0
+model_calls_needed: 192
 model_calls_made: 0
 model_tokens_in: 0
 model_tokens_out: 0
-rendered_prompts: 815
-rendered_prompt_tokens: 559418
-final_map: Pewter Gym
-final_position: [6, 6]
-final_level: 14
-final_hp: 38
+rendered_prompts: 1129
+rendered_prompt_tokens: 1203718
+final_map: Viridian City
+final_position: [22, 12]
+final_level: 6
+final_hp: 22
 original_ram: 8b6b57c1d727bc107e0212ce70c5e4e71574877a45706e77972d26ee322fff2a
-runner_ram: 8b6b57c1d727bc107e0212ce70c5e4e71574877a45706e77972d26ee322fff2a
-checks: {'rows': True, 'fed': True, 'hash': True, 'action_calls': True, 'model_calls': True, 'model_tokens': True, 'rendered_prompts': True}
+runner_ram: 52d8e96d2ed8b83df5dfb48720aa45cea6959a3eb1e2a9cc309783689431d6e6
+checks: {'rows': True, 'fed': True, 'hash': False, 'action_calls': True, 'model_calls': True, 'model_tokens': True, 'rendered_prompts': True}
 run_log: <repo>/states/runner_check/route_steps.jsonl
 manifest: <repo>/states/runner_check/route_manifest.json

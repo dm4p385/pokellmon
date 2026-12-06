@@ -28,6 +28,32 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 ## Entries
 
+## 2026-12-03: A2 follow-up fixes (written by Claude, acting as implementer at the user's request)
+
+**Status:** partly done (A2 still open: see the last lines)
+
+**What I did:**
+1. **Planner rejections.** The "waiting for the planner" stall was the planner being called and rejected every step without a trace. Rejected calls now go on the step row (`planner_raw`, `planner_rejected`, `planner_first_raw`, `planner_first_rejected`), count as model calls (2 with the repair retry) and tokens, and stop the run after 3 rejected calls in a row (`MAX_PLANNER_REJECTS_IN_ROW`). The old rule compared the first 80 characters, so sampled replies never tripped it; the 1.04M-step `runner_check/scenario.jsonl` (10.7 GB, deleted with the user's OK) came from this.
+2. **Door name leak.** `world.warp_destination_name` named every destination in `MAPS`, visited or not. Now visited only.
+3. **Decision #5 restored.** The WIP amend let a place target name another map and routed it through whichever exit leads there (hidden destination). Reverted to the handoff: cross-map place targets are refused.
+4. **Prompt.** Removed the literal `clue="C3"` example (the model copied it, `seed1d` step 6) and the 0.9 "say why" / "current intent" wording. `PROMPT_VERSION` unchanged (`0.10-provisional`).
+5. **A3 arrival marker** now shows on the CHECKLIST (`· you came out of here`), matched to the warp back to the source map nearest the player.
+6. **F2 false dialogue.** After a door warp the text byte at `0x02021849` stays nonzero for up to 17 frames with no box (measured). `settle_after_warp` now waits up to 120 frames and treats text as real only after 30 frames in a row. The step also re-reads the screen after a planner call, since the game clock ran meanwhile. Replays pick the settle from the new manifest field `warp_settle`; older logs keep the old 12-frame settle.
+7. **F3.** `explore()` stops before a door, stairs or arrow warp (path BFS already avoided them).
+8. Free-movement rows now log `planner_idle_frames`.
+
+**What I verified:** each check script run on its own, since `check_all` refuses uncommitted code: all pass. New checks in `target_check` (varied rejections stop at 3; rejected calls logged and counted; no unvisited map name in fresh bedroom/Pallet prompts, red against the old leak; arrival marker on the stairs and moving with the player; door flicker settles to free; real box survives) and `nav_check` (`explore_skips_warps`). Baseline on unmodified `828255e`: `prompt_check`, `live_check`, `steering_check` and `llm_check` already failed there (stale 0.9 assertions: intent argument, free executor tools, fixed `N1`/`N2` labels); I updated them to the 0.10 contract.
+
+**What I guessed or did not verify:** the 17-frame flicker was measured on the house and Pallet Town doors only. Why each `seed1b` reply was rejected is still unknown (it was only printed to stdout). No live run.
+
+**Surprises:** the 9B Step 1 run picked Oak's lab from the leaked door label, so the Step 1 C3 results were helped by the leak.
+
+**Decisions I need from the user:** commit these changes so `check_all` can run (the gate refuses uncommitted code).
+
+**Files changed:** `src/pokellmon/runner.py`, `llm.py`, `output.py`, `prompts.py`, `target.py`, `world.py`, `navigation.py`; `spike/target_check.py`, `nav_check.py`, `runner_check.py`, `llm_check.py`, `steering_check.py`, `prompt_check.py`, `live_check.py`, `live_replay.py`, `planner_bench.py`.
+
+**Still open in A2:** F4 counter talk (the logged failures were not counters), C1 full-print capture unverified, `conversation_id`, `harness_error_rate`.
+
 ## 2026-12-01: harness step 1 (doors, pathing, clues, E targets, retries)
 
 **Status:** done

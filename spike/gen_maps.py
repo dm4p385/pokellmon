@@ -25,6 +25,23 @@ NAMES = [
     "CeladonCity_Condominiums_1F", "CeladonCity_Condominiums_2F",
     "CeladonCity_Condominiums_3F", "CeladonCity_Condominiums_Roof",
     "Route7",
+    # Every other map reachable before Brock, so no building is a dead end.
+    "PalletTown_RivalsHouse",
+    "ViridianCity_House",
+    "ViridianCity_Gym",
+    "ViridianCity_School",
+    "ViridianCity_PokemonCenter_2F",
+    "PewterCity_Museum_1F",
+    "PewterCity_Museum_2F",
+    "PewterCity_Mart",
+    "PewterCity_House1",
+    "PewterCity_House2",
+    "PewterCity_PokemonCenter_2F",
+    "Route2_House",
+    "Route2_EastBuilding",
+    "Route22",
+    "Route22_NorthEntrance",
+    "Route3",
 ]
 
 GRASS_BEHAVIORS = {0x02}  # MB_TALL_GRASS
@@ -53,6 +70,22 @@ FRIENDLY = {
     "CeladonCity_Condominiums_3F": "Celadon Condominiums 3F",
     "CeladonCity_Condominiums_Roof": "Celadon Condominiums Roof",
     "Route7": "Route 7",
+    "PalletTown_RivalsHouse": "Rival's house",
+    "ViridianCity_House": "Viridian City house",
+    "ViridianCity_Gym": "Viridian Gym",
+    "ViridianCity_School": "Viridian City school",
+    "ViridianCity_PokemonCenter_2F": "Viridian City Pokemon Center 2F",
+    "PewterCity_Museum_1F": "Pewter Museum 1F",
+    "PewterCity_Museum_2F": "Pewter Museum 2F",
+    "PewterCity_Mart": "Pewter City Mart",
+    "PewterCity_House1": "Pewter City house 1",
+    "PewterCity_House2": "Pewter City house 2",
+    "PewterCity_PokemonCenter_2F": "Pewter City Pokemon Center 2F",
+    "Route2_House": "Route 2 house",
+    "Route2_EastBuilding": "Route 2 east building",
+    "Route22": "Route 22",
+    "Route22_NorthEntrance": "Route 22 north gate",
+    "Route3": "Route 3",
 }
 
 
@@ -201,6 +234,11 @@ def main() -> None:
         '"""Generated from pret map JSON and map.bin by spike/gen_maps.py. Do not edit."""',
         "",
         "import re",
+        "",
+        "# Known map-edge connections whose destination is water and whose early map",
+        "# data is not in MAPS. Pallet Town's south edge is Route 21 (the sea); the",
+        "# game blocks it, so it is a fact, not an exit.",
+        'WATER_CONNECTIONS = {((3, 0), "down"): "Route 21"}',
         "",
         "MAPS = {",
     ]

@@ -157,7 +157,7 @@ def parse_map(obs: Observation) -> MapView | None:
             continue
         if line.startswith("exits: "):
             for item in line[len("exits: "):].split("; "):
-                warp = re.match(r"^warp \((\d+), (\d+)\) -> (.+)$", item)
+                warp = re.match(r"^D\d+ \((\d+), (\d+)\) -> (.+)$", item)
                 if warp:
                     exits.append(ExitView("warp", warp.group(3),
                                           tile=(int(warp.group(1)),

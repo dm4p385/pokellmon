@@ -109,16 +109,19 @@ def loop_rule(check: Check) -> None:
 def talk_memory(check: Check, emu: Emu) -> None:
     state = state_of(emu, "world_oldman")
     world = WorldMemory().update(state, 0)
-    world.record_talk(state, "N1", "Oh, Grandpa! Don't be silly.")
+    # NPC labels are the game's object IDs (A1), so read them from the map.
+    first, second = sorted(item["label"] for item in world.points(state)
+                           if item["kind"] == "npc")[:2]
+    world.record_talk(state, first, "Oh, Grandpa! Don't be silly.")
     restored = WorldMemory.from_dict(world.to_dict())
-    info = restored.talk_info(state, "N1")
+    info = restored.talk_info(state, first)
     check.add("talk survives save/load", info["count"] == 1
               and info["last"].startswith("Oh, Grandpa!"), f"{info}")
     obs = Observation.from_state(state, restored, Journal(), 1)
-    line = next((item for item in obs.points if item.startswith("N1")), "")
+    line = next((item for item in obs.points if item.startswith(first)), "")
     check.add("talk shown in POINTS", "talked 1x" in line, line)
 
-    world.record_talk(state, "N2", "MOM: Hello there, dear.")
+    world.record_talk(state, second, "MOM: Hello there, dear.")
     from pokellmon.target import checklist_lines
     named = checklist_lines(state, world)
     mom = next((item for item in named if "MOM" in item), "")
@@ -127,16 +130,16 @@ def talk_memory(check: Check, emu: Emu) -> None:
     check.add("speaker survives save/load",
               any("MOM" in item for item in checklist_lines(state, restored2)),
               "")
-    world.record_talk(state, "N1", "plain text with no prefix")
+    world.record_talk(state, first, "plain text with no prefix")
     n1 = next((item for item in checklist_lines(state, world)
-               if item.startswith("N1")), "")
+               if item.startswith(first)), "")
     check.add("no invented speaker", "·" not in n1.split("talked")[0], n1)
 
     nav = Navigator(emu, restored)
     nav.walk_to(21, 12)
     state = read_state(emu)
     result = nav.walk_to(20, 12)
-    check.add("occupant named", "occupied by N1" in result, result)
+    check.add("occupant named", f"occupied by {first}" in result or f"occupied by {second}" in result, result)
 
 
 def stalls(check: Check, emu: Emu) -> None:
@@ -184,13 +187,92 @@ def clues(check: Check, emu: Emu) -> None:
                   text_page=2)
     journal.add(first, 1)
     journal.add(second, 2)
+    journal.add(dict(base, situation="free", text=None, text_active=False), 3)
     clue = journal.clues[-1]["text"] if journal.clues else ""
     check.add("clue keeps both pages", "parcel" in clue and "next door" in clue,
               clue)
-    check.add("clue is not truncated", len(clue) > 50, f"len={len(clue)}")
+    check.add("one clue per conversation", journal.clue_lines() == [
+        'C1 [Pallet Town] no speaker: "MOM: Take this parcel to PROF. OAK '
+        'PROF. OAK, next door, is waiting for it."'], f"{journal.clue_lines()}")
     restored = Journal.from_dict(journal.to_dict())
     check.add("clue survives save/load",
               restored.clues[-1]["text"] == clue, "")
+    journal.add(first, 4)
+    journal.add(dict(base, situation="free", text=None, text_active=False), 5)
+    check.add("a shorter repeat counts as seen, not a new clue",
+              len(journal.clues) == 1 and journal.clues[0].get("seen") == 2,
+              f"{journal.clue_lines()}")
+    # Two Pallet signs read "AAAAAAA's house": the second must show as read.
+    signs = Journal()
+    sign_text = dict(base, text="AAAAAAA's house", text_page=1)
+    for step, speaker in ((1, "sign S1"), (3, "sign S4")):
+        signs.conversation_speaker = speaker
+        signs.add(sign_text, step)
+        signs.add(dict(base, situation="free", text=None, text_active=False),
+                  step + 1)
+    pc = Journal()
+    pc.conversation_speaker = "sign S1"
+    pc.add(dict(base, text="AAAAAAA booted up the PC.", text_page=1), 1)
+    pc.add(dict(base, situation="menu", text=None, text_active=False), 2)
+    check.add("a prompt that opens a menu is read, not a clue",
+              pc.clues == [] and len(pc.finished) == 1,
+              f"clues={pc.clues} finished={pc.finished}")
+    check.add("same words from a second source list both sources",
+              signs.clue_lines() == ['C1 [Pallet Town] sign S1, sign S4: '
+                                     '"AAAAAAA\'s house" (seen 2x)'],
+              f"{signs.clue_lines()}")
+
+    # Real game: MOM on 1F, then the 2F notice opened by walking into it.
+    calls = (['go_to("D1")', 'talk_to("N1")'] + ['advance()'] * 6
+             + ['go_to("D4")', 'go_to("S3")', 'go_to("S3")']
+             + ['advance()'] * 4 + ['face("down")'])
+    runner = Runner(emu, ScriptedPolicy(calls),
+                    RunConfig(policy_name="scripted", max_steps=len(calls) + 2,
+                              store_prompts=False))
+    runner.load_start("bedroom")
+    runner.run()
+    lines = runner.journal.clue_lines()
+    mom = ('C1 [Player\'s house 1F] person N1: "MOM: ...Right.\n'
+           'All boys leave home someday.\nIt said so on TV. Oh, yes. PROF. OAK, '
+           'next door, was\nlooking for you."')
+    sign = ('C2 [Player\'s house 2F] sign S3: "It\'s a posted notice... '
+            'If you\'re confused, ask for HELP!\nPress the L or R Button!"')
+    check.add("house clues: whole pages, one per conversation, right speaker",
+              lines == [mom, sign], f"{lines}")
+    # Talk and read memory come from the same finished conversations.
+    down = (4, 0)
+    up = (4, 1)
+    mom_talk = runner.world.talks.get(down, {}).get("N1", {})
+    check.add("talk memory keeps the whole conversation",
+              mom_talk.get("count") == 1 and mom_talk.get("last", "").endswith(
+                  "looking for you."), f"{mom_talk}")
+    check.add("a sign opened by go_to counts as read",
+              runner.world.reads.get(up, {}).get("S3") == 1,
+              f"{runner.world.reads}")
+
+
+def text_ready(check: Check, emu: Emu) -> None:
+    """A page counts as ready only once the printer stops typing it."""
+    runner = Runner(emu, ScriptedPolicy(['go_to("D1")', 'talk_to("N1")']),
+                    RunConfig(policy_name="scripted", max_steps=2,
+                              store_prompts=False))
+    runner.load_start("bedroom")
+    for _ in range(2):
+        runner._step_once()
+    ready = []
+    for frame in range(1500):
+        state = read_state(emu)
+        if state["situation"] == "free":
+            break
+        if state["text_ready"] and state["text"] and state["text"] not in ready:
+            ready.append(state["text"])
+        if frame % 120 == 119:
+            emu.press("a")
+        else:
+            emu.step(1)
+    check.add("no ready page is half typed",
+              bool(ready) and all(text.endswith((".", "!", "?"))
+                                  for text in ready), f"{ready}")
 
 
 def drift(check: Check, emu: Emu) -> None:
@@ -293,6 +375,7 @@ def main() -> None:
     talk_memory(check, emu)
     drift(check, emu)
     clues(check, emu)
+    text_ready(check, emu)
     print(f"window={LOOP_WINDOW} tiles={LOOP_TILES} talk={TALK_REPEAT}")
     print("H10 steering:", "PASS" if check.ok else "FAIL")
     if not check.ok:

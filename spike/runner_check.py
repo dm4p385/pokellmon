@@ -88,6 +88,10 @@ class TargetPolicy(ScriptedPolicy):
             {"label": "Route 1", "kind": "place", "tile": None,
              "direction": None, "frontier": [], "place": "Route 1",
              "intent": "leave Viridian and head north"},
+            # The "new text" call after the parcel keeps the same target.
+            {"label": "Route 1", "kind": "place", "tile": None,
+             "direction": None, "frontier": [], "place": "Route 1",
+             "intent": "leave Viridian and head north"},
             {"label": "Viridian City", "kind": "place", "tile": None,
              "direction": None, "frontier": [], "place": "Viridian City",
              "intent": "return to Viridian"},
@@ -167,9 +171,9 @@ def check_run(emu: Emu) -> tuple[bool, dict, list[dict]]:
         and not summary["stalled"])
     ok = (summary["steps"] == 18 and auto_rows == 13
           and summary["model_calls"] == 0
-          and summary["model_calls_needed"] == 5 + planner_calls
+          and summary["model_calls_needed"] == 5 + summary["planner_calls"]
           and summary["tokens_in"] == 0 and summary["tokens_out"] == 0
-          and summary["rendered_prompts"] == 5 + planner_calls
+          and summary["rendered_prompts"] == 5 + summary["planner_calls"]
           and summary["rendered_prompt_tokens"] > 0
           and triggers_ok
           and summary["final_map"] == "Viridian City"
@@ -326,6 +330,16 @@ def check_progress_events() -> bool:
         good = found is not None
         ok = ok and good
         print(f"  {label:16} -> {found} ok={good}")
+    # The game's own outcome wins over HP: the rival battle in Oak's lab heals
+    # the party after a loss (deepseek_flash_v030 step 243 logged "won").
+    for label, code, wanted in (("healed loss", 2, "lost"), ("won", 1, "won"),
+                                ("ran", 4, "ran"), ("caught", 7, "caught")):
+        events = progress_events(fight_before, base_state(battle_outcome=code))
+        found = next((event["result"] for event in events
+                      if event["type"] == "battle_result"), None)
+        good = found == wanted
+        ok = ok and good
+        print(f"  outcome {label:11} -> {found} ok={good}")
     return ok
 
 

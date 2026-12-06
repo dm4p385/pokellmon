@@ -70,8 +70,11 @@ def main() -> None:
     policy = ScriptedPolicy(calls, plan)
     runner = Runner(
         emu, policy,
+        # The reference route was recorded with the old post-warp settle;
+        # replaying it frame for frame needs that settle.
         RunConfig(policy_name="route", max_model_calls=10_000,
-                  max_tokens=10_000_000, store_prompts=False),
+                  max_tokens=10_000_000, store_prompts=False,
+                  warp_settle=""),
         log_path=RUN_DIR / "route_steps.jsonl",
         manifest_path=RUN_DIR / "route_manifest.json",
         initial_plan=plan)

@@ -177,6 +177,8 @@ def _check_arg(tool: str, position: int, arg, param: dict) -> str | None:
     return None
 
 
+SCREEN_WAY = {"north": "up", "south": "down", "west": "left", "east": "right"}
+
 def validate_tool_call(text: str, *, situation: str, offered: list[str],
                        state: dict | None = None, world=None):
     """Return ``(ToolCall, None)`` or ``(None, 'error: ...')``."""
@@ -204,6 +206,11 @@ def validate_tool_call(text: str, *, situation: str, offered: list[str],
                     else f"{len(required)} or {len(params)}")
         return None, (f"error: {call.name} expects {expected} arguments "
                       f"({_describe(spec)}), got {got}")
+    # CHECKLIST labels speak in compass words; the map's north is screen up.
+    call.args = [SCREEN_WAY.get(arg.lower(), arg)
+                 if isinstance(arg, str) and param["type"] == "choice"
+                 and "up" in param["choices"] else arg
+                 for arg, param in zip(call.args, params)]
     for position, (arg, param) in enumerate(zip(call.args, params), 1):
         problem = _check_arg(call.name, position, arg, param)
         if problem:
@@ -386,9 +393,8 @@ def target_menu(labels: dict[str, str], named: set[str] | None = None) -> str:
     for kind in ("npc", "sign", "door", "exit", "region"):
         if kind in groups:
             parts.append(f"{KIND_WORDS[kind]}: " + ", ".join(sorted(groups[kind])))
-    places = sorted(named or [])
-    if places:
-        parts.append("places: " + ", ".join(places))
+    # Places are never offered: another map is reached through its door or
+    # edge, and the current map is already reached.
     return "; ".join(parts) or "none"
 
 
@@ -479,12 +485,18 @@ def validate_set_target(text: str, *, points: list[dict],
 
 
 OBJECTIVE_MAX = 200
-OBJECTIVE_TRIGGER = ("the objective can only change after a new clue, a new "
-                     "map, a flag, item or party change, or 3 targets "
-                     "without progress")
 OBJECTIVE_CALL = re.compile(
     r'^set_objective\(\s*"([^"]+)"(?:\s*,\s*clue\s*=\s*"?([A-Za-z0-9]+)"?)?'
     r'\s*\)$')
+
+
+NOTE_MAX = 160
+PLAN_MAX = 3  # labels in one set_target: this target and up to two next ones
+SAID_MAX = 160
+# note("..."), and the forms the model writes after the NOTES header:
+# NOTES("..."), NOTES: ..., NOTE ... (any case).
+NOTE_CALL = re.compile(r'^notes?\b\s*(?:\(\s*["\']?(.*?)["\']?\s*\)|:?\s*(.*))$',
+                       re.IGNORECASE)
 
 
 def _planner_lines(text: str) -> list[str]:
@@ -502,13 +514,25 @@ def resolve_target(label: str, *, points: list[dict],
                    done: dict[str, str] | None = None,
                    exhausted: dict[str, str] | None = None,
                    current_map: str = "",
-                   done_places: set[str] | None = None,
-                   place_links: dict[str, list[str]] | None = None):
+                   done_places: set[str] | None = None):
     """Resolve one label/place with every refusal; no intent involved."""
     label = str(label).strip()
+    # TARGET HISTORY writes label@map; on that same map it names the label.
+    base, _, where = label.partition("@")
+    if where and where.strip().upper() == current_map.strip().upper():
+        label = base.strip()
     kinds = {item["label"].upper(): item for item in points}
     item = kinds.get(label.upper())
-    kinds_by = {key: value["kind"] for key, value in kinds.items()}
+    # The menu offers only targets that would be accepted now.
+    refused = set(done or {}) | set(exhausted or {}) | set(failed or ())
+    kinds_by = {key: value["kind"] for key, value in kinds.items()
+                if value["label"] not in refused}
+    named = set(named or ()) - set(done_places or ())
+    if current_map:
+        # Only the current map can be a place target: another place is
+        # reached through the door or edge that leads there.
+        named = {name for name in named
+                 if name.strip().upper() == current_map.strip().upper()}
     if item is not None:
         if done and item["label"] in done:
             return None, (f"error: {item['label']} is already done in this "
@@ -536,21 +560,22 @@ def resolve_target(label: str, *, points: list[dict],
                 "place": None}, None
     places = {name.strip().upper(): name for name in (named or [])}
     chosen = places.get(label.upper())
-    if chosen is None:
-        return None, (f"error: {label!r} is not a target here; use a "
-                      "CHECKLIST label or a place the game has named. Valid "
+    if chosen is None and current_map \
+            and label.upper() == current_map.strip().upper():
+        return None, (f"error: you are already in {current_map}. Valid "
                       "targets now: " + target_menu(kinds_by, named))
-    if current_map and chosen.strip().upper() != current_map.strip().upper():
-        links = (place_links or {}).get(chosen, [])
-        if len(links) == 1:
-            return {"label": chosen, "kind": "place", "tile": None,
-                    "direction": None, "frontier": [], "place": chosen,
-                    "via": links[0]}, None
-        if len(links) > 1:
-            return None, (f"error: {chosen} can be reached by more than one "
-                          f"exit here ({', '.join(sorted(links))}); name the "
-                          "door or edge you want")
-        return None, f"error: no door or edge on this map leads to {chosen}"
+    if chosen is None:
+        leads = sorted(point["label"] for point in points
+                       if point["label"] not in refused
+                       and str(point.get("text", "")).upper()
+                       .endswith(f"-> {label.upper()}"))
+        if leads:
+            return None, (f"error: {label!r} is not on this map; "
+                          f"{', '.join(leads)} leads there. Valid targets "
+                          "now: " + target_menu(kinds_by, named))
+        return None, (f"error: {label!r} is not a target here; use a "
+                      "CHECKLIST label. Valid targets now: "
+                      + target_menu(kinds_by, named))
     if done_places and chosen in done_places:
         return None, (f"error: {chosen} is already done in this map visit; "
                       "choose another target. Valid targets now: "
@@ -566,41 +591,59 @@ def resolve_target(label: str, *, points: list[dict],
 def validate_planner_reply(
         text: str, *, points: list[dict], named: set[str] | None = None,
         failed: set[str] | None = None, done: dict[str, str] | None = None,
-        exhausted: dict[str, str] | None = None, allow_objective: bool = False,
-        objective_text: str = "", clues: list[dict] | None = None,
+        exhausted: dict[str, str] | None = None, objective_text: str = "", clues: list[dict] | None = None,
         texts: list[str] | None = None, visited_maps: list[str] | None = None,
-        current_map: str = "", done_places: set[str] | None = None,
-        place_links: dict[str, list[str]] | None = None
+        current_map: str = "", done_places: set[str] | None = None
         ) -> tuple[dict | None, str]:
-    """Return ({objective, target}, None) or (None, error)."""
+    """Return ({note, objective, objective_error, target, queued, said},
+    None) or (None, error).
+
+    ``queued`` holds the labels after the first, as written: each is resolved
+    later, on the map the player is on when the one before it ends.
+    ``said`` is the reply's first line that is not a call.
+    """
     from .grounding import validate_objective
     lines = _planner_lines(text)
     # The model may explain itself in prose. Keep only tool-call lines, and
     # tolerate a trailing semicolon/period after the call.
     tool_lines = []
+    said = ""
     for line in lines:
         line = line.strip()
         while line and line[-1] in ";.":
             line = line[:-1].rstrip()
-        if line.startswith(("set_target(", "set_objective(")):
+        if line.startswith(("set_target(", "set_objective(")) \
+                or NOTE_CALL.match(line):
             tool_lines.append(line)
-    lines = tool_lines
+        elif not said:
+            said = line[:SAID_MAX]
+    notes = [NOTE_CALL.match(line) for line in tool_lines]
+    lines = [line for line, match in zip(tool_lines, notes) if not match]
+    note = None
+    written = [match for match in notes if match]
+    if written:
+        note = (written[0].group(1) or written[0].group(2) or "").strip()
+        if not note:
+            return None, 'error: write a note as note("<text>")'
+        if len(note) > NOTE_MAX:
+            # Cut rather than refuse: a refusal costs the whole reply's target.
+            note = note[:NOTE_MAX - 1].rstrip() + "…"
     if not lines:
         return None, "error: empty reply; expected set_target(\"<label>\")"
     if len(lines) > 2:
-        return None, ("error: reply has more than two calls; use at most "
-                      "set_objective then set_target")
+        return None, ("error: reply has too many calls; use at most note, "
+                      "then set_objective, then set_target")
     objective = None
+    objective_error = ""
     target_line = lines[-1]
     if len(lines) == 2:
         first = lines[0]
         match = OBJECTIVE_CALL.match(first)
         if not match:
             return None, ('error: the first call must be '
-                          'set_objective("<text>", clue="C3")')
+                          'set_objective("<text>") or set_objective("<text>", '
+                          'clue="<id>") with an ID listed under CLUES')
         text_value, clue_id = match.group(1).strip(), match.group(2) or ""
-        if not allow_objective:
-            return None, f"error: {OBJECTIVE_TRIGGER}"
         if len(text_value) > OBJECTIVE_MAX:
             return None, (f"error: objective must be at most {OBJECTIVE_MAX} "
                           f"characters, got {len(text_value)}")
@@ -613,9 +656,11 @@ def validate_planner_reply(
                                    texts=texts or [],
                                    visited_maps=visited_maps or [],
                                    current_map=current_map)
+        # A refused objective must not cost the reply its target.
         if error:
-            return None, error
-        objective = {"text": text_value, "clue_id": clue_id}
+            objective_error = error
+        else:
+            objective = {"text": text_value, "clue_id": clue_id}
     target_text = target_line
     if len(lines) == 1:
         match = OBJECTIVE_CALL.match(target_text)
@@ -629,21 +674,23 @@ def validate_planner_reply(
     if call.name != "set_target":
         return None, ("error: the planner must reply with set_target, got "
                       f"{call.name}")
-    if len(call.args) != 1:
-        return None, ("error: set_target takes one argument; the objective "
-                      "is set separately")
+    if not 1 <= len(call.args) <= PLAN_MAX:
+        return None, (f"error: set_target takes one to {PLAN_MAX} quoted "
+                      "labels; the objective is set separately")
+    if not all(isinstance(arg, str) and arg.strip() for arg in call.args):
+        return None, "error: set_target takes quoted labels"
     label = call.args[0]
-    if not isinstance(label, str):
-        return None, "error: set_target takes one quoted label"
     target_spec, error = resolve_target(
         label, points=points, named=named, failed=failed, done=done,
         exhausted=exhausted, current_map=current_map,
-        done_places=done_places, place_links=place_links)
+        done_places=done_places)
     if error is not None:
         return None, error
     target_spec["intent"] = (objective["text"]
                              if objective is not None else objective_text)
-    return {"objective": objective, "target": target_spec}, None
+    return {"note": note, "objective": objective, "target": target_spec,
+            "queued": [arg.strip() for arg in call.args[1:]],
+            "said": said, "objective_error": objective_error}, None
 
 
 def planner_shape(trigger: str = "", labels: set[str] | None = None) -> str:

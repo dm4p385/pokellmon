@@ -132,17 +132,26 @@ def run_auto(live=None) -> tuple[dict, LiveView | None]:
 
 
 class SleepyPolicy(Policy):
-    """A fake model policy that thinks for a moment."""
+    """A fake model planner that thinks for a moment.
+
+    It names the current map as a place target, and the executor answers at
+    once with a call that steps no frames, so only the planner's thinking time
+    can step frames.
+    """
 
     name = "sleepy"
     is_model = True
 
     def act(self, obs) -> ToolCall:
-        time.sleep(0.2)
-        return ToolCall("walk_to", [6, 6])
+        return ToolCall("target_blocked", ["test"])
 
-    def plan(self, obs) -> Plan:
-        return Plan()
+    def plan(self, obs) -> dict:
+        time.sleep(0.2)
+        place = "Player's house 2F"
+        return {"objective": None,
+                "target": {"label": place, "kind": "place", "tile": None,
+                           "direction": None, "frontier": [],
+                           "object_id": None, "place": place}}
 
 
 def check_thinking() -> bool:
@@ -153,11 +162,11 @@ def check_thinking() -> bool:
         runner = Runner(emu, SleepyPolicy(),
                         RunConfig(policy_name="sleepy", max_steps=1,
                                   store_prompts=False, game_clock=clock),
-                        initial_plan=Plan(), live=live)
+                        live=live)
         runner.load_start("route_00_bedroom")
         summary = runner.run()
         row = runner.rows[0]
-        results[clock] = {"idle": row.get("idle_frames", 0),
+        results[clock] = {"idle": row.get("planner_idle_frames", 0),
                           "frames": live.stats["frames"],
                           "audio": live.stats["audio_chunks"],
                           "thinking": live.status.get("thinking", None),
@@ -169,7 +178,7 @@ def check_thinking() -> bool:
           and results["pause"]["frames"] == 0
           and results["run"]["thinking"] is False
           and results["pause"]["thinking"] is False
-          and results["run"]["model_calls"] == 1)
+          and results["run"]["model_calls"] == 2)
     print(f"thinking clock: {results} ok={ok}")
     return ok
 

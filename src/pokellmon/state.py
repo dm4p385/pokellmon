@@ -11,7 +11,9 @@ from __future__ import annotations
 from .data import ITEMS, MOVES, SPECIES
 from .emu import Emu
 from .maps import MAPS
-from .text import TEXT_PRINTERS, PRINTER_STATE, read_current_text
+from .text import (FIELD_SIZE, FIELD_TEXT, PRINTER_ACTIVE, PRINTER_SIZE,
+                   PRINTER_STATE, PRINTER_WAITING, SCREEN_PRINTER,
+                   TEXT_PRINTERS, read_current_text)
 
 # IWRAM globals, fixed for US v1.0.
 SAVE_BLOCK1_PTR = 0x03005008
@@ -90,6 +92,20 @@ MAP_NAMES = {
     (5, 4): "Viridian Pokemon Center",
     (6, 2): "Pewter Gym",
     (6, 5): "Pewter Pokemon Center",
+    (5, 0): "Viridian City house",
+    (5, 2): "Viridian City school",
+    (5, 5): "Viridian City Pokemon Center 2F",
+    (6, 0): "Pewter Museum 1F",
+    (6, 1): "Pewter Museum 2F",
+    (6, 3): "Pewter City Mart",
+    (6, 4): "Pewter City house 1",
+    (6, 7): "Pewter City house 2",
+    (6, 6): "Pewter City Pokemon Center 2F",
+    (15, 1): "Route 2 house",
+    (15, 2): "Route 2 east building",
+    (3, 41): "Route 22",
+    (28, 0): "Route 22 north gate",
+    (3, 21): "Route 3",
     (10, 9): "Celadon Condominiums 3F",
 }
 
@@ -100,6 +116,7 @@ GMAIN_CALLBACK2 = GMAIN + 0x04
 START_MENU_WINDOW = 0x0203ABE0    # sStartMenuWindowId; 0xFF when the START menu is closed
 BATTLE_MAIN_FUNC = 0x03004F84     # gBattleMainFunc
 BATTLE_COMMUNICATION = 0x02023E82  # gBattleCommunication[0] = MULTIUSE_STATE
+BATTLE_OUTCOME = 0x02023E8A        # gBattleOutcome: 1 won, 2 lost, 4 ran, 7 caught
 BATTLE_ACTION_MENU_STATE = 1       # FIGHT/BAG/POKeMON/RUN
 BATTLE_MOVE_MENU_STATE = 2         # move list after FIGHT
 GWINDOWS = 0x020204B4              # gWindows
@@ -109,6 +126,31 @@ CB2_PARTY_MENU = 0x0811EBA1       # gMain.callback2 while the party menu is open
 CB2_BAG_MENU = 0x08107EE1         # gMain.callback2 while the bag is open
 CB2_ITEM_PC = 0x0810D471          # gMain.callback2 while a storage PC menu is open
 TEXT_STATE = 0x02021849     # 0 no text; 2 field dialogue; 0x2A battle text
+
+# New-game intro (pret oak_speech.c, naming_screen.c). Before the bedroom the
+# save has no map, and the intro prints through the field buffer and printer 0
+# without setting TEXT_STATE.
+NEW_GAME = "New game"
+CB2_OAK_SPEECH = 0x0812EB11       # gMain.callback2 during Oak's intro speech
+CB2_NAMING_SCREEN = 0x0809FB71    # gMain.callback2 on the naming keyboard
+NAMING_SCREEN_PTR = 0x0203998C    # sNamingScreen, located at runtime on v1.0
+NAMING_TEXT_BUFFER = 0x1800       # NamingScreenData.textBuffer
+NAMING_PAGE = 0x1E22              # currentPage: 0 symbols, 1 upper, 2 lower
+NAMING_CURSOR_SPRITE = 0x1E23
+NAMING_TEMPLATE = 0x1E28          # NamingScreenTemplate: maxChars at +1, title at +8
+NAMING_TEMPLATE_NUM = 0x1E2C      # 0 player, 1 box, 2 caught mon, 3 mon, 4 rival
+NAMING_MON_SPECIES = 0x1E34
+MON_TEMPLATES = (2, 3)            # titles begin with the species name
+GSPRITES = 0x0202063C
+SPRITE_SIZE = 0x44
+SPRITE_DATA = 0x2E                # data[0] = cursor column, data[1] = row
+# Intro menus by window size (sIntro_WindowTemplates); their options are the
+# game's own words, in the order the game lists them (FireRed tables).
+INTRO_MENUS = {
+    (9, 4): ("BOY", "GIRL"),
+    (12, 10): ("NEW NAME", "GREEN", "GARY", "KAZ", "TORU"),
+}
+YES_NO_WINDOW = (6, 4)
 
 # Bag pockets: (SaveBlock1 offset, name), each an array of {u16 itemId, u16 quantity}.
 BAG_POCKETS = [
@@ -366,6 +408,63 @@ def choice_box_open(emu: Emu) -> bool:
     return False
 
 
+def window_sizes(emu: Emu) -> set[tuple[int, int]]:
+    """Sizes (width, height) of the windows now allocated."""
+    sizes = set()
+    for index in range(WINDOWS_MAX):
+        base = GWINDOWS + index * WINDOW_STRIDE
+        if emu.read_u8(base) != 0xFF:
+            sizes.add((emu.read_u8(base + 3), emu.read_u8(base + 4)))
+    return sizes
+
+
+def pre_game(save1: bytes) -> bool:
+    """True before the save has a map: the new-game intro."""
+    return u8(save1, SB1_LOCATION) == 0 and u8(save1, SB1_LOCATION + 1) == 0
+
+
+def intro_text_shown(emu: Emu) -> bool:
+    """Oak's speech has put a message through printer 0's field buffer."""
+    if emu.read_u32(GMAIN_CALLBACK2) != CB2_OAK_SPEECH:
+        return False
+    current = emu.read_u32(TEXT_PRINTERS + 0)
+    if not FIELD_TEXT < current <= FIELD_TEXT + FIELD_SIZE:
+        return False
+    # A cleared page between messages is an animation, not text.
+    return bool(read_current_text(emu, False, 2)[0])
+
+
+def intro_menu(emu: Emu) -> tuple[str, ...]:
+    """The options of the intro menu now open, or () if none is."""
+    if emu.read_u32(GMAIN_CALLBACK2) != CB2_OAK_SPEECH:
+        return ()
+    for size in window_sizes(emu):
+        if size in INTRO_MENUS:
+            return INTRO_MENUS[size]
+    return ()
+
+
+def read_naming(emu: Emu) -> dict:
+    """The naming keyboard: title, letters typed, page, cursor, limit."""
+    screen = emu.read_u32(NAMING_SCREEN_PTR)
+    template = emu.read_u32(screen + NAMING_TEMPLATE)
+    sprite = GSPRITES + emu.read_u8(screen + NAMING_CURSOR_SPRITE) * SPRITE_SIZE
+    title = decode_text(emu.read_bytes(emu.read_u32(template + 8), 24))
+    if emu.read_u8(screen + NAMING_TEMPLATE_NUM) in MON_TEMPLATES:
+        species = SPECIES.get(emu.read_u16(screen + NAMING_MON_SPECIES),
+                              {}).get("name", "?")
+        # The title starts with a species placeholder ("{STR_VAR_1}'s ...").
+        title = f"{species}'{title.lstrip('?')}"
+    return {
+        "title": title,
+        "typed": decode_text(emu.read_bytes(screen + NAMING_TEXT_BUFFER, 16)),
+        "page": emu.read_u8(screen + NAMING_PAGE),
+        "cursor": (emu.read_u16(sprite + SPRITE_DATA),
+                   emu.read_u16(sprite + SPRITE_DATA + 2)),
+        "max_chars": emu.read_u8(template + 1),
+    }
+
+
 def classify(save1: bytes, emu: Emu) -> str:
     """Return the situation the game is in.
 
@@ -378,10 +477,19 @@ def classify(save1: bytes, emu: Emu) -> str:
     REVISION >= 0xA). The starter confirmation and nickname prompts both use
     this window shape.
     """
-    if u8(save1, SB1_LOCATION) == 0 and u8(save1, SB1_LOCATION + 1) == 0:
+    callback = emu.read_u32(GMAIN_CALLBACK2)
+    if callback == CB2_NAMING_SCREEN:
+        # Before the text-state test: a nickname keyboard leaves it set.
+        return "naming"
+    if pre_game(save1):
+        if intro_menu(emu):
+            return "intro_menu"
+        if callback == CB2_OAK_SPEECH and YES_NO_WINDOW in window_sizes(emu):
+            return "choice"
+        if intro_text_shown(emu):
+            return "dialogue"
         return "non_gameplay"
     if emu.read_u8(IN_BATTLE) & 0x02:
-        callback = emu.read_u32(GMAIN_CALLBACK2)
         if callback == CB2_PARTY_MENU:
             return "party_menu"
         if callback == CB2_BAG_MENU:
@@ -392,7 +500,6 @@ def classify(save1: bytes, emu: Emu) -> str:
         if battle_state == BATTLE_MOVE_MENU_STATE:
             return "battle_moves"
         return "battle"
-    callback = emu.read_u32(GMAIN_CALLBACK2)
     if callback == CB2_ITEM_PC:
         return "menu"
     if emu.read_u8(START_MENU_WINDOW) != 0xFF:
@@ -405,7 +512,20 @@ def classify(save1: bytes, emu: Emu) -> str:
         if choice_box_open(emu):
             return "choice"
         return "dialogue"
+    if screen_text_waiting(emu):
+        return "dialogue"
     return "free"
+
+
+def screen_text_waiting(emu: Emu) -> bool:
+    """A full-screen message waits for A outside the message box.
+
+    The blackout's "... scurried back home ..." is typed by text printer 1
+    into the field buffer and leaves the message-box state at 0
+    (qwen35_9b_v031 seeds 1 and 2 read it as free and never pressed A)."""
+    printer = TEXT_PRINTERS + SCREEN_PRINTER * PRINTER_SIZE
+    return bool(emu.read_u8(printer + PRINTER_ACTIVE)
+                and emu.read_u8(printer + PRINTER_STATE) in PRINTER_WAITING)
 
 
 def read_state(emu: Emu) -> dict:
@@ -414,6 +534,9 @@ def read_state(emu: Emu) -> dict:
     group = u8(save1, SB1_LOCATION)
     number = u8(save1, SB1_LOCATION + 1)
     text_state = emu.read_u8(TEXT_STATE)
+    if (pre_game(save1) and intro_text_shown(emu)) or (
+            not text_state and screen_text_waiting(emu)):
+        text_state = 2  # field text outside the box, read like a dialogue
     in_battle = bool(emu.read_u8(IN_BATTLE) & 0x02)
     objects = read_object_events(emu)
     text, text_source, text_page, text_valid = read_current_text(
@@ -430,7 +553,8 @@ def read_state(emu: Emu) -> dict:
     return {
         "map_group": group,
         "map_num": number,
-        "map_name": MAP_NAMES.get((group, number), f"map {group},{number}"),
+        "map_name": (NEW_GAME if pre_game(save1) else
+                     MAP_NAMES.get((group, number), f"map {group},{number}")),
         "x": u16(save1, SB1_POS),
         "y": u16(save1, SB1_POS + 2),
         "warp_x": u16(save1, SB1_LOCATION + 4),
@@ -447,6 +571,7 @@ def read_state(emu: Emu) -> dict:
         "situation": classify(save1, emu),
         "battle_main_func": emu.read_u32(BATTLE_MAIN_FUNC),
         "battle_communication": emu.read_u8(BATTLE_COMMUNICATION),
+        "battle_outcome": emu.read_u8(BATTLE_OUTCOME),
         "start_menu_window": emu.read_u8(START_MENU_WINDOW),
         "choice_box": choice_box_open(emu),
         "callback2": emu.read_u32(GMAIN_CALLBACK2),
@@ -456,10 +581,12 @@ def read_state(emu: Emu) -> dict:
         "text_source": text_source,
         "text_page": text_page,
         "text_valid": text_valid,
-        # The printer is done when its state byte is 0 and the box is open.
+        # A page is ready once the printer waits for A or has stopped; state 0
+        # with the printer active means letters are still being typed.
         "text_ready": bool(
             text_state != 0
-            and emu.read_u8(TEXT_PRINTERS + PRINTER_STATE) in (0, 2)),
+            and (emu.read_u8(TEXT_PRINTERS + PRINTER_STATE) in PRINTER_WAITING
+                 or not emu.read_u8(TEXT_PRINTERS + PRINTER_ACTIVE))),
         "flags": {
             "starter": read_flag(save1, FLAG_SYS_POKEMON_GET),
             "pokedex": read_flag(save1, FLAG_SYS_POKEDEX_GET),

@@ -23,6 +23,27 @@ WALKABLE = {".", "G", "D", "I"}
 DIRECTION_WORDS = {"up": "north", "down": "south",
                    "left": "west", "right": "east"}
 DIRECTION_LETTERS = {"north": "N", "south": "S", "east": "E", "west": "W"}
+# What an object looks like on screen, from its sprite (pret pokefirered
+# include/constants/event_objects.h, OBJ_EVENT_GFX_*): 0-91 are people,
+# 92 ITEM_BALL, 95 CUT_TREE, 96 ROCK_SMASH_ROCK, 97 PUSHABLE_BOULDER, 102-104
+# signs, 109-150 Pokemon; other ids up to 151 are things (town map, Pokedex,
+# fossils, a clipboard...). 240+ are per-map variable sprites, people in practice.
+SPRITE_WORDS = {92: "poke ball", 95: "tree", 96: "rock", 97: "boulder",
+                102: "sign", 103: "sign", 104: "sign"}
+FIRST_THING_SPRITE = 92
+FIRST_POKEMON_SPRITE, LAST_POKEMON_SPRITE = 109, 150
+FIRST_VARIABLE_SPRITE = 240
+
+
+def sprite_word(graphics) -> str:
+    """The plain word for what an object looks like; never its name."""
+    if not isinstance(graphics, int) or graphics < FIRST_THING_SPRITE \
+            or graphics >= FIRST_VARIABLE_SPRITE:
+        return "person"
+    if FIRST_POKEMON_SPRITE <= graphics <= LAST_POKEMON_SPRITE:
+        return "Pokemon"
+    return SPRITE_WORDS.get(graphics, "object")
+ROUND_TRIPS_SHOWN = 3  # two trips can be a normal errand; three is a pattern
 POINT_ORDER = {"region": 0, "exit": 1, "edge": 2, "door": 3, "npc": 4,
                "sign": 5}
 # Metatile behaviours that actually fire a warp: doors, stairs and mats.
@@ -40,11 +61,24 @@ def warp_behavior(warp: dict) -> int:
     return int(value or 0)
 
 
+def door_label(mapdata: dict, tile: tuple[int, int]) -> str:
+    """D<n>: the door's place among the map's warps in tile order."""
+    order = sorted((warp["x"], warp["y"]) for warp in mapdata["warps"])
+    return f"D{order.index(tuple(tile)) + 1}"
+
+
 class WorldMemory:
     def __init__(self) -> None:
         self.seen: dict[tuple[int, int], set[tuple[int, int]]] = {}
         self.objects: dict[tuple[int, int], dict[tuple[int, int], str]] = {}
         self.dynamic: dict[tuple[int, int], dict[tuple[int, int], str]] = {}
+        # What each object looks like, by map and object id.
+        self.sprites: dict[tuple[int, int], dict[str, str]] = {}
+        # The step new text was last read anywhere, and the step of the last
+        # arrival at each map: a door is exhausted only if nothing new was
+        # read anywhere since its map was last visited.
+        self.last_new_text_step = -1
+        self.arrival_steps: dict[tuple[int, int], int] = {}
         self.visited: set[tuple[int, int]] = set()
         # Seen map-edge facts: {map key: {"south": "water", ...}}.
         self.edge_facts: dict[tuple[int, int], dict[str, str]] = {}
@@ -57,6 +91,9 @@ class WorldMemory:
         self.first_visit: dict[tuple[int, int], int] = {}
         # Talks per map and label: {map key: {label: {"count", "last"}}}.
         self.talks: dict[tuple[int, int], dict[str, dict]] = {}
+        # First-time scenes nobody started (a cutscene), per map: a person
+        # talked to before one may have something new to say.
+        self.scenes: dict[tuple[int, int], int] = {}
         # Live NPC objects per map: {map key: {object id: label}}.
         self.npc_ids: dict[tuple[int, int], dict[str, str]] = {}
         # The door the player just came out of: source/dest maps and label.
@@ -68,8 +105,13 @@ class WorldMemory:
         self.reads: dict[tuple[int, int], dict[str, int]] = {}
         self.read_marks: dict[tuple[int, int], dict[str, dict]] = {}
         self.entered_doors: dict[tuple[int, int], dict[str, bool]] = {}
+        # Arrivals per map, and the arrival on which new text was last read
+        # there: a door can say its map has had nothing new for a while.
+        self.map_arrivals: dict[tuple[int, int], int] = {}
+        self.new_text_arrival: dict[tuple[int, int], int] = {}
+        # Map changes since new text was last read, for back-and-forth trips.
+        self.quiet_changes: list[dict] = []
         self.crossed_exits: dict[tuple[int, int], dict[str, bool]] = {}
-        self.reached_regions: dict[tuple[int, int], dict[str, bool]] = {}
         self.last_points: dict[tuple[int, int], list] = {}
         self.last: dict | None = None
 
@@ -131,6 +173,8 @@ class WorldMemory:
                 continue
             object_id = str(obj.get("local_id") or obj.get("index"))
             dynamic[tile] = object_id
+            self.sprites.setdefault(key, {})[object_id] = sprite_word(
+                obj.get("graphics"))
             label = self._label(key, f"npc:{object_id}", "N")
             live_ids[object_id] = label
         known = self.npc_ids.setdefault(key, {})
@@ -143,12 +187,6 @@ class WorldMemory:
         known.update(live_ids)
         self.dynamic[key] = dynamic
         self._update_edge_facts(state, mapdata, seen)
-        reached = self.reached_regions.setdefault(key, {})
-        for item in self.last_points.get(key, []):
-            if item.get("kind") != "region":
-                continue
-            if [state["x"], state["y"]] in item.get("frontier", []):
-                reached[item["label"]] = True
         self.last = state
         return self
 
@@ -174,7 +212,8 @@ class WorldMemory:
                 facts[word] = "water"
             elif any(self._usable_edge(mapdata, tile) for tile in seen_tiles):
                 facts.pop(word, None)
-            else:
+            elif len(seen_tiles) == len(tiles):
+                # Blocked only once the whole edge has been seen.
                 water = any(mapdata["terrain"][y][x] == "W"
                             for x, y in seen_tiles)
                 facts[word] = "water" if water else "blocked"
@@ -199,6 +238,8 @@ class WorldMemory:
         start = (state["x"], state["y"])
         if start not in seen:
             return {}
+        # A person stands where the player cannot walk.
+        people = set(self.dynamic.get(key, {}))
         distance = {start: 0}
         queue = deque([start])
         while queue:
@@ -208,6 +249,8 @@ class WorldMemory:
                 if (nx, ny) in distance or (nx, ny) not in seen:
                     continue
                 if mapdata["terrain"][ny][nx] not in WALKABLE:
+                    continue
+                if (nx, ny) in people:
                     continue
                 distance[(nx, ny)] = distance[(x, y)] + 1
                 queue.append((nx, ny))
@@ -247,21 +290,21 @@ class WorldMemory:
             return []
         seen = self.seen.get(key, set())
         visible = set(self.visible_tiles(state))
-        objects = self.objects.get(key, {})
         dynamic = self.dynamic.get(key, {})
         items: list[dict] = []
 
         # Unexplored regions, grouped by the direction of the unseen side.
         groups: dict[str, list] = {}
-        for tile, steps in self._frontier_map(state).items():
+        frontier = self._frontier_map(state)
+        for tile, steps in frontier.items():
             word = self._region_word(tile, (state["x"], state["y"]))
             entry = groups.setdefault(word, [[], steps])
             entry[0].append(list(tile))
             entry[1] = min(entry[1], steps)
         for word, (tiles, steps) in sorted(groups.items()):
             letter = DIRECTION_LETTERS[word]
-            nearest = min(tiles, key=lambda tile: (abs(tile[0] - state["x"])
-                                                   + abs(tile[1] - state["y"])))
+            nearest = min(tiles, key=lambda tile: (frontier[tuple(tile)],
+                                                   tile[1], tile[0]))
             items.append({"label": f"E{letter}", "kind": "region",
                           "tile": tuple(nearest), "frontier": tiles,
                           "text": f"unseen area {word}  {steps} tiles"})
@@ -286,20 +329,23 @@ class WorldMemory:
                 items.append({"label": f"X{letter}", "kind": "exit",
                               "direction": word, "tile": None, "text": text})
                 continue
+            if len(seen_tiles) < len(tiles):
+                # Part of the edge is unseen: not known to be blocked.
+                continue
             kind = self.edge_facts.get(key, {}).get(word, "blocked")
             letter = DIRECTION_LETTERS[word]
             items.append({"label": letter, "kind": "edge", "tile": None,
                           "text": f"{word} edge: {kind} (can't cross)"})
 
+        # Doors and signs are static: once seen they stay listed, like the
+        # map grid and the exits line. People move, so they need to be seen now.
         for warp in mapdata["warps"]:
             tile = (warp["x"], warp["y"])
-            if tile not in seen or tile not in visible:
+            if tile not in seen:
                 continue
             if warp_behavior(warp) not in WORKING_WARP_BEHAVIORS:
                 continue
-            door_order = sorted((w["x"], w["y"]) for w in mapdata["warps"])
-            number = door_order.index(tile) + 1
-            label = f"D{number}"
+            label = door_label(mapdata, tile)
             self.point_labels.setdefault(key, {})[
                 f"door:{tile[0]},{tile[1]}"] = label
             target = warp["to"]
@@ -319,15 +365,14 @@ class WorldMemory:
                 self.point_labels.setdefault(key, {})[
                     f"npc:{object_id}"] = label
             items.append({"label": label, "kind": "npc", "tile": tile,
-                          "text": "NPC", "object_id": object_id})
+                          "text": "NPC", "object_id": object_id,
+                          "looks": self.sprites.get(key, {}).get(
+                              object_id, "person")})
 
-        for tile, kind in sorted(objects.items()):
-            if tile not in visible:
-                continue
-            if kind == "sign":
-                sign_order = sorted(tuple(sign) for sign in mapdata["signs"])
-                number = sign_order.index(tile) + 1 if tile in sign_order else 1
-                label = f"S{number}"
+        sign_order = sorted(tuple(sign) for sign in mapdata["signs"])
+        for tile in sign_order:
+            if tile in seen:
+                label = f"S{sign_order.index(tile) + 1}"
                 self.point_labels.setdefault(key, {})[
                     f"sign:{tile[0]},{tile[1]}"] = label
                 items.append({"label": label, "kind": "sign", "tile": tile,
@@ -364,11 +409,22 @@ class WorldMemory:
                                and item["snapshot"] == self._snapshot(state))
         item["count"] += 1
         if text:
-            item["last"] = " ".join(text.split())[:120]
+            item["last"] = " ".join(text.split())
             match = re.match(r"\s*([A-Z][A-Za-z0-9 .'\-]{0,20}):", item["last"])
             if match:
                 item["speaker"] = match.group(1).strip()
         item["snapshot"] = self._snapshot(state)
+        item["scene"] = self.scenes.get(key, 0)
+
+    def note_scene(self, key: tuple[int, int]) -> None:
+        self.scenes[key] = self.scenes.get(key, 0) + 1
+
+    def talk_done(self, key: tuple[int, int], label: str) -> bool:
+        """Talked to since the map's last new scene (qwen35_9b_v031_seed3:
+        the balls, talked to before Oak's "Go on, choose!", stayed done)."""
+        item = self.talks.get(key, {}).get(label) or {}
+        return bool(item.get("count")) and \
+            int(item.get("scene", 0)) == self.scenes.get(key, 0)
 
     def talk_count(self, key: tuple[int, int], label: str) -> int:
         return int((self.talks.get(key, {}).get(label) or {}).get("count", 0))
@@ -392,7 +448,7 @@ class WorldMemory:
         item["same2"] = bool(previous) and previous == self._norm(text)
         item["nothing_new"] = (bool(item.get("snapshot"))
                                and item["snapshot"] == self._snapshot(state))
-        item["last"] = " ".join((text or "").split())[:120]
+        item["last"] = " ".join((text or "").split())
         item["snapshot"] = self._snapshot(state)
 
     def read_same2(self, state: dict, label: str) -> bool:
@@ -427,12 +483,6 @@ class WorldMemory:
     def crossed_key(self, key: tuple[int, int], label: str) -> bool:
         return bool(self.crossed_exits.get(key, {}).get(label))
 
-    def reached(self, state: dict, label: str) -> bool:
-        return bool(self.reached_regions.get(self.key(state), {}).get(label))
-
-    def reached_key(self, key: tuple[int, int], label: str) -> bool:
-        return bool(self.reached_regions.get(key, {}).get(label))
-
     def points_for_map(self, key: tuple[int, int]) -> list[dict]:
         return list(self.last_points.get(key, []))
 
@@ -452,7 +502,9 @@ class WorldMemory:
         if warp is None:
             return ""
         target = warp["to"]
-        if target in self.visited or target in MAPS:
+        # Fog of war: a door names its destination only once that map has
+        # been visited.
+        if target in self.visited:
             return MAPS.get(target, {}).get("name", "")
         return ""
 
@@ -507,27 +559,77 @@ class WorldMemory:
         dest_key = (after["map_group"], after["map_num"])
         dest_label = ""
         mapdata = MAPS.get(dest_key)
-        if after["map_name"] and mapdata is not None:
-            for warp in mapdata["warps"]:
+        if mapdata is not None:
+            # The door the player came out of: a warp back to the source map,
+            # the one under the player if there is one, else the nearest.
+            here = (after["x"], after["y"])
+            back = [(warp["x"], warp["y"]) for warp in mapdata["warps"]
+                    if tuple(warp["to"]) == source_key]
+            if back:
+                tile = min(back, key=lambda t: abs(t[0] - here[0])
+                           + abs(t[1] - here[1]))
                 order = sorted((w["x"], w["y"]) for w in mapdata["warps"])
-                tile = (warp["x"], warp["y"])
-                label = f"D{order.index(tile) + 1}"
-                if via and label == via:
-                    dest_label = label
-                    break
-                if warp["to"] == source_key:
-                    dest_label = label
-                    break
+                dest_label = f"D{order.index(tile) + 1}"
         self.arrival = {"source_key": list(source_key),
                         "source_name": before["map_name"],
                         "dest_key": list(dest_key),
                         "dest_name": after["map_name"],
                         "via": via, "dest_label": dest_label,
                         "step": step}
+        self.map_arrivals[dest_key] = self.map_arrivals.get(dest_key, 0) + 1
+        self.arrival_steps[dest_key] = step
         self.trail.append({"from": before["map_name"],
                            "to": after["map_name"], "via": via,
                            "step": step})
         self.trail = self.trail[-5:]
+        self.quiet_changes.append({"maps": sorted({before["map_name"],
+                                                   after["map_name"]}),
+                                   "from": before["map_name"],
+                                   "to": after["map_name"], "step": step})
+
+    def note_new_text(self, state: dict, step: int) -> None:
+        key = self.key(state)
+        self.last_new_text_step = step
+        self.new_text_arrival[key] = self.map_arrivals.get(key, 0)
+        self.quiet_changes = [change for change in self.quiet_changes
+                              if change["step"] > step]
+
+    def round_trip(self) -> dict | None:
+        """The latest unbroken shuttle between two maps with no new text."""
+        run = []
+        for change in reversed(self.quiet_changes):
+            if run and change["maps"] != run[0]["maps"]:
+                break
+            run.append(change)
+        trips = len(run) // 2
+        if trips < ROUND_TRIPS_SHOWN:
+            return None
+        first = run[-1]
+        return {"from": first["from"], "to": first["to"], "trips": trips,
+                "changes": len(run), "since": first["step"],
+                "last": run[0]["step"]}
+
+    def door_exhausted(self, state: dict, label: str, visits: int) -> int:
+        """Quiet visits to the door's map when the door is exhausted: no new
+        text there in the last ``visits`` visits and none anywhere since the
+        last one. 0 when it is not exhausted. A door out to an outdoor map is
+        never exhausted: that map still has unseen ground and edges."""
+        warp = self.warp_for(state, label)
+        if not warp:
+            return 0
+        dest = tuple(warp["to"])
+        if MAPS.get(dest, {}).get("connections"):
+            return 0
+        quiet = self.quiet_visits(dest)
+        if quiet < visits or dest not in self.arrival_steps:
+            return 0
+        if self.last_new_text_step > self.arrival_steps[dest]:
+            return 0
+        return quiet
+
+    def quiet_visits(self, key: tuple[int, int]) -> int:
+        """Arrivals at a map since new text was last read there."""
+        return self.map_arrivals.get(key, 0) - self.new_text_arrival.get(key, 0)
 
     def arrival_for(self, state: dict) -> dict | None:
         if self.arrival is None:
@@ -542,7 +644,13 @@ class WorldMemory:
         parts = [f"{item['from']} --{item['via'] or 'warp'}--> "
                  f"{item['to']}" for item in self.trail]
         current = MAPS.get(self.key(state), {}).get("name", state["map_name"])
-        return "Trail: " + " ".join(parts) + f" (now {current})"
+        line = "Trail: " + " ".join(parts) + f" (now {current})"
+        trip = self.round_trip()
+        if trip:
+            line += (f"\nBack and forth: {trip['from']} <-> {trip['to']} "
+                     f"{trip['trips']} times since step {trip['since']}; "
+                     "no new text read since then")
+        return line
 
     def edge_fact_lines(self, state: dict) -> list[str]:
         key = self.key(state)
@@ -584,6 +692,11 @@ class WorldMemory:
                                               for tile, kind in values.items()}
                         for key, values in self.dynamic.items()},
             "visited": [list(key) for key in sorted(self.visited)],
+            "sprites": {self._key_text(key): dict(values)
+                        for key, values in self.sprites.items()},
+            "last_new_text_step": self.last_new_text_step,
+            "arrival_steps": {self._key_text(key): value
+                              for key, value in self.arrival_steps.items()},
             "edge_facts": {
                 self._key_text(key): dict(values)
                 for key, values in self.edge_facts.items()},
@@ -601,10 +714,17 @@ class WorldMemory:
                             for key, step in self.first_visit.items()},
             "talks": {self._key_text(key): values
                       for key, values in self.talks.items()},
+            "scenes": {self._key_text(key): count
+                       for key, count in self.scenes.items()},
             "npc_ids": {self._key_text(key): dict(values)
                         for key, values in self.npc_ids.items()},
             "arrival": self.arrival,
             "trail": list(self.trail),
+            "map_arrivals": {self._key_text(key): count
+                             for key, count in self.map_arrivals.items()},
+            "new_text_arrival": {self._key_text(key): count
+                                 for key, count in self.new_text_arrival.items()},
+            "quiet_changes": list(self.quiet_changes),
             "reads": {self._key_text(key): values
                       for key, values in self.reads.items()},
             "read_marks": {self._key_text(key): values
@@ -613,8 +733,6 @@ class WorldMemory:
                               for key, values in self.entered_doors.items()},
             "crossed_exits": {self._key_text(key): values
                               for key, values in self.crossed_exits.items()},
-            "reached_regions": {self._key_text(key): values
-                                for key, values in self.reached_regions.items()},
             "last_points": {self._key_text(key): values
                             for key, values in self.last_points.items()},
         }
@@ -634,6 +752,11 @@ class WorldMemory:
                                   for tile, kind in values.items()}
             for key, values in data.get("dynamic", {}).items()}
         world.visited = {tuple(key) for key in data.get("visited", [])}
+        world.sprites = {cls._key_tuple(key): dict(values)
+                         for key, values in data.get("sprites", {}).items()}
+        world.last_new_text_step = int(data.get("last_new_text_step", -1))
+        world.arrival_steps = {cls._key_tuple(key): int(value) for key, value
+                               in data.get("arrival_steps", {}).items()}
         world.edge_facts = {
             cls._key_tuple(key): dict(values)
             for key, values in data.get("edge_facts", {}).items()}
@@ -658,13 +781,21 @@ class WorldMemory:
                         "same2": bool(value.get("same2", False)),
                         "snapshot": str(value.get("snapshot", "")),
                         "nothing_new": bool(value.get("nothing_new", False)),
-                        "speaker": str(value.get("speaker", ""))}
+                        "speaker": str(value.get("speaker", "")),
+                        "scene": int(value.get("scene", 0))}
                 for label, value in values.items()}
             for key, values in data.get("talks", {}).items()}
+        world.scenes = {cls._key_tuple(key): int(count)
+                        for key, count in data.get("scenes", {}).items()}
         world.npc_ids = {cls._key_tuple(key): dict(values)
                          for key, values in data.get("npc_ids", {}).items()}
         world.arrival = data.get("arrival")
         world.trail = list(data.get("trail", []))
+        world.map_arrivals = {cls._key_tuple(key): int(count) for key, count
+                              in data.get("map_arrivals", {}).items()}
+        world.new_text_arrival = {cls._key_tuple(key): int(count) for key, count
+                                  in data.get("new_text_arrival", {}).items()}
+        world.quiet_changes = list(data.get("quiet_changes", []))
         world.reads = {cls._key_tuple(key): {label: int(count)
                                              for label, count in values.items()}
                        for key, values in data.get("reads", {}).items()}
@@ -678,10 +809,6 @@ class WorldMemory:
             cls._key_tuple(key): {label: bool(value)
                                   for label, value in values.items()}
             for key, values in data.get("crossed_exits", {}).items()}
-        world.reached_regions = {
-            cls._key_tuple(key): {label: bool(value)
-                                  for label, value in values.items()}
-            for key, values in data.get("reached_regions", {}).items()}
         world.last_points = {
             cls._key_tuple(key): list(values)
             for key, values in data.get("last_points", {}).items()}
@@ -723,9 +850,12 @@ class WorldMemory:
             tile = (warp["x"], warp["y"])
             if tile not in seen:
                 continue
+            if warp_behavior(warp) not in WORKING_WARP_BEHAVIORS:
+                continue  # a fake door: not an exit, and not in CHECKLIST
             target = warp["to"]
             label = MAPS.get(target, {}).get("name") if target in self.visited else "unvisited exit"
-            exits.append(f"warp {tile} -> {label}")
+            # The CHECKLIST label, so the map and CHECKLIST name a door alike.
+            exits.append(f"{door_label(mapdata, tile)} {tile} -> {label}")
         for connection in mapdata["connections"]:
             tiles = self._connection_tiles(mapdata, connection)
             seen_tiles = [tile for tile in tiles if tile in seen]
@@ -741,8 +871,24 @@ class WorldMemory:
                          if target in self.visited else "unvisited exit")
                 exits.append(f"{connection['direction']} -> {label}")
                 continue
+            if len(seen_tiles) < len(tiles):
+                # Part of the edge is unseen: not known to be blocked.
+                continue
             kind = self.edge_facts.get(key, {}).get(word, "blocked")
             exits.append(f"{word} edge: {kind} (can't cross)")
+        # Every map border with unseen tiles, connected or not, so a missing
+        # direction is never read as a wall. Says nothing of what is there.
+        # Outdoor maps only: a room's walls are its edges (v029: Rival's house
+        # was listed with "south edge: not seen yet").
+        described = {line.split()[0] for line in exits}
+        for direction, word in (DIRECTION_WORDS.items()
+                                if mapdata["connections"] else ()):
+            if word in described or direction in described:
+                continue
+            border = self._connection_tiles(
+                mapdata, {"direction": direction, "offset": 0, "to": None})
+            if any(tile not in seen for tile in border):
+                exits.append(f"{word} edge: not seen yet")
         return exits
 
     def frontier(self, state: dict, limit: int = 5) -> list[tuple[int, int, int]]:
