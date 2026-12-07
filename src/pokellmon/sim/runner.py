@@ -1,0 +1,413 @@
+"""The real harness ``Runner`` driven by a ``SimGame`` instead of mGBA.
+
+Seam (docs/design/sim-interface-inventory.md section 2, option A): no harness
+module is edited. Importing this module points the ``read_state`` names of
+``runner``, ``navigation`` and ``tools`` at one function that reads a
+``SimEmu``'s game and calls the real ``state.read_state`` for anything else,
+so a real run in the same process is unchanged. ``SimEmu`` passes button taps
+to the game; ``SimNav`` replaces only the Navigator methods that hold the
+d-pad or scan WRAM. Every planner and executor prompt, every validation, the
+repair retry and every result string is the harness's own code.
+
+Two ways to drive it:
+
+- ``carry_out(label)``: the outcome tables' scripted executor
+  (``ScriptedExecutor``, a port of ``spike/outcome_table.py`` ``ForcedLabel``)
+  forces one label and runs to its end, synchronously.
+- model turns: ``planner_prompt()`` / ``apply_reply(raw)`` and
+  ``executor_prompt()`` / ``apply_executor_reply(raw)``. The Runner loop runs
+  on a worker thread; a model call blocks until its reply is given.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import queue
+import threading
+from pathlib import Path
+
+from .. import navigation as _navigation
+from .. import runner as _runner
+from .. import state as _state
+from .. import tools as _tools
+from ..checkpoints import observe_checkpoints
+from ..llm import LLMPolicy
+from ..navigation import DIRS, INTERRUPTS, Navigator
+from ..oracle import rule_battle
+from ..output import ToolCall, resolve_target, validate_planner_reply
+from ..runner import Runner, RunConfig
+from ..state import NEW_GAME
+from .game import FACING_CODES, SimGame, SimUnsupported
+
+SIM_STATE_MAGIC = b"pokellmon-sim-state-v1\n"
+# One tile of walking takes 16 frames (pret field_player_avatar.c, walk speed
+# 1 px per frame); a held direction covers this many tiles in a hold.
+TILE_FRAMES = 16
+# outcome_table.py constants the scripted executor shares.
+ROLLOUT_STEPS = 60
+TALKED_KINDS = ("npc", "sign")
+MENU_TOOLS = ("close_menu",)
+NICKNAME = "MON"
+
+_real_read_state = _state.read_state
+
+
+def read_state(emu) -> dict:
+    """``state.read_state`` for mGBA; the game's own state for a ``SimEmu``."""
+    game = getattr(emu, "sim_game", None)
+    if game is not None:
+        return game.state()
+    return _real_read_state(emu)
+
+
+for _module in (_runner, _navigation, _tools):
+    _module.read_state = read_state
+
+
+class SimEmu:
+    """What the Runner, Navigator and Tools use of ``Emu``."""
+
+    def __init__(self, game: SimGame, source: str | Path | None = None) -> None:
+        self.sim_game = game
+        # The mGBA state a FireRed fixture game was built from, if any.
+        self.source = Path(source) if source else None
+        self.frame_counter = 0
+        self.frame_hook = None
+        self.states_dir = Path(".")
+
+    def step(self, frames: int = 1) -> None:
+        self.frame_counter += frames
+        self.sim_game.advance(frames)
+
+    def press(self, keys, frames: int = 2) -> None:
+        self.sim_game.press(keys, frames)
+        self.step(frames)
+
+    def _unsupported(self, *args, **kwargs):
+        raise SimUnsupported("an emulator-only path was reached")
+
+    hold = release = read_u8 = read_u16 = read_u32 = read_bytes = \
+        region = write_u8 = write_u16 = enable_audio = png_bytes = \
+        _unsupported
+
+    def ram_hash(self) -> str:
+        return hashlib.sha256(self.sim_game.snapshot()).hexdigest()
+
+    def save_state_to(self, path: str | Path) -> Path:
+        path = Path(path)
+        path.write_bytes(SIM_STATE_MAGIC + self.sim_game.snapshot())
+        return path
+
+    def load_state_from(self, path: str | Path) -> None:
+        path = Path(path)
+        data = path.read_bytes()
+        if data.startswith(SIM_STATE_MAGIC):
+            self.sim_game.restore(data[len(SIM_STATE_MAGIC):])
+            return
+        if self.source is None or path.resolve() != self.source.resolve():
+            raise SimUnsupported(f"{path} is not a simulator state")
+        # A FireRed fixture: the game was built from this mGBA state.
+
+
+class SimNav(Navigator):
+    """The real Navigator; the d-pad and WRAM reads go to the game."""
+
+    @property
+    def game(self) -> SimGame:
+        return self.emu.sim_game
+
+    def _step(self, direction: str) -> str:
+        # Navigator._step, model branch (hand_over): the d-pad is held for 16
+        # frames and released for 20, which the game takes as one step.
+        if not self.hand_over:
+            raise SimUnsupported("scripted routes press through text")
+        before = self._state()
+        if self._interrupt(before):
+            interrupt = self._lasting_interrupt(before)
+            if interrupt:
+                return interrupt
+            before = self._state()
+        before_map = (before["map_group"], before["map_num"])
+        before_pos = (before["x"], before["y"])
+        self.game.walk(direction)
+        self.emu.step(36)
+        after = self._state()
+        if (after["map_group"], after["map_num"]) != before_map:
+            return "map"
+        interrupt = self._lasting_interrupt(after)
+        if interrupt:
+            return interrupt
+        after = self._state()
+        if (after["map_group"], after["map_num"]) != before_map:
+            return "map"
+        if (after["x"], after["y"]) == before_pos:
+            return "blocked"
+        return "ok"
+
+    def _hold_until_warp(self, direction: str, target: tuple[int, int],
+                         source: tuple[int, int], frames: int = 150) -> str:
+        # Navigator._hold_until_warp: hold until the map changes; a text box
+        # that stays stops the hold.
+        self.game.hold(direction, frames // TILE_FRAMES)
+        self.emu.step(frames)
+        state = self._state()
+        current = (state["map_group"], state["map_num"])
+        if current == target:
+            return "ok"
+        if current != source:
+            return "other"
+        if self.hand_over and self._interrupt(state):
+            interrupted = self._interrupted()
+            return interrupted if self._interrupt(self._state()) else "no"
+        return "no"
+
+    def _player_facing(self, state: dict) -> int | None:
+        return FACING_CODES[self.game.facing]
+
+
+def sim_config(max_steps: int | None = 0) -> RunConfig:
+    """outcome_table.replay_config: the model's clock pauses while it thinks."""
+    return RunConfig(policy_name="llm", max_steps=max_steps,
+                     max_model_calls=10_000, max_tokens=10**9,
+                     max_seconds=10**6, store_prompts=False,
+                     game_clock="pause", fps=60)
+
+
+class ScriptedExecutor(LLMPolicy):
+    """Names one label at the first planner call, then carries it out.
+
+    A port of ``spike/outcome_table.py`` ``ForcedLabel`` (the outcome tables'
+    executor); ``spike/sim_runner_check.py`` checks the two agree on every
+    recorded rollout. Keep them in sync."""
+
+    def __init__(self, label: str, answer: str = "yes") -> None:
+        super().__init__("forced", "", "forced")
+        self.label = label
+        self.answer = answer
+        self.runner: Runner | None = None
+        self.forced = False
+        self.refused = ""
+        self.unresolved = ""
+
+    def plan(self, obs):
+        if self.forced:
+            return None
+        self.forced = True
+        context = dict(getattr(self, "objective_context", {}) or {})
+        points = list(getattr(obs, "point_items", None) or [])
+        named = set(getattr(obs, "named", None) or [])
+        _, refusal = validate_planner_reply(
+            f'set_target("{self.label}")', points=points, named=named,
+            failed=getattr(self, "failed_targets", set()),
+            done=getattr(self, "done_labels", {}),
+            exhausted=getattr(self, "exhausted_targets", {}), **context)
+        self.refused = refusal or ""
+        spec, error = resolve_target(self.label, points=points, named=named,
+                                     current_map=context.get("current_map", ""))
+        if error is not None:
+            self.unresolved = error
+            raise StopIteration
+        spec["intent"] = ""
+        return {"note": None, "objective": None, "objective_error": "",
+                "target": spec, "queued": [], "said": ""}
+
+    def act(self, obs) -> ToolCall:
+        situation = obs.situation
+        if situation == "free":
+            target = self.runner.target if self.runner else None
+            if (target is None or target.label != self.label
+                    or target.state != "open"):
+                raise StopIteration
+            tool = "talk_to" if target.kind in TALKED_KINDS else "go_to"
+            return ToolCall(tool, [self.label])
+        if situation == "choice":
+            shown = read_state(self.runner.emu).get("text") or ""
+            nickname = "nickname" in shown.lower()
+            return ToolCall("choose", ["no" if nickname else self.answer])
+        if situation == "naming":
+            return ToolCall("type_name", [NICKNAME])
+        if situation in ("battle_menu", "battle_moves"):
+            return rule_battle(self, obs) or ToolCall("fight", [1])
+        for tool in MENU_TOOLS:
+            if tool in obs.tools:
+                return ToolCall(tool, [])
+        if "advance" in obs.tools:
+            return ToolCall("advance", [])
+        raise StopIteration
+
+
+_CLOSE = object()
+
+
+class BridgePolicy(LLMPolicy):
+    """LLMPolicy whose model is the caller: each chat request waits for a
+    reply given through ``SimRunner``. Validation and the planner's repair
+    retry are LLMPolicy's own."""
+
+    def __init__(self) -> None:
+        super().__init__("sim://bridge", "", "sim")
+        self.requests: queue.Queue = queue.Queue()
+        self.replies: queue.Queue = queue.Queue()
+        self.kind = ""
+
+    def plan(self, obs):
+        self.kind = "planner"
+        return super().plan(obs)
+
+    def act(self, obs) -> ToolCall:
+        self.kind = "executor"
+        return super().act(obs)
+
+    def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
+        self.requests_made += 1
+        self.requests.put({"kind": self.kind, "prompt": prompt,
+                           "trigger": self.planner_trigger})
+        reply = self.replies.get()
+        if reply is _CLOSE:
+            raise SystemExit("simulator runner closed")
+        self.last_usage = {}
+        self.last_tokens_in = self.last_tokens_out = 0
+        return reply
+
+
+class SimRunner:
+    """The harness Runner on a ``SimGame``."""
+
+    def __init__(self, game: SimGame, policy: LLMPolicy | None = None,
+                 config: RunConfig | None = None,
+                 source: str | Path | None = None) -> None:
+        self.game = game
+        self.emu = SimEmu(game, source)
+        self.policy = policy or BridgePolicy()
+        self.harness = Runner(self.emu, self.policy,
+                              config or sim_config(None))
+        self.harness.nav = SimNav(self.emu, self.harness.world,
+                                  enforce_seen=self.policy.is_model,
+                                  hand_over=self.policy.is_model)
+        if hasattr(self.policy, "runner"):
+            self.policy.runner = self.harness
+        self._thread: threading.Thread | None = None
+        self._turn: dict | None = None
+        self._rows_taken = 0
+        self.done = False
+
+    # -- setup -------------------------------------------------------------
+
+    def start(self) -> None:
+        """Runner.load_start without a state file: fresh harness memory."""
+        harness = self.harness
+        harness._reset_memory()
+        state = self.game.state()
+        if state["map_name"] != NEW_GAME:
+            harness.world.update(state)
+        harness.checkpoint_hit = set()
+        observe_checkpoints(state, harness.checkpoint_hit)
+        harness.ready = True
+
+    def load_memory(self, stem: str | Path) -> dict:
+        return self.harness.load_memory(stem)
+
+    def save_memory(self, stem: str | Path) -> dict:
+        return self.harness.save_memory(stem)
+
+    # -- scripted executor ---------------------------------------------------
+
+    def carry_out(self, label: str, max_steps: int = ROLLOUT_STEPS,
+                  answer: str = "yes") -> list[dict]:
+        """outcome_table.rollout_one on the simulator: force ``label``, run
+        until the scripted executor stops; return the progress events."""
+        policy = ScriptedExecutor(label, answer)
+        policy.runner = self.harness
+        self.policy = self.harness.policy = policy
+        rows = len(self.harness.rows)
+        self.harness.config.max_steps = self.harness.step + max_steps
+        self.harness.run()
+        return [event for row in self.harness.rows[rows:]
+                for event in row.get("progress", [])
+                if event.get("type") != "hp_change"]
+
+    # -- model turns ---------------------------------------------------------
+
+    def _run(self) -> None:
+        try:
+            self.harness.run()
+            self.policy.requests.put({"kind": "done",
+                                      "stop": self.harness.stop_reason})
+        except SystemExit:
+            pass
+        except BaseException as exc:  # handed to the caller's thread
+            self.policy.requests.put({"kind": "error", "error": exc})
+
+    def _next_turn(self) -> dict:
+        if self._turn is None:
+            if self._thread is None:
+                if not isinstance(self.policy, BridgePolicy):
+                    raise SimUnsupported("model turns need a BridgePolicy")
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+            self._turn = self.policy.requests.get()
+            if self._turn["kind"] == "error":
+                raise self._turn["error"]
+            if self._turn["kind"] == "done":
+                self.done = True
+        return self._turn
+
+    def _reply(self, raw: str) -> None:
+        self._turn = None
+        self.policy.replies.put(raw)
+
+    def _expect(self, kind: str) -> dict:
+        turn = self._next_turn()
+        if turn["kind"] != kind:
+            raise SimUnsupported(f"the runner waits for a {turn['kind']} "
+                                 f"turn, not {kind}")
+        return turn
+
+    def next_turn(self) -> dict:
+        """The turn the runner waits for: kind ``planner``, ``executor`` or
+        ``done``, with its prompt and planner trigger."""
+        return self._next_turn()
+
+    def planner_prompt(self) -> tuple[str, str]:
+        turn = self._expect("planner")
+        return turn["prompt"], turn["trigger"]
+
+    def executor_prompt(self) -> str:
+        return self._expect("executor")["prompt"]
+
+    def _events_since(self) -> list[dict]:
+        rows = self.harness.rows[self._rows_taken:]
+        self._rows_taken = len(self.harness.rows)
+        return [event for row in rows for event in row.get("progress", [])
+                if event.get("type") != "hp_change"]
+
+    def apply_reply(self, raw: str) -> dict:
+        """Give the planner's reply; the runner validates it as it does a
+        model's (a rejected first reply gets the repair prompt as the next
+        planner turn) and runs until the next model turn."""
+        self._expect("planner")
+        self._reply(raw)
+        turn = self._next_turn()
+        policy = self.policy
+        repair = turn["kind"] == "planner" and "== REJECTED ==" in turn["prompt"]
+        refused = policy.first_rejected if repair else policy.rejected
+        return {"valid": not refused, "refused": refused or "",
+                "events": self._events_since(), "done": self.done}
+
+    def apply_executor_reply(self, raw: str) -> dict:
+        self._expect("executor")
+        self._reply(raw)
+        self._next_turn()
+        return {"valid": not self.policy.rejected,
+                "refused": self.policy.rejected or "",
+                "events": self._events_since(), "done": self.done}
+
+    def close(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self.policy.replies.put(_CLOSE)
+            self._thread.join(timeout=5)
+
+
+__all__ = ["SimRunner", "SimEmu", "SimNav", "ScriptedExecutor",
+           "BridgePolicy", "SimUnsupported", "read_state", "sim_config",
+           "DIRS", "INTERRUPTS"]

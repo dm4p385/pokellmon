@@ -2,8 +2,9 @@
 
     .venv/bin/python spike/sim_world_check.py
 
-maps_valid, names, register_clean, renders_in_harness, worlds_solvable,
-gates_hold, no_fixed_script, score_labels_sane, determinism, plus negative
+maps_valid, no_walk_into_signs, names, register_clean, renders_in_harness,
+worlds_solvable, gates_hold, no_fixed_script, score_labels_sane, determinism,
+plus negative
 controls that break a world on purpose and must be caught. The solver here is
 separate from the scorer in ``sim/quest.py``: it walks tiles with the
 harness's own blocking rule (``Navigator._blocked``) and the harness's
@@ -32,7 +33,11 @@ from pokellmon.maps import MAPS, resolve  # noqa: E402
 from pokellmon.navigation import Navigator  # noqa: E402
 from pokellmon.observation import Observation  # noqa: E402
 from pokellmon.prompts import GOAL  # noqa: E402
+from pokellmon.sim.game import (MB_POKEMART_SIGN,  # noqa: E402
+                                MB_POKEMON_CENTER_SIGN, MB_SIGNPOST,
+                                SimGame, SimUnsupported)
 from pokellmon.sim.quest import BADGE, UNSOLVABLE  # noqa: E402
+from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.worldgen import (CENTER_SUFFIX, HOME_NAME, MAX_LINE,  # noqa: E402
                                     SIM_GROUPS, generate_world, real_words,
                                     register, unregister)
@@ -193,6 +198,27 @@ def map_errors(world) -> list[str]:
         errors.append("home or Pokemon Center missing")
     if not world.start_party:
         errors.append("empty starting party: grass would be reachable with no POKéMON")
+    return errors
+
+
+# pret field_control_avatar.c TrySetUpWalkIntoSignpostScript: behaviours a
+# step or a turn opens; SimGame refuses them (text timing unknown).
+WALK_INTO_SIGNS = (MB_SIGNPOST, MB_POKEMON_CENTER_SIGN, MB_POKEMART_SIGN)
+
+
+def walk_into_errors(world) -> list:
+    """Tiles a SimGame of the world reads as a walk-into signpost, and signs
+    whose walk-up (from the south, facing north) the simulator refuses."""
+    game = SimGame(world, Rng(world.seed))
+    errors = [(key, x, y) for key, data in world.maps.items()
+              for y in range(data["height"]) for x in range(data["width"])
+              if game.behavior(x, y, key) in WALK_INTO_SIGNS]
+    for key, x, y in world.signs:
+        game.key, game.x, game.y, game.facing = key, x, y + 1, "up"
+        try:
+            game.walk("up")
+        except SimUnsupported:
+            errors.append(("refused", key, x, y))
     return errors
 
 
@@ -524,6 +550,19 @@ def main() -> int:
     check.add("maps_valid", not bad,
               f"{len(worlds)} worlds, maps per world {min(sizes)}-{max(sizes)}"
               + (f"; {dict(list(bad.items())[:3])}" if bad else ""))
+
+    signposts = {seed: walk_into_errors(world)[:3]
+                 for seed, world in zip(SEEDS, worlds)}
+    signposts = {seed: errs for seed, errs in signposts.items() if errs}
+    control = copy.deepcopy(base)
+    key = next(k for k, v in control.maps.items() if v["warps"])
+    control.maps[key]["warps"][0]["behavior"] = MB_SIGNPOST
+    check.add("no_walk_into_signs",
+              not signposts and bool(walk_into_errors(control)),
+              f"{sum(len(w.signs) for w in worlds)} signs in {len(worlds)} "
+              f"worlds, no tile with behaviour 0x84/0x87/0x88, walk-ups not "
+              f"refused; a 0x84 warp caught"
+              + (f"; {dict(list(signposts.items())[:3])}" if signposts else ""))
 
     real = all_real_words()
     named = {seed: name_errors(world, real) for seed, world in zip(SEEDS, worlds)}

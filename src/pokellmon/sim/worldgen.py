@@ -17,7 +17,10 @@ game has and the real maps' conventions, read off ``pokellmon.maps``:
   minus ``offset``, the reverse connection has ``-offset`` and the opposite
   direction, and the walkable gap tiles line up on both sides.
 - People stand still (no wandering); signs sit on a collision tile with
-  floor to the south.
+  floor to the south. Signs are face-and-press-A signs on behaviour 0 (the
+  maps carry no behaviour grid, so ``SimGame.behavior`` gives 0), never a
+  walk-into signpost (0x84, or 0x87/0x88), whose text timing the simulator
+  refuses; ``sim_world_check`` ``no_walk_into_signs`` asserts it.
 
 Map keys use the reserved groups ``SIM_GROUPS``. ``register(world)`` adds a
 world to the harness's map tables for this process; ``unregister(world)``
@@ -39,7 +42,9 @@ DOOR_BEHAVIOR = 0x69      # MB_WARP_DOOR (pret metatile_behaviors.h)
 MAT_BEHAVIOR = 0x65       # MB_SOUTH_ARROW_WARP: the working tile of a mat
 MAT_SIDE_BEHAVIOR = 0     # the mat's side tiles, as in real interiors
 # Every FireRed route's land encounter rate and the land slot rates (pret
-# src/data/wild_encounters.json, "encounter_rates" of land_mons).
+# src/data/wild_encounters.json, "encounter_rates" of land_mons). A table
+# needs all 12 slots; SimGame ignores each entry's rate field and uses its
+# own fixed LAND_SLOT_RATES (the same values), so nothing may rely on it.
 ENCOUNTER_RATE = 21
 LAND_SLOT_RATES = (20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1)
 # Only species from FireRed's own land tables (pret wild_encounters.json,

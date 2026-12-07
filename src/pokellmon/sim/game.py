@@ -1,0 +1,1088 @@
+"""The simulator's game layer: one overworld the harness reads as it reads
+FireRed (``state()`` returns the ``state.read_state()`` format).
+
+Only mechanics that match the real game exactly are here; each one has a row
+in ``docs/design/sim-fidelity-ledger.md`` with its pret source and the check
+that proves it (``spike/sim_runner_check.py``). Anything that cannot be made
+exact is left out: battles (Track A; a wild encounter hands its mon to
+``on_wild_encounter``), wandering people, scripted cutscenes (the whiteout's
+"scurried back home" text and the healer's script among them), menus, and
+walk-into signposts (their text timing is unknown: opening one raises
+``SimUnsupported``).
+
+The game is driven by the harness's own executor code through
+``sim.runner``: ``walk`` is one held d-pad step, ``hold`` a held direction
+into a warp, ``press`` a button tap.
+"""
+
+from __future__ import annotations
+
+import copy
+import pickle
+from dataclasses import dataclass, field
+
+from .. import state as _state
+from ..data import ITEMS, SPECIES
+from ..maps import MAPS
+
+DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+# Facing as the object event stores it (pret DIR_SOUTH..DIR_EAST).
+FACING_CODES = {"down": 1, "up": 2, "left": 3, "right": 4}
+FACING_WORDS = {code: word for word, code in FACING_CODES.items()}
+POCKETS = ("items", "key_items", "poke_balls", "tm_hm", "berries")
+NO_MAP_NAME = "map {group},{num}"
+LOCALID_PLAYER = 0xFF
+
+# pret include/constants/metatile_behaviors.h
+MB_SOUTH_ARROW_WARP = 0x65
+ARROW_WARPS = {0x62: "right", 0x63: "left", 0x64: "up", 0x65: "down"}
+STAIR_WARPS = {0x6C: "right", 0x6D: "left", 0x6E: "right", 0x6F: "left"}
+MB_WARP_DOOR = 0x69
+# pret field_control_avatar.c IsWarpMetatileBehavior: these warp the moment
+# the player steps onto them (TryStartWarpEventScript, a step-based script).
+STEP_WARPS = {0x60, 0x61, 0x69, 0x6A, 0x6B}
+# MB_UP_ESCALATOR..MB_DOWN_ESCALATOR (pret MetatileBehavior_IsEscalator; the
+# values as in STEP_WARPS): arriving on one, the player rides off it
+# a tile (seen on the emulator: Viridian Pokemon Center 2F (1, 6) to (2, 6),
+# facing east) on a timing not measured, so the arrival is refused.
+ESCALATORS = {0x6A, 0x6B}
+MB_SIGNPOST = 0x84
+# Directional walls and ledges (metatile_behaviors.h; metatile_behavior.c
+# MetatileBehavior_Is{North,South,East,West}Blocked, IsJump*).
+BLOCKED_SIDES = {0x30: {"right"}, 0x31: {"left"}, 0x32: {"up"},
+                 0x33: {"down"}, 0x34: {"up", "right"}, 0x35: {"up", "left"},
+                 0x36: {"down", "right"}, 0x37: {"down", "left"}}
+LEDGES = {0x38: "right", 0x39: "left", 0x3A: "up", 0x3B: "down"}
+OPPOSITE = {"up": "down", "down": "up", "left": "right", "right": "left"}
+# Elevations that never mismatch and that freeze an object's elevation
+# (pret IsElevationMismatchAt, ObjectEventUpdateElevation).
+ELEVATION_ANY = 0
+ELEVATION_BRIDGE = 15
+DEFAULT_ELEVATION = 3
+MB_POKEMON_CENTER_SIGN = 0x87
+MB_POKEMART_SIGN = 0x88
+# Arrival facing after a warp, by the arrival tile's behaviour
+# (pret overworld.c GetAdjustedInitialDirection).
+ARRIVAL_FACING = {0x60: "down", 0x69: "down", 0x65: "up", 0x64: "down",
+                  0x63: "right", 0x62: "left", 0x6C: "left", 0x6E: "left",
+                  0x6D: "right", 0x6F: "right"}
+# The door exit animation walks the player one tile south off a door
+# (measured on the emulator: every door arrival in states/conformance).
+DOOR_EXIT_STEP = {MB_WARP_DOOR: "down"}
+
+# Text printing (pret text.c RenderText, options text speed MID: 4 frames a
+# character). A page is typed from the frame its box opens; the harness reads
+# it as text_ready once every character is typed. TEXT_START_FRAMES is the
+# box's first frames before typing (measured: a page shows 22 characters 92
+# frames after the A press that opened it, in states/conformance).
+TEXT_FRAMES_PER_CHAR = 4
+TEXT_START_FRAMES = 4
+# Object events load within this many tiles of the player and unload
+# beyond it (pret TrySpawnObjectEvents, RemoveObjectEventIfOutsideView: the
+# camera position minus 2 to plus MAP_OFFSET_W + 2 across and 0 to
+# MAP_OFFSET_H + 2 down, in coordinates offset by MAP_OFFSET = 7).
+MAP_OFFSET = 7
+VIEW_LEFT = MAP_OFFSET + 2
+VIEW_RIGHT = 2 * MAP_OFFSET + 1 + 2 - MAP_OFFSET
+VIEW_UP = MAP_OFFSET
+VIEW_DOWN = 2 * MAP_OFFSET + 2 - MAP_OFFSET
+OBJECT_EVENTS_COUNT = 16
+# Wild encounters (pret src/wild_encounter.c), land tables only (the
+# simulator has no surfing, fishing or rock smash).
+MB_TALL_GRASS = 0x02
+TILE_ENCOUNTER_NONE = 0
+TILE_ENCOUNTER_LAND = 1  # metatile attribute bits 24-26 (fieldmap.c)
+MAX_ENCOUNTER_RATE = 1600
+GLOBAL_DICE_PERCENT = 60      # DoGlobalWildEncounterDiceRoll
+COOLDOWN_PERCENT = 5          # HandleWildEncounterCooldown: encRate 5 * 256 / 256
+NO_COOLDOWN_RATE = 80         # GetMapBaseEncounterCooldown: rate >= 80 -> 0
+MAX_COOLDOWN = 8
+LAND_SLOT_RATES = (20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1)
+WILD_RNG_MULTIPLIER = 0x41C64E6D  # ISO_RANDOMIZE2: RAND_MULT * val + 12345
+WILD_RNG_INCREMENT = 12345
+ABILITY_STENCH = 1
+ABILITY_ILLUMINATE = 35
+# Whiteout (pret overworld.c DoWhiteOut, ComputeWhiteOutMoneyLoss): money
+# lost is the party's highest level * 4 * this, by badge count, capped at the
+# money held.
+WHITEOUT_MONEY_MULTIPLIERS = (2, 4, 6, 9, 12, 16, 20, 25, 30)
+
+
+@dataclass
+class WildEncounterData:
+    """pret sWildEncounterData (the fields the land encounter uses)."""
+    rng_state: int = 0
+    prev_behavior: int = 0
+    rate_buff: int = 0        # u16
+    steps: int = 0            # u8 stepsSinceLastEncounter
+
+    def random(self) -> int:
+        """WildEncounterRandom: its own generator, apart from Random()."""
+        self.rng_state = (self.rng_state * WILD_RNG_MULTIPLIER
+                          + WILD_RNG_INCREMENT) & 0xFFFFFFFF
+        return self.rng_state >> 16
+
+
+class SimUnsupported(BaseException):
+    """A game or harness path the simulator does not model was reached.
+
+    A BaseException so the harness's ``except Exception`` around a tool call
+    (``runner.Runner._execute_target``) cannot turn a refusal into an
+    "error: runner exception" result that a run, and its data, carry on
+    with."""
+
+
+def land_slot(roll: int) -> int:
+    """ChooseWildMonIndex_Land: ``roll`` is Random() % 100."""
+    total = 0
+    for slot, rate in enumerate(LAND_SLOT_RATES):
+        total += rate
+        if roll < total:
+            return slot
+    return len(LAND_SLOT_RATES) - 1
+
+
+# Walking north into a door (pret field_control_avatar.c TryDoorWarp,
+# DoDoorWarp): the door opens, the player walks onto the door tile and the
+# screen fades; the map changes 82 frames after the d-pad is first held, and
+# the player is frozen until then. Measured on the emulator (Viridian City
+# house door, deepseek_flash_v031_seed1 step 362, facing north and facing
+# west: both on the door tile from frame 22, the house from frame 82).
+DOOR_ENTRY_FRAMES = 82
+
+# Pocket of an item, by id (pret src/data/items.h pocket field), as far as
+# the early game needs; anything else is an ITEMS POCKET item.
+KEY_ITEMS = {"OAK'S PARCEL", "TOWN MAP", "BICYCLE", "OLD AMBER",
+             "POKéDEX", "TEA"}
+BALLS = {"MASTER BALL", "ULTRA BALL", "GREAT BALL", "POKé BALL",
+         "SAFARI BALL"}
+ITEM_IDS = {name: item for item, name in ITEMS.items()}
+
+
+def pocket_of(name: str) -> str:
+    if name in KEY_ITEMS:
+        return "key_items"
+    if name in BALLS:
+        return "poke_balls"
+    if name.startswith(("TM", "HM")) and name[2:].isdigit():
+        return "tm_hm"
+    if name.endswith(" BERRY"):
+        return "berries"
+    return "items"
+
+
+@dataclass
+class Page:
+    """One page of a message box, as the harness reads it."""
+
+    text: str
+    page: int = 1              # text_page: the page's number in its message
+    choice: bool = False       # a yes/no box follows the typed page
+    valid: bool = True         # every glyph decodable (text_valid)
+    started: int = 0           # game frame its box opened (set when shown)
+    # What pressing A on this page does to the game (a script command that
+    # runs after the page): items given or taken, party added, flags set.
+    gives: tuple[str, int] | None = None     # (item name, quantity)
+    takes: tuple[str, int] | None = None
+    party_add: dict | None = None
+    sets_flag: str | None = None
+    game_flags: dict | None = None  # read_state "flags" keys set (FireRed)
+    # After a yes/no box: the pages that follow each answer.
+    yes: list["Page"] = field(default_factory=list)
+    no: list["Page"] = field(default_factory=list)
+    heals: bool = False
+
+
+@dataclass
+class SimObject:
+    """One object event template (a person, a ball, a sign sprite) and, while
+    the game has it loaded, its live object event.
+
+    ``x``, ``y`` are in the object's own map's coordinates; ``home`` is its
+    template tile there. While loaded, ``shift`` is what the game has added
+    to its coordinates since it spawned (pret
+    UpdateObjectEventCoordsForCameraUpdate, on a map connection), so the
+    game reports it at ``(x + shift[0], y + shift[1])``."""
+
+    local_id: int
+    x: int
+    y: int
+    map_key: tuple[int, int]
+    graphics: int = 0
+    facing: int = 1
+    index: int = 1
+    elevation: int = 3
+    invisible: bool = False
+    # The sprite engine's off-screen flag is not ported (no harness module
+    # reads it): None unless carried from a FireRed snapshot.
+    off_screen: bool | None = None
+    # Pages said when talked to: a fixed list (or a function giving the
+    # next talk's pages), or a Person (quest rules).
+    pages: list[Page] | None = None
+    person: object | None = None
+    home: tuple[int, int] | None = None
+    spawn_facing: int | None = None
+    loaded: bool = False
+    shift: tuple[int, int] = (0, 0)
+
+    def __post_init__(self) -> None:
+        self.map_key = tuple(self.map_key)
+        if self.home is None:
+            self.home = (self.x, self.y)
+        if self.spawn_facing is None:
+            self.spawn_facing = self.facing
+
+    def coords(self) -> tuple[int, int]:
+        """Where the game reports it (the current map's coordinates)."""
+        return self.x + self.shift[0], self.y + self.shift[1]
+
+
+def person_pages(person, flags: set[str], player: str) -> list[Page]:
+    """A quest ``Person``'s talk as pages, by the rules of ``Person.act``."""
+    def page(text: str, number: int) -> Page:
+        return Page(text=text.replace("{PLAYER}", player), page=number)
+
+    if person.sets_flag is not None and person.sets_flag in flags:
+        return [page(text, i + 1) for i, text in enumerate(
+            person.after or person.lines)]
+    if person.needs_flag is not None and person.needs_flag not in flags:
+        return [page(text, i + 1) for i, text in enumerate(
+            person.waiting or person.lines)]
+    pages = [page(text, i + 1) for i, text in enumerate(person.lines)]
+    effects = Page(text="")
+    if person.gives and person.gives.startswith("item:"):
+        effects.gives = (person.gives.split(":", 1)[1], 1)
+    if person.takes and person.takes.startswith("item:"):
+        effects.takes = (person.takes.split(":", 1)[1], 1)
+    effects.sets_flag = person.sets_flag
+    effects.heals = bool(getattr(person, "heals", False))
+    if person.asks is not None:
+        ask = page(person.asks, len(pages) + 1)
+        ask.choice = True
+        ask.yes = []
+        ask.no = [page(text, i + 1) for i, text in enumerate(person.declined)]
+        _attach(ask, effects)
+        pages.append(ask)
+    elif pages:
+        _attach(pages[-1], effects)
+    return pages
+
+
+def _attach(page: Page, effects: Page) -> None:
+    page.gives, page.takes = effects.gives, effects.takes
+    page.sets_flag, page.heals = effects.sets_flag, effects.heals
+
+
+class SimGame:
+    """The player in one world: position, party, bag, flags and the text box.
+
+    ``world`` has ``maps`` (``MAPS`` format, keys registered in ``MAPS``),
+    ``start`` ((map key, x, y)), ``people`` ({(map key, x, y): Person}) and
+    ``signs`` ({(map key, x, y): [pages]}); optional ``objects`` (a list of
+    ``SimObject``), ``party``, ``bag``, ``flags``, ``badges``, ``facing``,
+    ``player_name``, ``rival_name``, ``gender``, ``old_man_var`` override
+    the defaults (the FireRed fixture sets them from a snapshot).
+
+    The battle hook ``on_wild_encounter`` is a callable ``(game, mon, slot)``
+    run when a wild encounter starts (``game.wild_mon`` is ``mon``). A world
+    with encounters must set it: an encounter with no hook raises
+    ``SimUnsupported`` rather than freezing the player. While ``wild_mon`` is
+    set, ``walk``, ``hold`` and ``press`` do nothing. When the battle ends the
+    hook must
+    - set ``game.battle_outcome`` to the pret ``B_OUTCOME_*`` code
+      (gBattleOutcome: 1 won, 2 lost, 4 ran, 7 caught), which
+      ``tools.py`` (``Tools._ended``) and ``progress.py``
+      (``battle_outcome``) read;
+    - on a loss call ``game.whiteout()`` (which clears ``wild_mon``),
+      otherwise clear ``game.wild_mon`` itself.
+    ``state()`` reports ``in_battle`` False: the battle screen's state comes
+    from the hook's battle (Track A's ``WildBattle.battle_state()``).
+    """
+
+    def __init__(self, world, rng) -> None:
+        self.world = world
+        self.rng = rng
+        self.maps = world.maps
+        key, x, y = world.start
+        self.key, self.x, self.y = tuple(key), x, y
+        self.facing = getattr(world, "facing", "down")
+        self.player_name = getattr(world, "player_name", "PLAYER")
+        self.rival_name = getattr(world, "rival_name", "RIVAL")
+        self.gender = getattr(world, "gender", 0)
+        self.old_man_var = getattr(world, "old_man_var", 2)
+        self.party = copy.deepcopy(list(getattr(world, "party", [])))
+        bag = getattr(world, "bag", None) or {}
+        self.bag = {pocket: copy.deepcopy(list(bag.get(pocket, [])))
+                    for pocket in POCKETS}
+        self.flags = dict(getattr(world, "flags", None) or {
+            "starter": False, "pokedex": False, "rival_completed": False,
+            "defeated_brock": False, "brock_beaten": False})
+        self.badges = list(getattr(world, "badges", None) or [False] * 8)
+        self.quest_flags: set[str] = set(getattr(world, "quest_flags", ()))
+        objects = getattr(world, "objects", None)
+        self.objects: list[SimObject] = (copy.deepcopy(objects)
+                                         if objects is not None
+                                         else self._objects_from_people())
+        self.player_graphics = getattr(world, "player_graphics", 0)
+        self.player_index = getattr(world, "player_index", 0)
+        self.player_elevation = getattr(world, "player_elevation",
+                                        DEFAULT_ELEVATION)
+        self.player_previous_elevation = getattr(
+            world, "player_previous_elevation", self.player_elevation)
+        # The player object keeps the map it was spawned on (a warp or a
+        # load, pret InitPlayerAvatar); a map connection does not respawn it.
+        self.player_map = tuple(getattr(world, "player_map", None) or self.key)
+        # A world starts as a map load does, unless its objects carry their
+        # load state (a FireRed snapshot fixture).
+        if not getattr(world, "objects_loaded", False):
+            self._load_map()
+        self.signs = dict(getattr(world, "signs", {}) or {})
+        # The open text box: pages still to show, the one shown, the yes/no
+        # cursor and what ends the talk.
+        self.pages: list[Page] = []
+        self.page: Page | None = None
+        self.cursor_yes = True
+        # gBattleOutcome keeps the last battle's result until the next one.
+        self.battle_outcome = getattr(world, "battle_outcome", 0)
+        self.frames = 0
+        # A door being walked into: (its warp, the frame the map changes).
+        self.pending_warp: tuple[dict, int] | None = None
+        # Wild encounters: each map's land table [(species, min level, max
+        # level, rate)] and encounter rate; the wild generator's state (a
+        # new game seeds it with one Random(), pret new_game.c
+        # ResetMenuAndMonGlobals -> SeedWildEncounterRng).
+        self.encounters = dict(getattr(world, "encounters", None) or {})
+        self.encounter_rates = dict(
+            getattr(world, "encounter_rates", None) or {})
+        wild = getattr(world, "wild", None)
+        self.wild = (copy.deepcopy(wild) if wild is not None
+                     else WildEncounterData(rng_state=rng.next() if hasattr(
+                         rng, "next") else 0))
+        self.repel_steps = getattr(world, "repel_steps", 0)
+        # The battle hook (see the class docstring): Track A's WildBattle
+        # runs the battle. Until the hook clears ``wild_mon`` the player is
+        # frozen, as in the real game. Wiring, not game state: snapshot()
+        # leaves it out.
+        self.on_wild_encounter = None
+        self.wild_mon = None
+        self.money = getattr(world, "money", 0)
+        # Where a whiteout respawns the player (pret heal_location.c
+        # SetWhiteoutRespawnWarpAndHealerNpc): (map key, x, y).
+        self.respawn = getattr(world, "respawn", None)
+        text = getattr(world, "text", None)
+        if text is not None:  # a snapshot taken with a box open
+            self.page = text["page"]
+            self.pages = list(text.get("rest", []))
+            self.frames = text.get("frames", 0)
+
+    def _objects_from_people(self) -> list[SimObject]:
+        objects = []
+        for index, ((key, x, y), person) in enumerate(
+                sorted(self.world.people.items(),
+                       key=lambda item: (item[0][0], item[0][1:]))):
+            graphics = getattr(person, "graphics", None)
+            objects.append(SimObject(
+                local_id=getattr(person, "local_id", 0) or index + 1,
+                x=x, y=y, map_key=tuple(key),
+                graphics=0 if graphics is None else graphics,
+                facing=FACING_CODES.get(getattr(person, "facing", "down"), 1),
+                index=index + 1, person=person))
+        return objects
+
+    # -- reading ---------------------------------------------------------
+
+    def typed(self) -> int:
+        """Characters of the open page typed so far."""
+        elapsed = self.frames - self.page.started - TEXT_START_FRAMES
+        return max(0, elapsed // TEXT_FRAMES_PER_CHAR)
+
+    def page_ready(self) -> bool:
+        return self.page is not None and self.typed() >= len(self.page.text)
+
+    @property
+    def situation(self) -> str:
+        if self.page is None:
+            return "free"
+        # The yes/no box opens once its question is typed.
+        return "choice" if self.page.choice and self.page_ready() \
+            else "dialogue"
+
+    def map_name(self, key=None) -> str:
+        """The name read_state gives a map: ``state.MAP_NAMES`` (which
+        ``worldgen.register`` extends), else ``map G,N``."""
+        key = tuple(key or self.key)
+        return _state.MAP_NAMES.get(key, NO_MAP_NAME.format(
+            group=key[0], num=key[1]))
+
+    def present(self) -> list[SimObject]:
+        """Object events the game has loaded now, on any map (one left
+        behind on the previous map stays until it is out of view)."""
+        return [obj for obj in self.objects
+                if obj.loaded and self._shown(obj)]
+
+    def _shown(self, obj: SimObject) -> bool:
+        person = obj.person
+        return person is None or not hasattr(person, "present") \
+            or person.present(self.quest_flags)
+
+    def object_events(self) -> list[dict]:
+        events = [{
+            "index": self.player_index, "x": self.x, "y": self.y,
+            "graphics": self.player_graphics, "local_id": LOCALID_PLAYER,
+            "map_num": self.player_map[1], "map_group": self.player_map[0],
+            "elevation": self.player_elevation,
+            "facing": FACING_CODES[self.facing], "is_player": True,
+            "invisible": False, "off_screen": False}]
+        for obj in self.present():
+            x, y = obj.coords()
+            events.append({
+                "index": obj.index, "x": x, "y": y,
+                "graphics": obj.graphics, "local_id": obj.local_id,
+                "map_num": obj.map_key[1], "map_group": obj.map_key[0],
+                "elevation": self.object_elevation(obj), "facing": obj.facing,
+                "is_player": False, "invisible": obj.invisible,
+                "off_screen": obj.off_screen})
+        return sorted(events, key=lambda event: event["index"])
+
+    # -- object events (pret event_object_movement.c) ------------------------
+
+    def _in_view(self, x: int, y: int) -> bool:
+        """Inside the rectangle TrySpawnObjectEvents and
+        RemoveObjectEventIfOutsideView use, in map tiles around the player."""
+        return (self.x - VIEW_LEFT <= x <= self.x + VIEW_RIGHT
+                and self.y - VIEW_UP <= y <= self.y + VIEW_DOWN)
+
+    def _spawn_in_view(self) -> None:
+        """TrySpawnObjectEvents: every template of this map in view, not
+        hidden and not already loaded, takes the first free slot."""
+        loaded = {(obj.map_key, obj.local_id) for obj in self.objects
+                  if obj.loaded}
+        for obj in sorted((obj for obj in self.objects
+                           if obj.map_key == self.key),
+                          key=lambda obj: obj.local_id):
+            if (obj.map_key, obj.local_id) in loaded \
+                    or not self._shown(obj) or not self._in_view(*obj.home):
+                continue
+            used = {self.player_index} | {other.index for other in
+                                          self.objects if other.loaded}
+            obj.index = next(slot for slot in range(OBJECT_EVENTS_COUNT)
+                             if slot not in used)
+            obj.x, obj.y = obj.home
+            obj.facing = obj.spawn_facing
+            obj.shift = (0, 0)
+            obj.loaded = True
+            loaded.add((obj.map_key, obj.local_id))
+
+    def _remove_out_of_view(self) -> None:
+        """RemoveObjectEventsOutsideView: an object goes when both where it
+        stands and its template tile are out of view."""
+        for obj in self.objects:
+            if not obj.loaded:
+                continue
+            home = (obj.home[0] + obj.shift[0], obj.home[1] + obj.shift[1])
+            if not self._in_view(*obj.coords()) and not self._in_view(*home):
+                obj.loaded = False
+
+    def _camera_moved(self) -> None:
+        """UpdateObjectEventsForCameraUpdate, after every tile the camera
+        moves with the player."""
+        self._spawn_in_view()
+        self._remove_out_of_view()
+
+    def _load_map(self) -> None:
+        """A warp or a map load: InitObjectEventsLocal (ResetObjectEvents,
+        the player takes slot 0, then TrySpawnObjectEvents)."""
+        for obj in self.objects:
+            obj.loaded = False
+        self.player_index = 0
+        self.player_map = self.key
+        # InitPlayerAvatar spawns the player at elevation 0; the first
+        # frame's ObjectEventUpdateElevation sets the tile's.
+        self.player_elevation = self.player_previous_elevation = ELEVATION_ANY
+        self._settle_elevation(None)
+        self._spawn_in_view()
+
+    def state(self) -> dict:
+        """The game as ``state.read_state()`` reports it."""
+        page = self.page
+        ready = self.page_ready()
+        text = None
+        if page is not None:
+            # A page still typing shows its typed part (read_state strips it).
+            text = (page.text if ready
+                    else page.text[:self.typed()].strip()) or None
+        source = "field" if page is not None else None
+        if text and source == "field":
+            # read_state: field text read while facing a sign is the sign's.
+            dx, dy = DIRECTIONS[self.facing]
+            if (self.x + dx, self.y + dy) in self.mapdata().get("signs", ()):
+                source = "sign"
+        situation = self.situation
+        return {
+            "map_group": self.key[0], "map_num": self.key[1],
+            "map_name": self.map_name(),
+            "x": self.x, "y": self.y, "warp_x": 0, "warp_y": 0,
+            "old_man_var": self.old_man_var,
+            "player_name": self.player_name, "gender": self.gender,
+            "rival_name": self.rival_name,
+            "party": copy.deepcopy(self.party),
+            "battle": None,
+            "bag": copy.deepcopy(self.bag),
+            "object_events": self.object_events(),
+            "in_battle": False,
+            "situation": situation,
+            "battle_main_func": 0, "battle_communication": 0,
+            "battle_outcome": self.battle_outcome,
+            "start_menu_window": 0xFF,
+            "choice_box": situation == "choice",
+            "callback2": 0,
+            "text_state": 1 if page is not None else 0,
+            "text_active": page is not None,
+            "text": text, "text_source": source,
+            "text_page": page.page if page is not None else None,
+            "text_valid": page is not None and page.valid,
+            "text_ready": ready,
+            "flags": dict(self.flags),
+            "badges": list(self.badges),
+        }
+
+    # -- map geometry ----------------------------------------------------
+
+    def mapdata(self, key=None) -> dict:
+        return self.maps.get(tuple(key or self.key)) or MAPS[tuple(key or self.key)]
+
+    def behavior(self, x: int, y: int, key=None) -> int:
+        """The tile's metatile behaviour. A map without a behaviour grid (a
+        generated world) has its warps' behaviours, ``G`` tall grass and 0
+        (MB_NORMAL) elsewhere: its signs are behaviour 0, face-and-press-A
+        signs as 25 FireRed signs are, never walk-into signposts."""
+        data = self.mapdata(key)
+        grid = data.get("behaviors")
+        if grid is not None:
+            return grid[y][x]
+        for warp in data["warps"]:
+            if (warp["x"], warp["y"]) == (x, y):
+                return _int(warp.get("behavior", 0))
+        if data["terrain"][y][x] == "G":
+            return MB_TALL_GRASS
+        return 0
+
+    def encounter_type(self, x: int, y: int, key=None) -> int:
+        """The tile's metatile encounter type (a world's ``G`` is grass)."""
+        data = self.mapdata(key)
+        grid = data.get("encounter_types")
+        if grid is not None:
+            return grid[y][x]
+        return (TILE_ENCOUNTER_LAND if data["terrain"][y][x] == "G"
+                else TILE_ENCOUNTER_NONE)
+
+    def elevation(self, x: int, y: int, key=None) -> int:
+        """The tile's elevation (map block bits 12-15); a map without an
+        elevation grid is all DEFAULT_ELEVATION."""
+        grid = self.mapdata(key).get("elevations")
+        return DEFAULT_ELEVATION if grid is None else grid[y][x]
+
+    def _settle_elevation(self, before: tuple[int, int] | None) -> None:
+        """ObjectEventUpdateElevation for the player, standing on its tile
+        after a move from ``before`` (None: placed, as after a warp): the
+        tile's elevation, unless either tile is a bridge (15); the last
+        elevation other than 0 and 15 is kept as previousElevation."""
+        here = self.elevation(self.x, self.y)
+        if ELEVATION_BRIDGE in (here, self.elevation(*before)
+                                if before is not None else here):
+            return
+        self.player_elevation = here
+        if here != ELEVATION_ANY:
+            self.player_previous_elevation = here
+
+    def object_elevation(self, obj: SimObject) -> int:
+        """A standing object's elevation: its tile's, unless that is a
+        bridge (ObjectEventUpdateElevation runs every frame)."""
+        x, y = obj.x, obj.y
+        data = self.mapdata(obj.map_key)
+        if not (0 <= x < data["width"] and 0 <= y < data["height"]):
+            return obj.elevation
+        here = self.elevation(x, y, obj.map_key)
+        return obj.elevation if here == ELEVATION_BRIDGE else here
+
+    def _collides(self, direction: str, tx: int, ty: int, key=None) -> bool:
+        """GetCollisionAtCoords for the player stepping onto ``(tx, ty)`` of
+        map ``key`` (the current map if None): the collision bits, a
+        directional wall on either tile (IsMetatileDirectionallyImpassable),
+        an elevation mismatch, or a loaded object on the tile ahead."""
+        data = self.mapdata(key)
+        if data["collision"][ty][tx] == "1":
+            return True
+        if direction in BLOCKED_SIDES.get(self.behavior(self.x, self.y), ()) \
+                or OPPOSITE[direction] in BLOCKED_SIDES.get(
+                    self.behavior(tx, ty, key), ()):
+            return True
+        elevation = self.elevation(tx, ty, key)
+        if self.player_elevation != ELEVATION_ANY and elevation not in (
+                ELEVATION_ANY, ELEVATION_BRIDGE) \
+                and elevation != self.player_elevation:
+            return True
+        dx, dy = DIRECTIONS[direction]
+        return any(obj.coords() == (self.x + dx, self.y + dy)
+                   and _compatible(self.player_elevation,
+                                   self.object_elevation(obj))
+                   for obj in self.present())
+
+    def object_at(self, x: int, y: int) -> SimObject | None:
+        """The loaded object an A press facing ``(x, y)`` talks to
+        (GetInFrontOfPlayerPosition, GetObjectEventIdByPosition; visibility
+        is not checked)."""
+        elevation = (self.player_previous_elevation
+                     if self.elevation(self.x, self.y) != ELEVATION_ANY
+                     else ELEVATION_ANY)
+        return next((obj for obj in self.present()
+                     if obj.coords() == (x, y)
+                     and _compatible(elevation, self.object_elevation(obj))),
+                    None)
+
+    def _connection(self, direction: str) -> dict | None:
+        return next((conn for conn in self.mapdata()["connections"]
+                     if conn["direction"] == direction), None)
+
+    # -- input -----------------------------------------------------------
+
+    def walk(self, direction: str) -> None:
+        """One held d-pad step: turn to face it, then move one tile if the
+        way is open (pret field_player_avatar.c PlayerNotOnBikeMoving,
+        CheckForObjectEventCollision; field_control_avatar.c)."""
+        if self.page is not None or self.pending_warp is not None \
+                or self.wild_mon is not None:
+            return
+        turned = direction != self.facing
+        self.facing = direction
+        if turned:
+            # Held from a standstill facing elsewhere, the player turns in
+            # place first, and the turn ends on a tile centre: the signpost
+            # and wild encounter checks run there too (FieldGetPlayerInput
+            # sets checkStandardWildEncounter at T_TILE_CENTER; measured on
+            # the emulator: two encounter checks for a reversing step).
+            self._step_done()
+            if self.page is not None or self.wild_mon is not None:
+                return
+        # Standing on an arrow or stair warp and pressing its way warps
+        # (TryArrowWarp).
+        here = self.behavior(self.x, self.y)
+        if (ARROW_WARPS.get(here) == direction
+                or STAIR_WARPS.get(here) == direction) and \
+                self._warp_at(self.x, self.y):
+            self._warp(self._warp_at(self.x, self.y))
+            return
+        dx, dy = DIRECTIONS[direction]
+        nx, ny = self.x + dx, self.y + dy
+        data = self.mapdata()
+        if not (0 <= nx < data["width"] and 0 <= ny < data["height"]):
+            self._cross(direction, nx, ny)
+            return
+        ahead = self.behavior(nx, ny)
+        if direction == "up" and ahead == MB_WARP_DOOR and self._warp_at(nx, ny):
+            before = (self.x, self.y)
+            self.x, self.y = nx, ny
+            self._camera_moved()
+            self._settle_elevation(before)
+            self.pending_warp = (self._warp_at(nx, ny),
+                                 self.frames + DOOR_ENTRY_FRAMES)
+            return
+        if LEDGES.get(ahead) == direction:
+            self._jump(direction)
+            return
+        if self._collides(direction, nx, ny):
+            self._walk_into_sign()
+            return
+        before = (self.x, self.y)
+        self.x, self.y = nx, ny
+        self._camera_moved()
+        self._settle_elevation(before)
+        warp = self._warp_at(nx, ny)
+        if warp is not None and self.behavior(nx, ny) in STEP_WARPS:
+            self._warp(warp)
+            return
+        self._step_done()
+
+    def _step_done(self) -> None:
+        """The player reached a tile centre after a step (pret
+        ProcessPlayerFieldInput with checkStandardWildEncounter): a
+        walk-into signpost first, then the wild encounter check."""
+        self._walk_into_sign()
+        self._wild_step()
+
+    def _ability_effect(self) -> int:
+        """GetAbilityEncounterRateModType: 1 for a lead with STENCH, 2 for
+        ILLUMINATE. The party record has no personality bit, so a lead whose
+        species may have either and something else is left out."""
+        if not self.party:
+            return 0
+        abilities = SPECIES[self.party[0]["species"]]["abilities"]
+        effects = {ABILITY_STENCH: 1, ABILITY_ILLUMINATE: 2}
+        possible = {effects.get(ability, 0) for ability in abilities if ability}
+        if len(possible) > 1:
+            raise SimUnsupported(
+                "a lead that may have STENCH or ILLUMINATE is not ported")
+        return possible.pop() if possible else 0
+
+    def _encounter_cooldown(self, encounter_type: int, rate: int | None,
+                            ability: int) -> bool:
+        """HandleWildEncounterCooldown (no flutes or CLEANSE TAG)."""
+        if encounter_type != TILE_ENCOUNTER_LAND or rate is None:
+            return False
+        min_steps = (0 if rate >= NO_COOLDOWN_RATE else MAX_COOLDOWN
+                     if rate < 10 else MAX_COOLDOWN - rate // 10)
+        percent = COOLDOWN_PERCENT
+        if ability == 1:
+            min_steps, percent = min_steps * 2, percent // 2
+        elif ability == 2:
+            min_steps, percent = min_steps // 2, percent * 2
+        if self.wild.steps >= min_steps:
+            return True
+        self.wild.steps = (self.wild.steps + 1) & 0xFF
+        return self.rng.next() % 100 < percent
+
+    def _rate_test(self, rate: int, ability: int) -> bool:
+        """DoWildEncounterRateTest on foot (no bike, flute or CLEANSE TAG)."""
+        rate = rate * 16 + self.wild.rate_buff * 16 // 200
+        if ability == 1:
+            rate //= 2
+        elif ability == 2:
+            rate *= 2
+        rate = min(rate, MAX_ENCOUNTER_RATE)
+        return self.wild.random() % MAX_ENCOUNTER_RATE < rate
+
+    def _add_rate_buff(self, rate: int) -> None:
+        """AddToWildEncounterRateBuff."""
+        self.wild.rate_buff = (0 if self.repel_steps
+                               else (self.wild.rate_buff + rate) & 0xFFFF)
+
+    def _wild_step(self) -> None:
+        """TryStandardWildEncounter on the tile stepped onto (land only; no
+        roamers; REPEL's step counter and its wore-off script are not
+        ported, so ``repel_steps`` must be 0)."""
+        if self.repel_steps:
+            raise SimUnsupported("REPEL steps are not ported")
+        behavior = self.behavior(self.x, self.y)
+        encounter_type = self.encounter_type(self.x, self.y)
+        table = self.encounters.get(self.key)
+        rate = self.encounter_rates.get(self.key) if table else None
+        ability = (self._ability_effect()
+                   if encounter_type == TILE_ENCOUNTER_LAND and rate is not None
+                   else 0)  # read only past the cooldown's early returns
+        started = False
+        if self._encounter_cooldown(encounter_type, rate, ability):
+            started = self._standard_wild_encounter(behavior, table, rate,
+                                                    ability)
+        if started:
+            self.wild.rate_buff = 0
+            self.wild.steps = 0
+        self.wild.prev_behavior = behavior
+
+    def _standard_wild_encounter(self, behavior: int, table: list,
+                                 rate: int, ability: int) -> bool:
+        """StandardWildEncounter for a land tile, then TryGenerateWildMon and
+        GenerateWildMon (make_wild draws the nature, personality and IVs)."""
+        from .battle import make_wild
+        if self.wild.prev_behavior != behavior \
+                and not self.rng.next() % 100 < GLOBAL_DICE_PERCENT:
+            return False
+        if not self._rate_test(rate, ability):
+            self._add_rate_buff(rate)
+            return False
+        # A land table has one entry per slot of LAND_SLOT_RATES; each
+        # entry's own rate field is ignored, as the game's slot rates are
+        # fixed (pret ChooseWildMonIndex_Land).
+        if len(table) != len(LAND_SLOT_RATES):
+            raise ValueError(f"a land encounter table has {len(table)} "
+                             f"entries, not {len(LAND_SLOT_RATES)}")
+        slot = land_slot(self.rng.next() % 100)
+        species, low, high, _ = table[slot]
+        low, high = min(low, high), max(low, high)
+        level = low + self.rng.next() % (high - low + 1)
+        if self.on_wild_encounter is None:
+            raise SimUnsupported(
+                "a wild encounter started with no battle hook: set "
+                "SimGame.on_wild_encounter before walking in grass")
+        self.wild_mon = make_wild(species, level, self.rng)
+        self.on_wild_encounter(self, self.wild_mon, slot)
+        return True
+
+    def whiteout(self) -> int:
+        """pret overworld.c DoWhiteOut after a lost battle: lose money
+        (ComputeWhiteOutMoneyLoss), heal the party (HealPlayerParty), warp
+        to the respawn point facing north (CB2_WhiteOut). Returns the money
+        lost. The "scurried back home" text and the healer's script that
+        follow are scripted cutscenes and not ported."""
+        if self.respawn is None:
+            raise SimUnsupported("no respawn point is known")
+        top = max([mon["level"] for mon in self.party] + [1])
+        lost = min(self.money, top * 4 * WHITEOUT_MONEY_MULTIPLIERS[
+            sum(map(bool, self.badges))])
+        self.money -= lost
+        for mon in self.party:
+            mon["hp"] = mon["max_hp"]
+            mon["status"] = 0
+            mon["status_label"] = _state.status_label(0)
+            for move in mon["moves"]:
+                move["pp"] = move["max_pp"]
+        self.page, self.pages = None, []
+        self.wild_mon = None
+        self.pending_warp = None
+        key, x, y = self.respawn
+        self.key, self.x, self.y = tuple(key), x, y
+        self.facing = "up"
+        self._load_map()
+        return lost
+
+    def _jump(self, direction: str) -> None:
+        """A ledge facing the way the player walks: a two-tile jump
+        (ShouldJumpLedge, PlayerJumpLedge; the landing tile is not
+        checked). The camera moves a tile at a time."""
+        dx, dy = DIRECTIONS[direction]
+        before = (self.x, self.y)
+        for _ in range(2):
+            self.x, self.y = self.x + dx, self.y + dy
+            self._camera_moved()
+        self._settle_elevation(before)
+        self._step_done()
+
+    def hold(self, direction: str, steps: int) -> None:
+        """A direction held for ``steps`` tile-walks: stops at a warp, a
+        text box or a wall."""
+        for _ in range(steps):
+            before = (self.key, self.x, self.y)
+            self.walk(direction)
+            if self.page is not None or (self.key, self.x, self.y) == before \
+                    or self.key != before[0]:
+                return
+
+    def advance(self, frames: int) -> None:
+        """Game time passes; a door being walked into warps on time."""
+        self.frames += frames
+        if self.pending_warp is not None and \
+                self.frames >= self.pending_warp[1]:
+            warp, _ = self.pending_warp
+            self.pending_warp = None
+            self._warp(warp)
+
+    def press(self, key: str, frames: int = 2) -> None:
+        """A button tap."""
+        if self.pending_warp is not None or self.wild_mon is not None:
+            return  # frozen while a door warp or a wild battle runs
+        page = self.page
+        if key in DIRECTIONS:
+            if self.situation == "choice":
+                self.cursor_yes = key == "up" if key in ("up", "down") \
+                    else self.cursor_yes
+            elif page is None:
+                # A one-frame tap turns in place; turning north or south to
+                # face a walk-into signpost opens it (measured on the
+                # emulator), which is refused.
+                self.facing = key
+                self._walk_into_sign()
+            return
+        if key not in ("a", "b"):
+            return
+        if page is None:
+            if key == "a":
+                self._interact()
+            return
+        if not self.page_ready():
+            return  # A while a page types only speeds it up for the press
+        if page.choice:
+            answer_yes = self.cursor_yes and key == "a"
+            self._apply(page)  if answer_yes else None
+            self._show((page.yes if answer_yes else page.no) + self.pages)
+            self.cursor_yes = True
+            return
+        self._apply(page)
+        self._show(self.pages)
+
+    # -- effects ---------------------------------------------------------
+
+    def _show(self, pages: list[Page]) -> None:
+        pages = list(pages)
+        while pages and not pages[0].text:
+            self._apply(pages.pop(0))
+        self.page = pages[0] if pages else None
+        self.pages = pages[1:]
+        if self.page is not None:
+            self.page.started = self.frames
+
+    def _apply(self, page: Page) -> None:
+        if page.gives:
+            self.add_item(*page.gives)
+        if page.takes:
+            self.remove_item(*page.takes)
+        if page.party_add:
+            self.party.append(copy.deepcopy(page.party_add))
+        if page.sets_flag:
+            self.quest_flags.add(page.sets_flag)
+        if page.game_flags:
+            self.flags.update(page.game_flags)
+
+    def add_item(self, name: str, quantity: int) -> None:
+        slots = self.bag[pocket_of(name)]
+        slot = next((slot for slot in slots if slot["name"] == name), None)
+        if slot is None:
+            slots.append({"item": ITEM_IDS[name], "name": name,
+                          "quantity": quantity})
+        else:
+            slot["quantity"] += quantity
+
+    def remove_item(self, name: str, quantity: int) -> None:
+        slots = self.bag[pocket_of(name)]
+        slot = next(slot for slot in slots if slot["name"] == name)
+        slot["quantity"] -= quantity
+        if slot["quantity"] <= 0:
+            slots.remove(slot)
+
+    def _interact(self) -> None:
+        """A pressed facing a person or a sign (TryStartInteractionScript)."""
+        dx, dy = DIRECTIONS[self.facing]
+        tx, ty = self.x + dx, self.y + dy
+        obj = self.object_at(tx, ty)
+        if obj is not None:
+            pages = (obj.pages() if callable(obj.pages)
+                     else obj.pages if obj.pages is not None
+                     else person_pages(obj.person, self.quest_flags,
+                                       self.player_name)
+                     if obj.person is not None else [])
+            self._show(copy.deepcopy(pages))
+            return
+        sign = self.signs.get((self.key, tx, ty))
+        if sign is not None:
+            self._show(copy.deepcopy(_pages(sign)))
+
+    def _walk_into_sign(self) -> None:
+        """A step, a push or a turn facing north or south into a signpost
+        would open it (pret field_control_avatar.c
+        TrySetUpWalkIntoSignpostScript). On the emulator its text starts on
+        a free-running 32-frame countdown whose phase at map load is unknown
+        (sim_runner_check ``sign_timing``), so the open cannot be timed
+        exactly and is refused. Generated worlds have no such signposts."""
+        if self.facing not in ("up", "down"):
+            return
+        dx, dy = DIRECTIONS[self.facing]
+        tx, ty = self.x + dx, self.y + dy
+        data = self.mapdata()
+        if not (0 <= tx < data["width"] and 0 <= ty < data["height"]):
+            return
+        behavior = self.behavior(tx, ty)
+        facing_sign = behavior == MB_SIGNPOST or (
+            self.facing == "up"
+            and behavior in (MB_POKEMON_CENTER_SIGN, MB_POKEMART_SIGN))
+        if facing_sign and (self.key, tx, ty) in self.signs:
+            raise SimUnsupported(
+                f"walk-into signpost at {self.key} ({tx}, {ty}): its text "
+                "timing is not exact, so it is not ported")
+
+    def _warp_at(self, x: int, y: int) -> dict | None:
+        return next((warp for warp in self.mapdata()["warps"]
+                     if (warp["x"], warp["y"]) == (x, y)), None)
+
+    def _warp(self, warp: dict) -> None:
+        """Arrive at the destination warp's tile (pret SetupWarp: the
+        destination map's warp ``dest_warp_id``)."""
+        target = tuple(warp["to"])
+        ax, ay = warp["arrive"]
+        if self.behavior(ax, ay, target) in ESCALATORS:
+            raise SimUnsupported(
+                f"escalator arrival at {target} ({ax}, {ay}) is not ported")
+        self.key, self.x, self.y = target, ax, ay
+        self._load_map()
+        behavior = self.behavior(ax, ay)
+        self.facing = ARRIVAL_FACING.get(behavior, self.facing)
+        step = DOOR_EXIT_STEP.get(behavior)
+        if step is not None:
+            dx, dy = DIRECTIONS[step]
+            self.x, self.y = ax + dx, ay + dy
+            self.facing = step
+            self._camera_moved()
+            self._settle_elevation((ax, ay))
+
+    def _cross(self, direction: str, nx: int, ny: int) -> None:
+        """Walk off the map edge into the connected map (pret fieldmap.c
+        GetMapConnectionAtPos; the offset shifts the other axis)."""
+        conn = self._connection(direction)
+        if conn is None or tuple(conn["to"]) not in self.maps \
+                and tuple(conn["to"]) not in MAPS:
+            return
+        target = tuple(conn["to"])
+        other = self.mapdata(target)
+        offset = conn["offset"]
+        if direction in ("up", "down"):
+            x = nx - offset
+            y = other["height"] - 1 if direction == "up" else 0
+        else:
+            y = ny - offset
+            x = other["width"] - 1 if direction == "left" else 0
+        if not (0 <= x < other["width"] and 0 <= y < other["height"]):
+            return
+        # The tile ahead is the next map's (the map grid holds the
+        # connected map's blocks); collision is with the loaded objects in
+        # this map's coordinates, as the next map's people load only once
+        # the camera crosses.
+        jump = LEDGES.get(self.behavior(x, y, target)) == direction
+        if not jump and self._collides(direction, x, y, target):
+            self._walk_into_sign()
+            return
+        before_elevation = self.elevation(self.x, self.y)
+        # CameraMove: every loaded object's coordinates move into the next
+        # map's (UpdateObjectEventCoordsForCameraUpdate).
+        delta = (x - nx, y - ny)
+        for obj in self.objects:
+            if obj.loaded:
+                obj.shift = (obj.shift[0] + delta[0], obj.shift[1] + delta[1])
+        self.key, self.x, self.y = target, x, y
+        self._camera_moved()
+        if jump:
+            dx, dy = DIRECTIONS[direction]
+            self.x, self.y = x + dx, y + dy
+            self._camera_moved()
+        here = self.elevation(self.x, self.y)
+        if ELEVATION_BRIDGE not in (here, before_elevation):
+            self.player_elevation = here
+            if here != ELEVATION_ANY:
+                self.player_previous_elevation = here
+        self._step_done()
+
+    # -- save and load ---------------------------------------------------
+
+    def snapshot(self) -> bytes:
+        state = {key: value for key, value in self.__dict__.items()
+                 if key not in ("world", "rng", "maps", "on_wild_encounter")}
+        return pickle.dumps((state, getattr(self.rng, "seed", None)))
+
+    def restore(self, data: bytes) -> None:
+        state, seed = pickle.loads(data)
+        self.__dict__.update(state)
+        if seed is not None and hasattr(self.rng, "seed"):
+            self.rng.seed = seed
+
+    # -- scripted executor ------------------------------------------------
+
+    def carry_out(self, label: str, runner) -> list[dict]:
+        """Force one label and carry it out with the scripted executor, as
+        the outcome tables do; return the progress events of every step."""
+        return runner.carry_out(label)
+
+
+def _compatible(a: int, b: int) -> bool:
+    """AreElevationsCompatible / ObjectEventDoesElevationMatch."""
+    return a == ELEVATION_ANY or b == ELEVATION_ANY or a == b
+
+
+def _pages(sign) -> list[Page]:
+    if sign and isinstance(sign[0], Page):
+        return list(sign)
+    return [Page(text=text, page=i + 1) for i, text in enumerate(sign)]
+
+
+def _int(value) -> int:
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError:
+            return 0
+    return int(value or 0)
