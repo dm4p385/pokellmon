@@ -28,6 +28,8 @@ from .world import WINDOW_WIDTH
 
 GAME_TITLE = re.compile(r"Pok[eé]mon FireRed")
 NEUTRAL_TITLE = "a Pokemon game"
+# A model's own notes name the game without "Pokemon".
+BARE_TITLE = "FireRed"
 PLACES = ("Pallet", "Viridian", "Pewter", "Cerulean", "Vermilion", "Lavender",
           "Celadon", "Fuchsia", "Saffron", "Cinnabar", "Indigo", "Kanto",
           "Sevii", "Seafoam", "Mt. Moon", "Silph", "S.S. Anne", "Rocket")
@@ -224,6 +226,7 @@ class Mask:
     def rename(self, text: str) -> str:
         """Names, route numbers and D/N/S labels: the mask without mirroring."""
         text = GAME_TITLE.sub(NEUTRAL_TITLE, text)
+        text = text.replace(BARE_TITLE, "this game")
         # Cuts first: renaming changes the length that marks a cut quote.
         for quote in CUT_QUOTES:
             text = quote.sub(lambda m: m.group(1) + CUT_FRAGMENT.sub(

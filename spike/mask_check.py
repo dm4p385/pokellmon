@@ -107,15 +107,19 @@ def grid_misses(prompt: str) -> tuple[int, int]:
     if not cells or "P" not in cells:
         return 0, 0
     first = int(head[1]) - cells.index("P")
+    points = [re.match(r"([SD])\d+\s+(?:sign|door)\s+\((-?\d+),(-?\d+)\)",
+                       line) for line in checklist(prompt)]
+    # A sign and a door can share a tile (Viridian (36,10)); the grid draws one.
+    kinds: dict[tuple[str, str], set[str]] = {}
+    for point in filter(None, points):
+        kinds.setdefault(point.group(2, 3), set()).add(point[1])
     checked = missed = 0
-    for line in checklist(prompt):
-        point = re.match(r"([SD])\d+\s+(?:sign|door)\s+\((-?\d+),(-?\d+)\)",
-                         line)
-        row = rows.get(int(point[3])) if point else None
+    for point in filter(None, points):
+        row = rows.get(int(point[3]))
         if row and 0 <= int(point[2]) - first < len(row):
             checked += 1
-            missed += row[int(point[2]) - first] not in (point[1], "*", "P",
-                                                         "N")
+            missed += row[int(point[2]) - first] not in (
+                *kinds[point.group(2, 3)], "*", "P", "N")
     return checked, missed
 
 
