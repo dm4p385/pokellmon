@@ -19,8 +19,18 @@ move, answers a yes/no box "yes" (a nickname prompt "no"), and closes menus.
 A rollout ends when the player is free again and the forced target has ended,
 or after ``--max-steps``. No GPU, no network.
 
+Battle tables (decision eval, docs/eval-battle-v2.md) work the same way on the
+executor's battle moments: ``battle-snapshot RUN`` saves the game and harness
+memory at every step that opens on the battle action or move menu (into
+``states/tables/RUN/battle/``), and ``battle-rollout`` forces every action the
+menu offers (each move with PP, run from a wild battle, a potion that can be
+used, a switch), finishes the battle with the oracle's move choice and records
+the outcome over three RNG offsets.
+
     .venv/bin/python spike/outcome_table.py snapshot deepseek_flash_v031_seed1
     .venv/bin/python spike/outcome_table.py rollout deepseek_flash_v031_seed1
+    .venv/bin/python spike/outcome_table.py battle-snapshot deepseek_flash_v031_seed1
+    .venv/bin/python spike/outcome_table.py battle-rollout --shard 0/6
 """
 
 from __future__ import annotations
@@ -41,8 +51,10 @@ from pokellmon.mask import Mask  # noqa: E402
 from pokellmon.oracle import latest_text, rule_battle  # noqa: E402
 from pokellmon.output import (ToolCall, resolve_target,  # noqa: E402
                               validate_planner_reply)
+from pokellmon.progress import OUTCOME_WORDS  # noqa: E402
 from pokellmon.runner import Runner, RunConfig  # noqa: E402
-from pokellmon.state import read_state  # noqa: E402
+from pokellmon.state import BATTLE_TYPE_FLAGS, read_state  # noqa: E402
+from pokellmon.tools import BATTLE_TYPE_TRAINER  # noqa: E402
 from save_resume_point import RecordedPolicy  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
@@ -53,6 +65,9 @@ ROLLOUT_STEPS = 60
 TALKED_KINDS = ("npc", "sign")
 MENU_TOOLS = ("close_menu",)
 NICKNAME = "MON"  # only if a nickname keyboard opens anyway
+BATTLE_SITUATIONS = ("battle_menu", "battle_moves")
+BATTLE_OFFSETS = (0, 19, 53)  # idle frames before acting, as lookahead.py
+BATTLE_MAX_STEPS = 150
 
 
 def run_rows(run: str) -> list[dict]:
@@ -379,6 +394,252 @@ def summary(result: dict) -> str:
     return "; ".join(parts) or "nothing new"
 
 
+# -- battle tables ------------------------------------------------------------
+
+def is_trainer_battle(emu: Emu) -> bool:
+    return bool(emu.read_u32(BATTLE_TYPE_FLAGS) & BATTLE_TYPE_TRAINER)
+
+
+def battle_key(state: dict, trainer: bool) -> str:
+    """What makes two battle moments one decision: the screen, both active
+    mons, the party's HP, the bag and whether running is allowed."""
+    battle = state["battle"]
+    player, enemy = battle["player"], battle["enemy"]
+    return json.dumps([
+        state["map_name"], state["situation"],
+        [player["species"], player["level"], player["hp"], player["max_hp"],
+         [(move["id"], move["pp"]) for move in player["moves"]]],
+        [enemy["species"], enemy["level"], enemy["hp"]],
+        [mon["hp"] for mon in state["party"]],
+        sorted((item["name"], item["quantity"])
+               for item in state["bag"]["items"]), trainer])
+
+
+class BattleSnapshotRunner(SnapshotRunner):
+    """Saves game and harness memory before every step that opens on a battle
+    menu and no planner call (a planner call would change the screen)."""
+
+    def _step_once(self) -> None:
+        state = read_state(self.emu)
+        if state["situation"] in BATTLE_SITUATIONS and state["battle"] \
+                and not self.pending_triggers:
+            stem = self.folder / f"step_{self.step}"
+            trainer = is_trainer_battle(self.emu)
+            self.save_memory(stem)
+            stem.with_name(f"{stem.name}_meta.json").write_text(json.dumps({
+                "step": self.step, "map": state["map_name"],
+                "situation": state["situation"],
+                "key": battle_key(state, trainer), "trainer": trainer}))
+        super()._step_once()
+
+
+def battle_snapshot(run: str) -> None:
+    rows = run_rows(run)
+    manifest = json.loads((PILOT / f"{run}_manifest.json").read_text())
+    folder = TABLES / run / "battle"
+    folder.mkdir(parents=True, exist_ok=True)
+    emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
+    log = folder / "replay.jsonl"
+    runner = BattleSnapshotRunner(
+        emu, RecordedPolicy(rows, emu), replay_config(rows[-1]["step"] + 1),
+        log_path=log, manifest_path=folder / "replay_manifest.json",
+        steps=set(), folder=folder)
+    start(runner, manifest)
+    started = time.monotonic()
+    try:
+        runner.run()
+    except (IndexError, SystemExit) as exc:  # the recorded replies ran out
+        print(f"replay stopped: {exc!r}")
+    replayed = [json.loads(line) for line in log.read_text().splitlines()
+                if line]
+    drift = first_drift(replayed, rows)
+    logged = {row["step"]: row for row in rows}
+    kept = found = 0
+    for meta_path in sorted(folder.glob("step_*_meta.json")):
+        found += 1
+        meta = json.loads(meta_path.read_text())
+        stem = folder / f"step_{meta['step']}"
+        if drift is not None and meta["step"] >= drift:
+            for path in (meta_path, stem.with_suffix(".json"),
+                         stem.with_suffix(".state")):
+                path.unlink(missing_ok=True)
+            continue
+        row = logged[meta["step"]]
+        meta_path.write_text(json.dumps(meta | {
+            "run": run, "logged_call": row["call"],
+            "logged_result": row["result"]}))
+        kept += 1
+    print(f"{run}: replayed {len(replayed)}/{len(rows)} steps in "
+          f"{time.monotonic() - started:.0f}s; drift at "
+          f"{drift if drift is not None else 'none'}; {kept} of "
+          f"{found} battle snapshots kept")
+
+
+def battle_actions(state: dict, trainer: bool) -> list[str]:
+    """Every action the open menu offers, as the harness's tools take them:
+    ``fight:N`` per move with PP, ``run`` (wild only), ``item:NAME`` per
+    potion that can be used, ``switch:N`` per other conscious party member.
+    The move list offers only the moves."""
+    player = state["battle"]["player"]
+    actions = [f"fight:{slot}" for slot, move in enumerate(player["moves"], 1)
+               if move["pp"] > 0]
+    if state["situation"] != "battle_menu":
+        return actions
+    if not trainer:
+        actions.append("run")
+    if player["hp"] < player["max_hp"]:
+        actions += [f"item:{item['name'].upper()}" for item in state["bag"]["items"]
+                    if "POTION" in item["name"].upper()
+                    and item["quantity"] > 0]
+    active = next((slot for slot, mon in enumerate(state["party"], 1)
+                   if (mon["species"], mon["level"], mon["hp"], mon["max_hp"])
+                   == (player["species"], player["level"], player["hp"],
+                       player["max_hp"])), 0)
+    return actions + [f"switch:{slot}" for slot, mon in
+                      enumerate(state["party"], 1)
+                      if slot != active and mon["hp"] > 0]
+
+
+def action_call(action: str) -> ToolCall:
+    """The tool call for an action id from ``battle_actions``."""
+    name, _, argument = action.partition(":")
+    if name == "fight":
+        return ToolCall("fight", [int(argument)])
+    if name == "switch":
+        return ToolCall("switch", [int(argument)])
+    if name == "item":
+        return ToolCall("use_item", [argument])
+    return ToolCall("run", [])
+
+
+class ForcedAction(ForcedLabel):
+    """Makes one battle call at the first battle menu, then plays the battle
+    out with the oracle's move choice."""
+
+    def __init__(self, action: str) -> None:
+        super().__init__("")
+        self.call = action_call(action)
+        self.turns = 0
+        self.checked = False
+        self.invalid = ""
+
+    def plan(self, obs):
+        return None
+
+    def act(self, obs) -> ToolCall:
+        if self.forced and not self.checked:
+            # The tool refuses an illegal call before touching the game.
+            self.checked = True
+            if "-> error:" in self.runner.history[-1]:
+                self.invalid = self.runner.history[-1]
+                raise StopIteration
+        if obs.situation not in BATTLE_SITUATIONS:
+            return super().act(obs)
+        self.turns += 1
+        if not self.forced:
+            self.forced = True
+            return self.call
+        return rule_battle(self, obs) or ToolCall("fight", [1])
+
+
+class BattleRunner(Runner):
+    """Stops at the first step after the forced action that finds the battle
+    over, so the party's HP is what the battle left."""
+
+    def _should_stop(self) -> bool:
+        if self.policy.forced and not read_state(self.emu)["in_battle"]:
+            self.stop_reason = "battle ended"
+            return True
+        return super()._should_stop()
+
+
+class CaptureAct(ForcedLabel):
+    def plan(self, obs):
+        return None
+
+    def act(self, obs):
+        raise Captured(obs)
+
+
+def battle_prompt(emu: Emu, stem: Path) -> str:
+    """The executor prompt the current harness renders at a battle snapshot."""
+    runner = Runner(emu, CaptureAct(""), replay_config(0))
+    runner.load_memory(stem)
+    try:
+        runner._step_once()
+    except Captured as caught:
+        return caught.args[0].render().text
+    raise ValueError(f"{stem.name}: no executor call at this step")
+
+
+def battle_rollout_one(emu: Emu, stem: Path, action: str, offset: int) -> dict:
+    """Force ``action`` at the snapshot after ``offset`` idle frames and play
+    the battle out. Nothing carries over between calls but the emulator."""
+    policy = ForcedAction(action)
+    log = stem.with_name(f"{stem.name}_{action.replace(':', '_')}.jsonl")
+    log.unlink(missing_ok=True)
+    runner = BattleRunner(emu, policy, replay_config(0), log_path=log,
+                          manifest_path=log.with_suffix(".manifest.json"))
+    policy.runner = runner
+    runner.load_memory(stem)
+    if offset:
+        emu.step(offset)
+    runner.config.max_steps = runner.step + BATTLE_MAX_STEPS
+    runner.run()
+    state = read_state(emu)
+    party = state["party"]
+    log.unlink(missing_ok=True)
+    log.with_suffix(".manifest.json").unlink(missing_ok=True)
+    ended = runner.stop_reason == "battle ended"
+    return {
+        "offset": offset, "invalid": policy.invalid,
+        "outcome": (OUTCOME_WORDS.get(state["battle_outcome"], "unknown")
+                    if ended else "unfinished"),
+        "hp": sum(mon["hp"] for mon in party),
+        "max_hp": sum(mon["max_hp"] for mon in party),
+        "turns": policy.turns, "party_wiped": all(mon["hp"] <= 0
+                                                    for mon in party),
+        "map": state["map_name"]}
+
+
+def battle_rollout(runs: list[str], index: int, count: int) -> None:
+    """Every distinct battle moment of ``runs`` (default: all), this shard's
+    share. A moment another run's snapshot already covers is skipped."""
+    owners: dict[str, Path] = {}
+    for meta in sorted(TABLES.glob("*/battle/step_*_meta.json")):
+        key = json.loads(meta.read_text())["key"]
+        owners.setdefault(key, meta)
+    jobs = []
+    for key, meta in sorted(owners.items(), key=lambda item: str(item[1])):
+        info = json.loads(meta.read_text())
+        if not runs or info["run"] in runs:
+            jobs.append((meta.parent, info))
+    jobs = jobs[index::count]
+    emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
+    for folder, info in jobs:
+        out = folder / f"outcomes_{index}of{count}.jsonl"
+        done = {(row["step"], row["action"]) for path in
+                folder.glob("outcomes_*.jsonl")
+                for row in map(json.loads, path.read_text().splitlines())}
+        stem = folder / f"step_{info['step']}"
+        runner = Runner(emu, ForcedLabel(""), replay_config(0))
+        runner.load_memory(stem)
+        state = read_state(emu)
+        for action in battle_actions(state, info["trainer"]):
+            if (info["step"], action) in done:
+                continue
+            started = time.monotonic()
+            draws = [battle_rollout_one(emu, stem, action, offset)
+                     for offset in BATTLE_OFFSETS]
+            with out.open("a") as handle:
+                handle.write(json.dumps({
+                    "run": info["run"], "step": info["step"],
+                    "action": action, "draws": draws}) + "\n")
+            print(f"{info['run']}:{info['step']} {action:12} "
+                  f"{[d['outcome'] for d in draws]} "
+                  f"{time.monotonic() - started:.0f}s", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -389,9 +650,19 @@ def main() -> None:
     roll.add_argument("steps", nargs="*", type=int)
     roll.add_argument("--max-steps", type=int, default=ROLLOUT_STEPS)
     roll.add_argument("--repeat", type=int, default=1)
+    battle_snap = sub.add_parser("battle-snapshot")
+    battle_snap.add_argument("run")
+    battle_roll = sub.add_parser("battle-rollout")
+    battle_roll.add_argument("runs", nargs="*")
+    battle_roll.add_argument("--shard", default="0/1")
     args = parser.parse_args()
     if args.command == "snapshot":
         snapshot(args.run)
+    elif args.command == "battle-snapshot":
+        battle_snapshot(args.run)
+    elif args.command == "battle-rollout":
+        index, count = map(int, args.shard.split("/"))
+        battle_rollout(args.runs, index, count)
     else:
         rollout(args.run, args.steps, args.max_steps, args.repeat)
 
