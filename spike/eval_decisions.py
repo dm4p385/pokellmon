@@ -16,6 +16,7 @@ import concurrent.futures as cf
 import json
 import os
 import re
+import signal
 import ssl
 import subprocess
 import sys
@@ -31,6 +32,7 @@ DECISIONS = OUT / "decisions.jsonl"
 SERVING = ROOT / "scratch" / "serving"
 OPENCODE_DIR = Path(os.environ.get("EVAL_OPENCODE_DIR", "/tmp/pokellmon_oc"))
 DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
+DEEPSEEK_TIMEOUT = 300
 RUNS = ["v027_seed1", "v028_seed1", "v029_seed1_ABORTED", "v029_seed1",
         "v030_seed1_STOPPED", "v030_seed1"]
 # The run's sampling (scratch/serving/run_batch.sh -> live_llm.py).
@@ -273,12 +275,21 @@ def deepseek(prompt: str, role: str, thinking: bool) -> str:
     # project and hand the model our notes.
     OPENCODE_DIR.mkdir(parents=True, exist_ok=True)
     (OPENCODE_DIR / "opencode.json").write_text(json.dumps(AGENT_CONFIG))
-    done = subprocess.run(
+    # Own process group: on a timeout, killing only the opencode launcher left
+    # its child holding the pipe open, and communicate() waited forever.
+    proc = subprocess.Popen(
         ["opencode", "run", "--standalone", "--archived", "--agent", "player",
          "-m", DEEPSEEK, "--format", "json", prompt],
-        cwd=OPENCODE_DIR, capture_output=True, text=True, timeout=600)
+        cwd=OPENCODE_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True)
+    try:
+        stdout, _ = proc.communicate(timeout=DEEPSEEK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise RuntimeError(f"no reply in {DEEPSEEK_TIMEOUT} s") from None
     texts = []
-    for line in done.stdout.splitlines():
+    for line in stdout.splitlines():
         try:
             event = json.loads(line)
         except ValueError:

@@ -142,6 +142,7 @@
       <a href="#p3">3</a>
       <a href="#p4">4</a>
       <a href="#p5">5</a>
+      <a href="#p5b">5b</a>
       <a href="#p6">6</a>
       <a href="#p7">7</a>
       <a href="#extensions">Extensions</a>
@@ -171,7 +172,7 @@
           <tr><td>Headline eval inference</td><td>vLLM on a GPU, at the same precision as training</td><td>Avoids a precision mismatch. See the adapter note in Phase 5.</td></tr>
           <tr><td>dev machine use</td><td>Harness development and local runs with the base model</td><td>A CPU-only machine is fine for dev and a 4B model, not for training.</td></tr>
           <tr><td>Budget rule</td><td>$0 through Phase 3. Cap at $10 by default. Spend only where measured quota is the bottleneck.</td><td>Honest note: the realistic range is higher. See Time and money.</td></tr>
-          <tr><td>GRPO and other RL</td><td>Out of scope unless an extension gate opens</td><td>Sparse reward over a long game. Hard to stabilize.</td></tr>
+          <tr><td>GRPO</td><td>In scope after SFT, as Phase 5b, with outcome tables as the reward</td><td>The tables give a cheap, game-labelled reward per decision, not a sparse one over the whole game.</td></tr>
         </tbody>
       </table>
     </div>
@@ -290,7 +291,7 @@
   <section>
     <div class="section-head">
       <div class="eyebrow">The phases</div>
-      <h2>Eight phases, each with a gate</h2>
+      <h2>Eight phases and a GRPO stage, each with a gate</h2>
       <p>Do not start a phase until the previous gate passes. A failed gate tells you what to fix, not what to push through.</p>
     </div>
 
@@ -512,6 +513,51 @@ idle_frames_injected   (see Phase 2)</pre>
         <div class="gate"><div class="row-label">Gate</div><p>For every round, there is an eval report on validation starts. The final model is tested once on held-out test starts. The result is written down even if it did not beat the best baseline arm.</p></div>
       </article>
 
+      <!-- Phase 5b -->
+      <article class="phase" id="p5b">
+        <div class="phase-head"><span class="badge">Phase 5b</span><h3>GRPO on outcome tables</h3><span class="time">After the Phase 5 gate</span></div>
+        <div class="phase-body">
+          <div>
+            <div class="row-label">Reward source: outcome tables</div>
+            <ul class="tight">
+              <li><code>spike/outcome_table.py</code> replays a logged run and snapshots the game and harness memory at each planner call.</li>
+              <li>From each snapshot it forces every target label with a scripted executor and stores the raw game events: checkpoints reached, new party members or items, map changes, new dialogue text and newly seen tiles.</li>
+              <li>Results are deterministic and take 0.2 to 3 s per rollout on CPU. That makes them a cheap reward labelled by the game itself, which answers the old objection to RL here: a sparse reward over a long game.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Order</div>
+            <ul class="tight">
+              <li>Model: Qwen3.5-9B. The project moved from the 4B to the 9B (see <code>STATUS.md</code>).</li>
+              <li>SFT first (Phase 5): self-distil the thinking-on 9B's answers that the tables confirm into the thinking-off 9B.</li>
+              <li>Cheaper middle option: DPO on pairs ranked by the tables. Try it before GRPO if cost or stability is a problem.</li>
+              <li>Then GRPO from the SFT checkpoint, with the table as the reward and thinking off. Thinking-on GRPO is too expensive.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Reward</div>
+            <p>A progress scale read from the table events, highest first: new checkpoint, then new party member or item, then new map, then new dialogue text, then new tiles, then nothing. Refused or invalid replies score lowest. Fix the values before training starts.</p>
+          </div>
+          <div class="panel alert">
+            <h3>Reward hacking and memorised knowledge</h3>
+            <p>The policy may learn to chase a low rung, such as new tiles forever, and never reach a checkpoint. Track the share of each rung during training and read sampled replies by eye.</p>
+            <p>Two guards against memorised FireRed knowledge: held-out maps (Route 1 onwards) and a masked eval with renamed names, shuffled labels and mirrored maps.</p>
+          </div>
+          <div>
+            <div class="row-label">Unverified</div>
+            <ul class="tight">
+              <li>GPU cost and memory for GRPO on a 9B LoRA. Not measured yet.</li>
+              <li>Library support for GRPO on a Qwen3.5-9B LoRA, for example TRL or Unsloth GRPO. Check the docs before building.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="row-label">Deliverable</div>
+            <p>A GRPO checkpoint with its reward curve, rung shares over training and an eval report next to the SFT model.</p>
+          </div>
+        </div>
+        <div class="gate"><div class="row-label">Gate</div><p>GRPO beats the SFT model on decision eval v2 (held-out, masked and unmasked). Milestone success in live runs does not fall. Spend stays inside the budget: Modal credit of about $30 a month, $5 of Vast credit and the free Kaggle GPU. If it fails, write it down and keep the SFT model as the headline.</p></div>
+      </article>
+
       <!-- Phase 6 -->
       <article class="phase" id="p6">
         <div class="phase-head"><span class="badge">Phase 6</span><h3>Harness ablations</h3><span class="time">Weeks 10-11</span></div>
@@ -590,7 +636,7 @@ idle_frames_injected   (see Phase 2)</pre>
           <tr><td>Best-of-N with a checker</td><td>Already in the plan as arm B and an ablation.</td></tr>
           <tr><td>Teacher relabeling (DAgger-style)</td><td>The core result exists and failures are in states your data never covered.</td></tr>
           <tr><td>DPO on success and failure pairs</td><td>SFT has plateaued and pairs from one start are truly comparable.</td></tr>
-          <tr><td>Battle-only RL (GRPO)</td><td>Battles are the dominant failure and you still have budget.</td></tr>
+          <tr><td>GRPO beyond Phase 5b (live rollouts, a wider reward)</td><td>The Phase 5b gate passes and you still have budget.</td></tr>
           <tr><td>Process scoring</td><td>Too few runs succeed end to end to learn from.</td></tr>
           <tr><td>Automated harness refinement</td><td>Ablations show the harness matters most.</td></tr>
           <tr><td>Other base models, curriculum automation</td><td>The pipeline is stable.</td></tr>
@@ -615,6 +661,7 @@ idle_frames_injected   (see Phase 2)</pre>
           <tr><td>3 Baselines</td><td>1-2 weeks</td><td>$0 for arms A, B, D. Arm C capped at a few dollars.</td></tr>
           <tr><td>4 Data</td><td>1-2 weeks</td><td>$0 for your own play. A teacher adds a few dollars to tens.</td></tr>
           <tr><td>5 SFT rounds</td><td>3-4 weeks</td><td>$0 on free GPU. Up to about $15 if you rent a 4090 for overflow (about $0.34-0.69 per hour).</td></tr>
+          <tr><td>5b GRPO</td><td>Not estimated yet</td><td>Inside Modal credit (about $30 a month), $5 of Vast credit and free Kaggle. GPU hours not measured.</td></tr>
           <tr><td>6-7 Ablations and write-up</td><td>2-3 weeks</td><td>$0 to a few dollars</td></tr>
         </tbody>
       </table>

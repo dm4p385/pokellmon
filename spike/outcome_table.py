@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT / "spike"))
 
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.llm import LLMPolicy  # noqa: E402
+from pokellmon.mask import Mask  # noqa: E402
 from pokellmon.oracle import latest_text, rule_battle  # noqa: E402
 from pokellmon.output import (ToolCall, resolve_target,  # noqa: E402
                               validate_planner_reply)
@@ -213,6 +214,41 @@ class ForcedLabel(LLMPolicy):
         raise StopIteration
 
 
+class Captured(Exception):
+    """Carries a snapshot's planner observation out before any reply."""
+
+
+class CapturePlanner(ForcedLabel):
+    def plan(self, obs):
+        raise Captured(obs)
+
+
+def snapshot_prompt(emu: Emu, stem: Path, seed: int | None = None,
+                    mirror: bool = False) -> tuple[str, Mask | None]:
+    """The planner prompt a snapshot renders with the current harness, masked
+    with ``seed`` (None: unmasked) and, with ``mirror``, flipped east-west.
+    Returns it with the mask, whose
+    ``unmask_reply`` maps a reply back to the real labels and names and whose
+    ``to_dict`` is the mapping. The prompt can differ from the logged one
+    where the harness changed since the run."""
+    runner = Runner(emu, CapturePlanner(""), replay_config(0))
+    runner.load_memory(stem)
+    try:
+        runner._step_once()
+    except Captured as caught:
+        obs = caught.args[0]
+    except StopIteration:
+        obs = None
+    if obs is None:
+        raise ValueError(f"{stem.name}: no planner call (the step took a "
+                         "queued plan step)")
+    if seed is None:
+        return runner.policy.planner_prompt, None
+    mask = Mask.for_state(seed, read_state(emu), mirror=mirror)
+    return (mask.observation(obs).render_planner(
+        runner.policy.planner_trigger).text, mask)
+
+
 def facts(runner: Runner, state: dict) -> dict:
     """What the events are measured against."""
     return {
@@ -229,7 +265,8 @@ def facts(runner: Runner, state: dict) -> dict:
 
 
 def rollout_one(emu: Emu, stem: Path, label: str, max_steps: int,
-                answer: str = "yes") -> dict:
+                answer: str = "yes", save_to: Path | None = None,
+                offset: int = 0) -> dict:
     policy = ForcedLabel(label, answer)
     log = stem.with_name(f"{stem.name}_{label}_{answer}.jsonl")
     log.unlink(missing_ok=True)
@@ -237,6 +274,9 @@ def rollout_one(emu: Emu, stem: Path, label: str, max_steps: int,
                     manifest_path=log.with_suffix(".manifest.json"))
     policy.runner = runner
     memory = runner.load_memory(stem)
+    # Idle frames before acting move the game's RNG on, so wild encounters
+    # differ between offsets; a saved state alone always replays one draw.
+    emu.step(offset) if offset else None
     runner.config.max_steps = runner.step + max_steps
     before = facts(runner, read_state(emu))
     first_step = runner.step
@@ -244,6 +284,8 @@ def rollout_one(emu: Emu, stem: Path, label: str, max_steps: int,
     runner.run()
     after_state = read_state(emu)
     after = facts(runner, after_state)
+    if save_to is not None:
+        runner.save_memory(save_to)
     rows = [json.loads(line) for line in log.read_text().splitlines() if line]
     events = [event for row in rows for event in row.get("progress", [])
               if event.get("type") != "hp_change"]
@@ -272,7 +314,11 @@ def rollout_one(emu: Emu, stem: Path, label: str, max_steps: int,
 def labels_at(emu: Emu, stem: Path) -> list[str]:
     runner = Runner(emu, ForcedLabel(""), replay_config(0))
     runner.load_memory(stem)
-    return [item["label"] for item in runner.world.points(read_state(emu))]
+    state = read_state(emu)
+    # The snapshot is saved before the step marks the screen as seen; the
+    # runner does this before planning, so the prompt lists those labels too.
+    runner.world.update(state, runner.step)
+    return [item["label"] for item in runner.world.points(state)]
 
 
 def rollout(run: str, steps: list[int], max_steps: int, repeat: int) -> None:
@@ -283,11 +329,17 @@ def rollout(run: str, steps: list[int], max_steps: int, repeat: int) -> None:
         stems = [stem for stem in stems if int(stem.name.split("_")[1]) in steps]
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
     out = TABLES / run / "outcomes.jsonl"
+    done = set()
+    if out.exists():
+        done = {(row["step"], row["label"]) for row in map(
+            json.loads, out.read_text().splitlines())}
     with out.open("a") as handle:
         for stem in stems:
             prompt = json.loads(stem.with_name(f"{stem.name}_prompt.json")
                                 .read_text())
             for label in labels_at(emu, stem):
+                if (prompt["step"], label) in done:
+                    continue
                 for attempt in range(repeat):
                     result = rollout_one(emu, stem, label, max_steps)
                     result |= {"run": run, "step": prompt["step"],
