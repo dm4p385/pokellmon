@@ -575,12 +575,693 @@ def check_damage(game: Game) -> None:
 
 
 # ---------------------------------------------------------------------------
+# A3: wild battles
+# ---------------------------------------------------------------------------
+
+def mon_from_party(raw: bytes) -> sim.Mon:
+    """A simulator Mon from a 100-byte party struct in RAM."""
+    record = party_mon_record(raw)
+    personality, secure = decrypted_secure(raw)
+    order = SUBSTRUCT_ORDER[personality % 24]
+    growth, attacks = order[0], order[1]
+    if secure[order[3] * 12]:  # PokemonSubstruct3.pokerus
+        raise sim.Refused("Pokérus is not ported (a Mon assumes none)")
+    moves = [u16(secure, attacks * 12 + 2 * i) for i in range(4)]
+    pp = [secure[attacks * 12 + 8 + i] for i in range(4)]
+    count = sum(1 for move in moves if move)
+    return sim.Mon(species=record["species"], level=record["level"], personality=personality,
+                   ivs=record["ivs"], evs=record["evs"], moves=moves[:count], pp=pp[:count],
+                   hp=u16(raw, 0x56), stats=record["stats"], exp=record["exp"],
+                   status=u32(raw, 0x50), held_item=u16(secure, growth * 12 + 2),
+                   pp_bonuses=secure[growth * 12 + 8])
+
+
+def shape(value):
+    """Keys and value types, recursively (list items by their shapes)."""
+    if isinstance(value, dict):
+        return {key: shape(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return (type(value).__name__, tuple(shape(item) for item in value))
+    return type(value).__name__
+
+
+def check_held_out() -> None:
+    from pokellmon.sim.worldgen import generate_world
+    refused = 0
+    for species in sorted(HELD_OUT_SPECIES):
+        try:
+            sim.make_wild(species, 5, Rng(species))
+        except sim.Refused:
+            refused += 1
+    allowed = sum(1 for species in HELD_OUT_SPECIES
+                  if sim.make_wild(species, 5, Rng(species), allow_held_out=True).species == species)
+    unsupported = sum(1 for species in HELD_OUT_SPECIES if not sim.species_supported(species, 100))
+    seen = []
+    worlds = 0
+    for seed in range(200):
+        for gates in (False, True):
+            world = generate_world(seed, battle_gates=gates)
+            worlds += 1
+            species = [entry[0] for table in world.encounters.values() for entry in table]
+            species += [entry[0] for entry in world.start_party]
+            for person in world.people.values():
+                if person.gives and person.gives.startswith("mon:"):
+                    species.append(SPECIES_ID[person.gives[4:].rsplit(":", 1)[0]])
+            seen += [(seed, gates, s) for s in species if s in HELD_OUT_SPECIES]
+    report("held_out_never_trained",
+           refused == allowed == unsupported == len(HELD_OUT_SPECIES) and not seen,
+           f"make_wild refused {refused}/{len(HELD_OUT_SPECIES)} held-out species, built "
+           f"{allowed} with allow_held_out=True, species_supported false for {unsupported}; "
+           f"{worlds} worlds (seeds 0-199, with and without battle gates): "
+           f"{len(seen)} held-out encounters, starters or gifts" + (f" {seen[:3]}" if seen else ""))
+
+
+def check_battle_state_shape(game: Game) -> None:
+    from pokellmon.state import read_battle
+    game.load("battle_moves")
+    real = read_battle(game.emu)
+    active = game.emu.read_u8(0x02023BCE)  # gBattlerPartyIndexes[0]
+    player = [mon_from_party(game.emu.read_bytes(PLAYER_PARTY + i * POKEMON_SIZE, POKEMON_SIZE))
+              for i in range(game.emu.read_u8(0x02024029))]
+    enemy = mon_from_party(game.emu.read_bytes(G_ENEMY_PARTY, POKEMON_SIZE))
+    battle = sim.WildBattle(player[active:] + player[:active], enemy, {}, Rng(0), resume=True,
+                            enemy_choice=0)
+    mine = battle.battle_state()
+    same_shape = shape(mine) == shape(real)
+    report("battle_state_shape", same_shape and mine == real,
+           f"WildBattle.battle_state() vs read_battle() on states/battle_moves.state: "
+           f"keys and types {'equal' if same_shape else 'differ'}, values "
+           f"{'equal' if mine == real else 'differ: ' + str((mine, real))}")
+
+
+class InterruptedRng(Rng):
+    """Rng with one extra draw before draw number `at` (0-based): an
+    interrupt (VBlankIntr) calling Random() in the middle of the logic."""
+
+    def __init__(self, seed: int, at: int | None) -> None:
+        super().__init__(seed)
+        self.at = at
+        self.count = 0
+
+    def next(self) -> int:
+        if self.count == self.at:
+            super().next()
+        self.count += 1
+        return super().next()
+
+
+def rebuild_wild(target: dict, first: int, second: int, max_back: int = 140):
+    """The interrupt position (None: no interrupt) at which make_wild, from
+    some seed before the personality draws `first` then `second`, rebuilds
+    the target exactly; False if none does."""
+    from pokellmon.sim.rng import previous
+    want = (target["personality"], target["ivs"], target["stats"])
+    for low in range(0x10000):
+        after_first = (first << 16) | low
+        if advance(after_first) >> 16 != second:
+            continue
+        start = previous(after_first)
+        for back in range(1, max_back):
+            start = previous(start)
+            for at in [None, *range(back + 4)]:
+                mon = sim.make_wild(target["species"], target["level"],
+                                    InterruptedRng(start, at), allow_held_out=True)
+                if (mon.personality, mon.ivs, mon.stats) == want:
+                    return at
+    return False
+
+
+def check_make_wild(game: Game) -> None:
+    """Wild mons in saved battle states: find the seed after the personality
+    (low half drawn first), step back to a seed before the nature draw and
+    rebuild the mon with make_wild, allowing at most one interrupt draw
+    anywhere in the sequence (VBlankIntr draws once a frame and can land
+    inside GenerateWildMon; the simulator does not model frames). Compares
+    personality, IVs and stats exactly."""
+    compared, matched, swapped_found = 0, 0, 0
+    interrupts = []
+    seen = set()
+    for path in sorted(STATES.glob("*.state")):
+        try:
+            game.emu.load_state_from(path)
+        except RuntimeError:
+            continue
+        if game.emu.read_u32(G_BATTLE_TYPE_FLAGS) & 0x8 or not game.emu.read_u8(0x03003529) & 2:
+            continue
+        raw = game.emu.read_bytes(G_ENEMY_PARTY, POKEMON_SIZE)
+        target = party_mon_record(raw)
+        if target["species"] == 0 or target["personality"] in seen:
+            continue
+        seen.add(target["personality"])
+        compared += 1
+        low_first = (target["personality"] & 0xFFFF, target["personality"] >> 16)
+        found = rebuild_wild(target, *low_first)
+        swapped_found += rebuild_wild(target, *reversed(low_first)) is not False
+        if found is not False:
+            matched += 1
+            interrupts.append(found)
+    report("make_wild_matches_emulator", compared > 0 and matched == compared and swapped_found == 0,
+           f"{matched}/{compared} distinct wild mons in states/*.state rebuilt exactly by make_wild "
+           f"(personality, IVs, stats) from a seed before the nature draw, with one VBlankIntr "
+           f"draw interleaved before draw {interrupts} (None = no interrupt); with the "
+           f"Random32 halves swapped {swapped_found} found")
+
+
+G_BATTLE_MAIN_FUNC = 0x03004F84
+G_ACTION_SELECTION_CURSOR = 0x02023FF8
+BS_RUN_TRIES = 0x6C              # include/battle.h struct BattleStruct
+B_OUTCOME_RAN = 4
+MOVE_RESULT_MISSED = 1
+
+
+class Draw:
+    """An rng whose next Random() is a given value (to enumerate all 65536)."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def next(self) -> int:
+        return self.value
+
+
+def exact_p(decide) -> float:
+    """The simulator's exact probability: `decide(rng)` over every Random() value."""
+    return sum(1 for value in range(0x10000) if decide(Draw(value))) / 0x10000
+
+
+def draws_between(before: int, after: int, limit: int = 64) -> int:
+    seed = before
+    for count in range(limit):
+        if seed == after:
+            return count
+        seed = advance(seed)
+    return -1
+
+
+def rate_case_mons(spec: dict) -> tuple[sim.Mon, sim.Mon]:
+    rand = random.Random(spec["label"])
+    player = make_mon(rand, SPECIES_ID[spec.get("player", "BULBASAUR")], spec.get("level", 20),
+                      [MOVE_ID[spec.get("move", "TACKLE")]])
+    enemy = make_mon(rand, SPECIES_ID[spec.get("enemy", "PIDGEY")], spec.get("level", 20),
+                     [MOVE_ID["TACKLE"]])
+    if "speeds" in spec:
+        player.stats["spe"], enemy.stats["spe"] = spec["speeds"]
+    else:
+        player.stats["spe"], enemy.stats["spe"] = 999, 1
+    enemy.stats["max_hp"] = enemy.hp = 999
+    return player, enemy
+
+
+def rate_case_battle(spec: dict, player: sim.Mon, enemy: sim.Mon) -> sim.Battle:
+    battle = sim.WildBattle([player], enemy, {}, Rng(0), resume=True, enemy_choice=0,
+                            run_tries=spec.get("run_tries", 0))
+    battle.active[0].stages[sim.STAT_ACC] = spec.get("acc", 6)
+    battle.active[1].stages[sim.STAT_EVASION] = spec.get("eva", 6)
+    battle.active[1].stages[sim.STAT_ACC] = spec.get("enemy_acc", 6)
+    battle.active[0].ability_override = spec.get("ability")
+    battle.active[1].ability_override = spec.get("enemy_ability")
+    return battle
+
+
+def rate_case_base(game: Game, spec: dict, player: sim.Mon, enemy: sim.Mon) -> bytes | str:
+    """Write the case into wild_menu and run to the frame boundary before the
+    command (or TryRunFromBattle) whose draw is measured; return that state."""
+    game.load("wild_menu")
+    p_stages, e_stages = [6] * 8, [6] * 8
+    p_stages[sim.STAT_ACC] = spec.get("acc", 6)
+    e_stages[sim.STAT_EVASION] = spec.get("eva", 6)
+    e_stages[sim.STAT_ACC] = spec.get("enemy_acc", 6)
+    game.write_battle_mon(0, player, stages=p_stages, ability=spec.get("ability"))
+    game.write_battle_mon(1, enemy, stages=e_stages, ability=spec.get("enemy_ability"))
+    battle_struct = game.emu.read_u32(G_BATTLE_STRUCT_PTR)
+    if spec["kind"] == "run":
+        game.w8(battle_struct + BS_RUN_TRIES, spec.get("run_tries", 0))
+        game.w8(G_ACTION_SELECTION_CURSOR, 3)
+        game.emu.press("a", 2)
+        for _ in range(600):
+            before = game.snapshot()
+            tries = game.emu.read_u8(battle_struct + BS_RUN_TRIES)
+            game.emu.step(1)
+            if game.emu.read_u8(battle_struct + BS_RUN_TRIES) != tries:
+                return before
+        return "TryRunFromBattle never ran"
+    game.emu.press("a", 2)
+    if not game.wait_comm(2):
+        return "move menu did not open"
+    game.emu.step(20)
+    game.emu.press("a", 2)
+    for _ in range(3000):
+        ready = game.attacker() == 0 and game.emu.read_u32(G_BATTLE_EXEC_FLAGS) == 0
+        if ready and game.opcode() == OP_ACCURACYCHECK:
+            if spec["kind"] == "hit":
+                return game.snapshot()
+            game.set_seed(seed_for(lambda r: r % 100 == 0, 0x1234))  # always hits
+        if ready and game.opcode() == OP_CRITCALC and spec["kind"] == "crit":
+            return game.snapshot()
+        if ready and game.opcode() == OP_SETEFFECTWITHCHANCE and spec["kind"] == "secondary":
+            return game.snapshot()
+        game.emu.step(1)
+    return "command never reached"
+
+
+RATE_CASES = [
+    {"kind": "hit", "label": "Tackle (95), no stages"},
+    {"kind": "hit", "label": "Tackle, accuracy -1", "acc": 5},
+    {"kind": "hit", "label": "Mega Punch (85), evasion +2", "move": "MEGA PUNCH", "eva": 8},
+    {"kind": "hit", "label": "Mega Kick (75), accuracy -2, Compound Eyes", "move": "MEGA KICK",
+     "acc": 4, "ability": sim.ABILITY["COMPOUND_EYES"]},
+    {"kind": "hit", "label": "Tackle (95), Hustle (x0.8, physical)", "ability": sim.ABILITY["HUSTLE"]},
+    {"kind": "hit", "label": "Water Gun (100), evasion +1, Hustle (special: no x0.8)",
+     "move": "WATER GUN", "eva": 7, "ability": sim.ABILITY["HUSTLE"]},
+    {"kind": "crit", "label": "Tackle crit, stage 0"},
+    {"kind": "crit", "label": "Karate Chop crit, stage 1", "move": "KARATE CHOP"},
+    {"kind": "crit", "label": "Tackle vs Battle Armor (no draw)", "enemy": "KABUTO",
+     "enemy_ability": sim.ABILITY["BATTLE_ARMOR"]},
+    {"kind": "run", "label": "run, speed 10 vs 20, runTries 0", "speeds": (10, 20)},
+    {"kind": "run", "label": "run, speed 10 vs 20, runTries 1", "speeds": (10, 20), "run_tries": 1},
+    {"kind": "run", "label": "run, speed 19 vs 20, runTries 5 (u8 wraps to 15)",
+     "speeds": (19, 20), "run_tries": 5},
+    {"kind": "run", "label": "run, speed 20 vs 20 (no draw)", "speeds": (20, 20)},
+    # Secondary stat drops (seteffectwithchance -> SetMoveEffect -> ChangeStatBuffs,
+    # never certain): the foe's stage and whether BattleScript_StatDown runs.
+    {"kind": "secondary", "label": "Mud-Slap (100%) vs Keen Eye (blocked)", "move": "MUD-SLAP",
+     "enemy": "RATTATA", "enemy_ability": sim.ABILITY["KEEN_EYE"]},
+    {"kind": "secondary", "label": "Icy Wind (100%) vs Clear Body (blocked)", "move": "ICY WIND",
+     "enemy": "RATTATA", "enemy_ability": sim.ABILITY["CLEAR_BODY"]},
+    {"kind": "secondary", "label": "Icy Wind (100%), no blocking ability", "move": "ICY WIND",
+     "enemy": "RATTATA"},
+    {"kind": "secondary", "label": "Mud-Slap (100%) vs accuracy -6 (silent)", "move": "MUD-SLAP",
+     "enemy": "RATTATA", "enemy_acc": 0},
+    {"kind": "secondary", "label": "Bubble (10%), Serene Grace (20%)", "move": "BUBBLE",
+     "enemy": "RATTATA", "ability": sim.ABILITY["SERENE_GRACE"]},
+    {"kind": "secondary", "label": "Rock Smash (50%), Serene Grace (100%) vs Clear Body (blocked)",
+     "move": "ROCK SMASH", "enemy": "RATTATA", "ability": sim.ABILITY["SERENE_GRACE"],
+     "enemy_ability": sim.ABILITY["CLEAR_BODY"]},
+]
+
+
+def secondary_start(spec: dict, move: int) -> tuple[list[int], int, int]:
+    """The foe's stages at the start of a secondary case, the move's effect
+    byte and the stat it lowers."""
+    stages = [6] * 8
+    stages[sim.STAT_EVASION] = spec.get("eva", 6)
+    stages[sim.STAT_ACC] = spec.get("enemy_acc", 6)
+    move_effect = sim.PORTED_EFFECTS[sim._effect_of(move)][1]
+    return stages, move_effect, sim.STAT_FROM_MOVE_EFFECT[move_effect][0]
+
+
+def secondary_outcome(battle: sim.Battle, spec: dict, move: int, rng) -> tuple[int, bool]:
+    """The simulator's seteffectwithchance from the case's start: the foe's
+    stage of the stat the move lowers, and whether a message was printed."""
+    stages, move_effect, stat = secondary_start(spec, move)
+    battle.rng = rng
+    battle.lines = []
+    battle.active[1].stages = stages
+    battle._set_effect_with_chance(0, 1, move, move_effect, 0, 1)
+    return battle.active[1].stages[stat], bool(battle.lines)
+
+
+def check_rates(game: Game) -> None:
+    """Hit, crit, run and secondary-effect rates: RATE_TRIALS random seeds per
+    case written to gRngValue at the frame boundary before the draw. Per seed
+    the emulator's result (for a secondary: the foe's stage and whether a
+    message runs) must equal the simulator's on the same third output (and the
+    number of draws in that frame must agree); the rate must lie in the
+    pre-set 99% bound around the simulator's exact p."""
+    rand = random.Random(20261208)
+    all_ok = True
+    lines = []
+    for spec in RATE_CASES:
+        player, enemy = rate_case_mons(spec)
+        base = rate_case_base(game, spec, player, enemy)
+        if isinstance(base, str):
+            all_ok = False
+            lines.append(f"{spec['label']}: {base}")
+            continue
+        move = player.moves[0]
+
+        battle = rate_case_battle(spec, player, enemy)
+
+        def outcome(rng, spec=spec, battle=battle, move=move):
+            battle.rng = rng
+            battle.run_tries = spec.get("run_tries", 0)
+            if spec["kind"] == "hit":
+                return battle._accuracy_hits(0, 1, move)
+            if spec["kind"] == "crit":
+                return battle._crit(0, 1, move)
+            if spec["kind"] == "secondary":
+                return secondary_outcome(battle, spec, move, rng)
+            return battle._try_run()
+
+        # The outcome when nothing happens: a miss, no crit, no escape, or
+        # the foe's stage unchanged with no message.
+        quiet = False
+        if spec["kind"] == "secondary":
+            stages, _, stat = secondary_start(spec, move)
+            quiet = (stages[stat], False)
+
+        def decide(rng, outcome=outcome, quiet=quiet):
+            return outcome(rng) != quiet
+
+        def sim_draws(decide=decide):
+            counter = CountingRng(0)
+            decide(counter)
+            return counter.count
+
+        p = exact_p(decide)
+        expected_draws = VBLANK_DRAWS + sim_draws()
+        battle_struct = game.emu.read_u32(G_BATTLE_STRUCT_PTR)
+        k = agree = draw_ok = 0
+        for _ in range(RATE_TRIALS):
+            game.restore(base)
+            seed = rand.getrandbits(32)
+            game.set_seed(seed)
+            instruction = game.emu.read_u32(G_BATTLESCRIPT_CURR_INSTR)
+            game.emu.step(1)
+            if spec["kind"] == "hit":
+                result = not game.emu.read_u8(G_MOVE_RESULT_FLAGS) & MOVE_RESULT_MISSED
+            elif spec["kind"] == "crit":
+                result = game.emu.read_u8(G_CRIT_MULTIPLIER) == 2
+            elif spec["kind"] == "secondary":
+                # SetMoveEffect jumps to BattleScript_StatDown (a message)
+                # unless the change did not work (the script moves on by one).
+                printed = game.emu.read_u32(G_BATTLESCRIPT_CURR_INSTR) != instruction + 1
+                stage = game.emu.read_u8(BATTLE_MONS + BATTLE_MON_SIZE + BM_STAGES + stat)
+                result = (stage, printed)
+            else:
+                result = game.emu.read_u8(G_BATTLE_OUTCOME) == B_OUTCOME_RAN
+            k += result != quiet
+            agree += result == outcome(Rng(advance(seed, VBLANK_DRAWS)))
+            draw_ok += draws_between(seed, game.emu.read_u32(G_RNG_VALUE)) == expected_draws
+        ok, detail = within_bound(k, RATE_TRIALS, p) if 0 < p < 1 else (k == RATE_TRIALS * p, f"emulator {k}/{RATE_TRIALS}, sim p={p}")
+        ok = ok and agree == RATE_TRIALS and draw_ok == RATE_TRIALS
+        all_ok = all_ok and ok
+        lines.append(f"{'ok  ' if ok else 'FAIL'} {spec['label']}: {detail}; per-seed {agree}/{RATE_TRIALS} "
+                     f"equal; frame draws {expected_draws} in {draw_ok}/{RATE_TRIALS}")
+    for line in lines:
+        print("   ", line)
+    report("rates_match_emulator", all_ok,
+           f"{len(RATE_CASES)} cases (hit, crit, run, secondary stat drop) x {RATE_TRIALS} seeded trials")
+
+
+class CountingRng(Rng):
+    def __init__(self, seed: int) -> None:
+        super().__init__(seed)
+        self.count = 0
+
+    def next(self) -> int:
+        self.count += 1
+        return super().next()
+
+
+# ---------------------------------------------------------------------------
+# A4: trainer AI
+# ---------------------------------------------------------------------------
+
+G_TRAINER_BATTLE_OPPONENT_A = 0x020386AE  # found by value in battle_menu (rival 328)
+G_BATTLE_RESOURCES = 0x02023FF4
+G_BATTLE_BUFFER_B = 0x020233C4            # 0x200 bytes per battler
+G_LAST_MOVES = 0x02023D98                 # BPRE.ld gLastUsedMoves = pret gLastMoves
+ROM_TRAINERS = 0x23EAC8                   # BPRE.ld gTrainers, 40 bytes each, aiFlags at +28
+TRAINER_FLAGS_1 = 89                      # TRAINER_YOUNGSTER_BEN: AI_SCRIPT_CHECK_BAD_MOVE
+TRAINER_FLAGS_7 = 329                     # TRAINER_RIVAL_ROUTE22_EARLY_SQUIRTLE: 1 | 2 | 4
+AI_SPECIES = ("PIDGEY", "RATTATA", "SPEAROW", "GEODUDE", "ONIX", "MANKEY", "SQUIRTLE", "PIKACHU",
+              "CATERPIE", "METAPOD", "SANDSHREW", "NIDORAN♂", "NIDORAN♀", "JIGGLYPUFF", "PARAS",
+              "ZUBAT", "GASTLY", "MACHOP", "KRABBY", "DIGLETT", "EKANS", "MEOWTH", "PSYDUCK")
+
+
+def ai_case(rand: random.Random, flags: int) -> dict:
+    """A random AI decision: two mons with ported moves, abilities and random
+    HP, stat stages, speeds and the player's last move."""
+    learnable = sorted(sim.learnable_moves())
+    while True:
+        names = [rand.choice(AI_SPECIES) for _ in range(2)]
+        mons = []
+        for name in names:
+            moves = rand.sample(learnable, rand.randint(1, 4))
+            mon = make_mon(rand, SPECIES_ID[name], rand.randint(5, 30), moves)
+            mon.pp = [rand.choice((0, 1, 5, MOVES[m]["pp"])) if rand.random() < 0.15 else MOVES[m]["pp"]
+                      for m in moves]
+            mon.hp = rand.randint(1, mon.stats["max_hp"])
+            mons.append(mon)
+        if all(mon.ability in sim.PORTED_ABILITIES for mon in mons) and any(mons[1].pp):
+            break
+    if rand.random() < 0.2:
+        mons[1].stats["spe"] = mons[0].stats["spe"]  # speed tie: if_target_faster draws
+    stages = [[rand.choice((6, 6, 6, 5, 7, 4, 8, 3, 9, 0, 12)) if i else 6 for i in range(8)]
+              for _ in range(2)]
+    return {"player": mons[0], "enemy": mons[1], "stages": stages, "flags": flags,
+            "last_move": rand.choice([0, 0] + learnable),
+            "trainer": TRAINER_FLAGS_1 if flags == 1 else TRAINER_FLAGS_7}
+
+
+def fixed_ai_case(rand: random.Random, player: str, enemy: str, moves: list[str], *,
+                  enemy_hp: float, player_hp: float, speed: str, last_move: str) -> dict:
+    """A flags-7 decision set up to reach the stat-move scripts' branches:
+    a speed tie, target faster or slower, type effectiveness x2 and x4 with
+    and without STAB, and get_last_used_move with a damaging last move."""
+    by_name = {MOVES[m]["name"]: m for m in MOVES}
+    mons = [make_mon(rand, SPECIES_ID[player], 15, [by_name["TACKLE"]]),
+            make_mon(rand, SPECIES_ID[enemy], 15, [by_name[name] for name in moves])]
+    for mon, share in zip(mons, (player_hp, enemy_hp)):
+        mon.hp = max(1, int(mon.stats["max_hp"] * share))
+    if speed == "tie":
+        mons[1].stats["spe"] = mons[0].stats["spe"]
+    else:
+        mons[0].stats["spe"], mons[1].stats["spe"] = (40, 20) if speed == "target" else (20, 40)
+    return {"player": mons[0], "enemy": mons[1], "stages": [[6] * 8, [6] * 8], "flags": 7,
+            "last_move": by_name[last_move], "trainer": TRAINER_FLAGS_7}
+
+
+FIXED_AI_CASES = (
+    # Water Gun: STAB x4 (240 -> 160); a speed tie draws in GetWhoStrikesFirst.
+    dict(player="GEODUDE", enemy="SQUIRTLE", moves=["AGILITY", "WATER GUN", "HARDEN", "GROWL"],
+         enemy_hp=0.55, player_hp=0.6, speed="tie", last_move="TACKLE"),
+    # Water Gun: STAB x2 (120 -> 80); the target is faster.
+    dict(player="SANDSHREW", enemy="SQUIRTLE", moves=["AGILITY", "WATER GUN", "WITHDRAW", "TAIL WHIP"],
+         enemy_hp=0.5, player_hp=0.5, speed="target", last_move="SCRATCH"),
+    # Rock Throw x2 and Water Gun x1 without STAB; the AI is faster.
+    dict(player="PIDGEY", enemy="RATTATA", moves=["WATER GUN", "ROCK THROW", "AGILITY", "GROWL"],
+         enemy_hp=0.6, player_hp=0.65, speed="ai", last_move="WATER GUN"),
+    # Water Gun and Vine Whip x4 without STAB.
+    dict(player="GEODUDE", enemy="RATTATA", moves=["WATER GUN", "VINE WHIP", "SWORDS DANCE", "LEER"],
+         enemy_hp=0.45, player_hp=0.8, speed="tie", last_move="ROCK THROW"),
+)
+
+
+def ai_base(game: Game) -> bytes | str:
+    """battle_menu (the rival's trainer battle; its idle frames draw only the
+    two VBlank values, unlike debug_before_brock, which draws a third value
+    on most frames): both sides get 999 HP, FIGHT and the first move run one
+    turn, and the state is kept at the frame boundary before the next turn's
+    OpponentHandleChooseMove (the first frame with the four simulatedRNG
+    draws). The AI flags come from gTrainers[gTrainerBattleOpponent_A], which
+    each case writes."""
+    game.load("battle_menu")
+    for battler in (0, 1):
+        base = BATTLE_MONS + battler * BATTLE_MON_SIZE
+        game.w16(base + BM_MAX_HP, 999)
+        game.w16(base + BM_HP, 999)
+    game.emu.press("a", 2)
+    if not game.wait_comm(2):
+        return "move menu did not open"
+    game.emu.step(20)
+    game.emu.press("a", 2)
+    game.emu.step(30)
+    for _ in range(4000):
+        before = game.snapshot()
+        seed = game.emu.read_u32(G_RNG_VALUE)
+        game.emu.step(1)
+        if draws_between(seed, game.emu.read_u32(G_RNG_VALUE), 200) >= VBLANK_DRAWS + 4:
+            return before
+    return "the AI frame was not found"
+
+
+def write_ai_case(game: Game, case: dict) -> None:
+    game.write_battle_mon(0, case["player"], stages=case["stages"][0])
+    game.write_battle_mon(1, case["enemy"], stages=case["stages"][1])
+    game.w16(G_TRAINER_BATTLE_OPPONENT_A, case["trainer"])
+    game.w16(G_LAST_MOVES, case["last_move"])
+    history = game.emu.read_u32(game.emu.read_u32(G_BATTLE_RESOURCES) + 0x18)
+    game.w8(history + 0x20, 0)   # BattleHistory.abilities[B_SIDE_PLAYER]: none recorded
+
+
+def sim_ai(case: dict, seed: int) -> tuple:
+    import copy
+    player, enemy = copy.deepcopy(case["player"]), copy.deepcopy(case["enemy"])
+    battle = sim.TrainerBattle([player], [enemy], case["flags"], {}, Rng(0), resume=True,
+                               enemy_choice=0, trainer_class="YOUNGSTER", trainer_name="X")
+    for side in (0, 1):
+        battle.active[side].stages = list(case["stages"][side])
+    battle.last_moves[0] = case["last_move"]
+    tape = TapeRng(seed)
+    battle.rng = tape
+    try:
+        slot = battle._ai_choose_move()
+    except IndexError:
+        return None, (), (), "tape ran out"
+    left = 0 if tape.values is None else len(tape.values) - tape.used
+    return slot, tuple(battle.ai_scores), tuple(battle.ai_simulated_rng), left
+
+
+class TapeRng:
+    """Replays the logic draws recorded from the emulator (`values`), or a
+    plain Rng stream when given a seed."""
+
+    def __init__(self, source) -> None:
+        self.values = list(source) if isinstance(source, list) else None
+        self.rng = None if self.values is not None else Rng(source)
+        self.used = 0
+
+    def next(self) -> int:
+        if self.values is None:
+            return self.rng.next()
+        value = self.values[self.used]
+        self.used += 1
+        return value
+
+
+RANDOM_FUNCTION = (0x08044EC8, 0x08044EDA)  # Random(): ldr, ldr [gRngValue], ..., str, lsr, bx
+VBLANK_RANDOM_CALLERS = {0x080116FB, 0x0800078D}  # return addresses in VBlankCB_Battle, VBlankIntr
+ARM_MODE_MASK, ARM_MODE_IRQ = 0x1F, 0x12
+PIPELINE_OFFSETS = (2, 4)  # r15 and lr_irq run ahead of the next instruction (Thumb)
+STEPPED_FRAMES = {"frames": 0, "races": 0}  # frames single-stepped, and how many had the race
+
+
+def frame_logic_draws(game: Game, current: int) -> tuple[list[int], int]:
+    """Run one frame and return the Random() outputs the main loop got.
+
+    VBlankIntr runs at the start of each frame (scanline 160) and draws
+    twice (VBlankCB_Battle, then VBlankIntr itself), so normally the
+    frame's first two draws are VBlank's. When the main loop was inside
+    Random() at that moment (gRngValue loaded, not yet stored), the
+    interrupted Random() then stores the successor of the value it loaded,
+    erasing VBlank's two draws, and the AI gets VBlank's first value. Such
+    a frame is single-stepped and each store is attributed by its caller."""
+    core = game.emu.core
+    in_irq = core.cpu._native.cpsr.packed & ARM_MODE_MASK == ARM_MODE_IRQ
+    resume = core.cpu.lr if in_irq else core.cpu.pc  # lr_irq: where the main loop resumes
+    if not any(RANDOM_FUNCTION[0] <= resume - offset < RANDOM_FUNCTION[1]
+               for offset in PIPELINE_OFFSETS):
+        game.emu.step(1)
+        after = game.emu.read_u32(G_RNG_VALUE)
+        values, state = [], current
+        for index in range(draws_between(current, after, 400)):
+            state = advance(state)
+            if index >= VBLANK_DRAWS:
+                values.append(state >> 16)
+        return values, after
+    values, state, frame = [], current, core.frame_counter
+    STEPPED_FRAMES["frames"] += 1
+    while core.frame_counter == frame:
+        core.step()
+        stored = game.emu.read_u32(G_RNG_VALUE)
+        if stored != state:
+            if stored != advance(state):
+                STEPPED_FRAMES["races"] += 1  # a store that is not the successor
+            state = stored
+            if core.cpu.lr not in VBLANK_RANDOM_CALLERS:
+                values.append(stored >> 16)
+    return values, state
+
+
+def emulator_ai(game: Game, seed: int, limit: int = 30) -> tuple:
+    """Run from the base until the opponent's move choice is in
+    gBattleBufferB[1] and gather the main loop's Random() outputs (the
+    tape). The AI can take more than a frame of CPU time, so VBlank
+    interrupts it mid-script; this tape, not a single seed position, is
+    what the AI consumed."""
+    game.set_seed(seed)
+    tape = []
+    current = seed
+    for _ in range(limit):
+        values, current = frame_logic_draws(game, current)
+        tape += values
+        ai = game.emu.read_u32(game.emu.read_u32(G_BATTLE_RESOURCES) + 0x14)
+        raw = game.emu.read_bytes(ai, 0x1C)
+        buffer = game.emu.read_bytes(G_BATTLE_BUFFER_B + 0x200, 4)
+        if buffer[1] == 10 and struct.unpack_from("<I", raw, 12)[0] == 0:
+            return (buffer[2], tuple(struct.unpack_from("4b", raw, 4)), tuple(raw[0x18:0x1C])), tape
+    return None, tape
+
+
+def check_trainer_ai(game: Game) -> None:
+    """Per seed: the move slot the AI chooses, the four scores and the four
+    simulatedRNG values read from gBattleResources->ai, and the frame's draw
+    count must equal the simulator's. AI_TRIALS seeds per case."""
+    rom = ROM.read_bytes()
+    flags_in_rom = {tid: struct.unpack_from("<I", rom, ROM_TRAINERS + 40 * tid + 28)[0]
+                    for tid in (TRAINER_FLAGS_1, TRAINER_FLAGS_7)}
+    base = ai_base(game)
+    if isinstance(base, str):
+        report("trainer_ai_matches_emulator", False, base)
+        return
+    rand = random.Random(20261209)
+    cases = []
+    for flags, count in ((1, 3), (7, 5)):
+        cases += [ai_case(rand, flags) for _ in range(count)]
+    cases += [fixed_ai_case(rand, **spec) for spec in FIXED_AI_CASES]
+    lines = []
+    all_ok = flags_in_rom == {TRAINER_FLAGS_1: 1, TRAINER_FLAGS_7: 7}
+    total = exact_total = 0
+    for number, case in enumerate(cases):
+        emu_counts = [0] * 4
+        exact = 0
+        first_bad = None
+        for _ in range(AI_TRIALS):
+            game.restore(base)
+            write_ai_case(game, case)
+            seed = rand.getrandbits(32)
+            result, tape = emulator_ai(game, seed)
+            if result is None:
+                first_bad = first_bad or (hex(seed), "no AI result in 30 frames")
+                continue
+            emu_view = (*result, 0)  # 0: every logic draw on the tape was used
+            sim_view = sim_ai(case, tape)
+            emu_counts[emu_view[0] & 3] += 1
+            if emu_view == sim_view:
+                exact += 1
+            elif first_bad is None:
+                first_bad = (hex(seed), "emu", emu_view, "sim", sim_view)
+        # Distribution: the simulator's own choice frequencies over 4000 seeds.
+        sim_counts = [0] * 4
+        sim_rand = random.Random(number)
+        for _ in range(4000):
+            sim_counts[sim_ai(case, sim_rand.getrandbits(32))[0]] += 1
+        top = max(range(4), key=lambda slot: sim_counts[slot])
+        in_bound, detail = within_bound(emu_counts[top], AI_TRIALS, sim_counts[top] / 4000) \
+            if 0 < sim_counts[top] < 4000 else (emu_counts[top] in (0, AI_TRIALS), "deterministic")
+        ok = exact == AI_TRIALS and in_bound
+        all_ok = all_ok and ok
+        total += AI_TRIALS
+        exact_total += exact
+        moves = [MOVES[m]["name"] for m in case["enemy"].moves]
+        lines.append(f"{'ok  ' if ok else 'FAIL'} case {number} flags {case['flags']} "
+                     f"{SPECIES[case['enemy'].species]['name']} {moves} vs "
+                     f"{SPECIES[case['player'].species]['name']}: per-seed {exact}/{AI_TRIALS}; "
+                     f"slots emu {emu_counts}; top slot {detail}"
+                     + (f"; first mismatch {first_bad}" if first_bad else ""))
+    for line in lines:
+        print("   ", line)
+    report("trainer_ai_matches_emulator", all_ok,
+           f"{len(cases)} cases x {AI_TRIALS} seeds, {exact_total}/{total} exact (slot, scores, "
+           f"simulatedRNG, full logic-draw tape); {STEPPED_FRAMES['frames']} frames began with the "
+           f"main loop inside Random() and were single-stepped, {STEPPED_FRAMES['races']} with "
+           f"VBlank's draws erased; aiFlags in ROM {flags_in_rom}")
+
+
+# ---------------------------------------------------------------------------
 
 CHECKS = {
     "data": lambda game, rom: check_data(rom),
     "rng_matches_emulator": lambda game, rom: check_rng(game),
     "stats_match_party": lambda game, rom: check_stats(game),
     "damage_matches_emulator": lambda game, rom: check_damage(game),
+    "held_out_never_trained": lambda game, rom: check_held_out(),
+    "battle_state_shape": lambda game, rom: check_battle_state_shape(game),
+    "make_wild_matches_emulator": lambda game, rom: check_make_wild(game),
+    "rates_match_emulator": lambda game, rom: check_rates(game),
+    "trainer_ai_matches_emulator": lambda game, rom: check_trainer_ai(game),
 }
 
 
