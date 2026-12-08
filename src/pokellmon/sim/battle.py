@@ -75,6 +75,12 @@ class Refused(ValueError):
     """A mechanic the simulator does not port was needed."""
 
 
+# sText_GotAwaySafely starts with {PLAY_SE SE_FLEE}; read_state's text shows
+# the control code's bytes as "ŒÙ " (measured on the emulator, both after RUN
+# and after NO to "Use next POKéMON?").
+GOT_AWAY = "ŒÙ Got away safely!"
+
+
 # ---------------------------------------------------------------------------
 # Mons and stats (pokemon.c)
 # ---------------------------------------------------------------------------
@@ -793,6 +799,11 @@ class Battle:
         self.result_flags = 0
         self._choices: list[str] = []
         self._answer: str | None = None
+        # The replacement screen the battle waits on (None at the action menu
+        # or a move to forget): "next" ("Use next POKéMON?", wild), "shift"
+        # (the SHIFT-style question, trainer) or "send_out" (the party screen
+        # that must send a mon out). The game layer draws the screen.
+        self.prompt: str | None = None
         self._gen = self._run(resume)
         self._step(None)
         self.opening_lines = self._take_lines()
@@ -1024,7 +1035,7 @@ class Battle:
             if self.active[0].ability == ABILITY["RUN_AWAY"]:
                 self.say(f"{self.name_with_prefix(0)} fled using its {ABILITY_NAMES[ABILITY['RUN_AWAY']].replace('_', ' ')}!")
             else:
-                self.say("Got away safely!")
+                self.say(GOT_AWAY)
         else:
             self.say("Can't escape!")
 
@@ -1366,14 +1377,18 @@ class Battle:
             raise Refused("a wild battle has one opponent")
         self.say("Use next POKéMON?")
         choices = [f"switch:{i}" for i in self._switch_targets()]
+        self.prompt = "next"
         answer = yield choices + (["run"] if not self.trainer else [])
+        self.prompt = None
         if answer == "run":
             if self._try_run():
                 self.outcome = "ran"
-                self.say("Got away safely!")
+                self.say(GOT_AWAY)
                 return False
             self.say("Can't escape!")
+            self.prompt = "send_out"
             answer = yield choices
+            self.prompt = None
         self._send_out(0, int(answer.partition(":")[2]))
         return True
 
@@ -1963,16 +1978,21 @@ class TrainerBattle(Battle):
         a mon (no "Use next POKéMON?"); the trainer's AI picks its next mon,
         and in SHIFT style the player may switch first."""
         if battler == 0:
+            self.prompt = "send_out"
             answer = yield [f"switch:{i}" for i in self._switch_targets()]
+            self.prompt = None
             self._send_out(0, int(answer.partition(":")[2]))
             return True
         index = self._most_suitable_mon()
         player_fainted = self.active[0].mon.hp == 0
         if self.shift and not player_fainted and self._switch_targets():
+            # STRINGID_ENEMYABOUTTOSWITCHPKMN, one string of two pages.
             name = self.enemy_party[index].name
-            self.say(f"{self._trainer_title()} is about to use {name}.")
-            self.say(f"Will {self.player_name} change POKéMON?")
+            self.say(f"{self._trainer_title()} is\nabout to use {name}.")
+            self.say(f"Will {self.player_name} change\nPOKéMON?")
+            self.prompt = "shift"
             answer = yield ["keep"] + [f"switch:{i}" for i in self._switch_targets()]
+            self.prompt = None
             if answer != "keep":
                 self._handle_switch(int(answer.partition(":")[2]))
                 self.sent_in = 1 << self.active_index[0]  # resetsentmonsvalue

@@ -76,8 +76,12 @@ CAUSE_PATTERNS = (
 )
 
 
-def cause_of(stop: str) -> str:
-    """The stop cause without the mon, map or tile it names."""
+def cause_of(stop: str, last_situation: str = "") -> str:
+    """The stop cause without the mon, map or tile it names. A scripted
+    policy that runs dry at the party screen met the harness's real dead
+    end: TOOL_SETS["party_menu"] is empty."""
+    if stop == "stopped: policy exhausted" and last_situation == "party_menu":
+        return "dead end: the party screen offers the harness no tool"
     if not stop.startswith("refused: "):
         return stop
     message = stop.removeprefix("refused: ")
@@ -261,7 +265,7 @@ def main() -> int:
             except BaseException as exc:  # anything the driver does not name
                 uncaught.append((seed, gates, f"{type(exc).__name__}: {exc}"))
                 continue
-            stops[gates][cause_of(result["stop"])] += 1
+            stops[gates][cause_of(result["stop"], result["final_situation"])] += 1
             steps[gates] += result["steps"]
             battles[gates] += result["battles"]
             in_battle[gates] += result["snapshot_in_battle"]

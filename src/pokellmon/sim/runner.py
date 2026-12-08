@@ -527,6 +527,8 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
         return {"stop": stop, "snapshot_in_battle": snapshot_in_battle,
                 "steps": sim.harness.step,
                 "battles": game.battles,
+                "final_situation": ("party_menu" if game.battle is not None
+                                    and game.battle_ui == "party" else ""),
                 "flags": sorted(game.quest_flags), "rows": rows,
                 "runner_exceptions": [row["result"] for row in rows
                                       if str(row.get("result", "")).startswith(

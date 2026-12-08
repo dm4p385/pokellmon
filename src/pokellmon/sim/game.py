@@ -33,6 +33,7 @@ from .. import state as _state
 from ..data import ITEMS, MOVES, SPECIES
 from ..maps import MAPS
 from .quest import BADGE
+from .screens import SLOT_CANCEL, PartyScreen  # noqa: F401
 
 DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 # Facing as the object event stores it (pret DIR_SOUTH..DIR_EAST).
@@ -165,6 +166,19 @@ BATTLE_TEXT_STATE = 42
 BATTLE_SITUATIONS = {"text": "battle", "action": "battle_menu",
                      "moves": "battle_moves"}
 BATTLE_COMMUNICATION = {"text": 0, "action": 1, "moves": 2}
+# The party screen and the yes/no box have no ui of their own in these tables.
+# Frames the battle screen takes to reshow after a party screen closes, which
+# read_state shows as flickering fields (measured, spike/sim_faint_check.py):
+# a read or a key before then is refused.
+PARTY_SEND_FRAMES = 90      # a mon chosen (SHIFT / SEND OUT)
+PARTY_CANCEL_FRAMES = 75    # leaving to the action menu
+PARTY_SHIFT_CANCEL_FRAMES = 167  # CANCEL on the SHIFT party screen
+# What the battle's text shows when the player answered a prompt or chose
+# from the party screen (battle_menu, comm 1) and after leaving the SHIFT
+# party screen with CANCEL (battle, comm 6); every other turn's text is
+# comm 4 ("battle").
+ANSWER_COMM = 1
+SHIFT_CANCEL_COMM = 6
 # pret include/constants/battle.h B_OUTCOME_*.
 OUTCOME_CODES = {"won": 1, "lost": 2, "ran": 4}
 # The action menu (battle_controller_player.c HandleInputChooseAction): FIGHT
@@ -535,6 +549,19 @@ class SimGame:
         self.action_cursor = (0, 0)
         self.move_cursor = 0
         self.battle_person = None
+        # The yes/no box ("Use next POKéMON?", the SHIFT question) and the
+        # in-battle party screen (sim.screens): the box's cursor, the
+        # screen, gBattlePartyCurrentOrder (None when it was not measured),
+        # when a closing screen is done and the ui it leaves, how many of
+        # the battle text's last lines show as battle_menu, and the
+        # communication byte of the others.
+        self.yesno_cursor = 0
+        self.screen: PartyScreen | None = None
+        self.battle_order: list[int] | None = None
+        self.closing_until = 0
+        self.closing_next = "action"
+        self.menu_tail = 0
+        self.line_comm = 4
         self.battles = 0  # battles begun, refused ones too (play_world's count)
         self.episode_end = None  # a SimEpisodeEnd cause, raised at the next input
         self.money = getattr(world, "money", 0)
@@ -735,24 +762,58 @@ class SimGame:
         """The fields read_state reads differently while a battle runs."""
         if self.battle is None:
             return {}
+        if self.battle_ui == "closing":
+            if self.frames < self.closing_until:
+                raise SimUnsupported(
+                    "a read while the party screen closes (the battle "
+                    "screen reshows on frames that are not modelled)")
+            self.battle_ui = self.closing_next
         ui = self.battle_ui
+        situation, comm = BATTLE_SITUATIONS.get(ui), BATTLE_COMMUNICATION.get(ui)
+        callback2, party, page = BATTLE_CALLBACK2, None, 1
         if ui == "text":
             text = self.battle_lines[0]
+            answered = len(self.battle_lines) <= self.menu_tail
+            situation = "battle_menu" if answered else "battle"
+            comm = ANSWER_COMM if answered else self.line_comm
+            page = 2 if self.battle.prompt == "shift" \
+                and len(self.battle_lines) == 1 else 1
+        elif ui == "yesno":
+            text = self.battle_lines[0]
+            situation, comm = "battle_menu", ANSWER_COMM
+            page = 2 if self.battle.prompt == "shift" else 1
         elif ui == "action":
             text = f"What will\n{self.battle.active[0].mon.name} do?"
+        elif ui == "party":
+            shown = self.screen.fields(self.frames)
+            situation, comm, callback2 = (shown.situation, shown.comm,
+                                          shown.callback2)
+            text = self.screen_text if shown.text == "keep" else shown.text
+            page = shown.page
+            if shown.order == "battle":
+                party = [self.party[index] for index in self.screen.order]
         else:
             text = None  # the move window's text (unverified, Task I2)
-        return {
+        screen = {
             "battle": self.battle.battle_state(), "in_battle": True,
-            "situation": BATTLE_SITUATIONS[ui],
+            "situation": situation,
             "battle_main_func": BATTLE_MAIN_FUNC,
-            "battle_communication": BATTLE_COMMUNICATION[ui],
-            "callback2": BATTLE_CALLBACK2, "choice_box": False,
+            "battle_communication": comm,
+            "callback2": callback2, "choice_box": False,
             "text_state": BATTLE_TEXT_STATE, "text_active": True,
             "text": text, "text_source": "battle",
-            "text_page": 1 if text else None, "text_valid": text is not None,
+            "text_page": page if text or ui == "party" else None,
+            # The action menu's prompt is not printed from the battle text
+            # buffer: _visible_page finds the printer outside it (invalid).
+            "text_valid": (text is not None and ui != "action")
+                          or ui == "party",
             "text_ready": True,
         }
+        if self.battle.outcome == "ran":  # set when the escape resolves
+            screen["battle_outcome"] = OUTCOME_CODES["ran"]
+        if party is not None:
+            screen["party"] = copy.deepcopy(party)
+        return screen
 
     # -- map geometry ----------------------------------------------------
 
@@ -1091,7 +1152,7 @@ class SimGame:
         """A button tap."""
         self.end_episode_if_due()
         if self.battle is not None:
-            self._battle_press(key)
+            self._battle_press(key, frames)
             return
         if self.pending_warp is not None or self.wild_mon is not None:
             return  # frozen while a door warp or a wild battle runs
@@ -1366,7 +1427,13 @@ class SimGame:
         self.battle_lines = list(battle.opening_lines)
         self.battle_ui = "text"
         self.action_cursor, self.move_cursor = (0, 0), 0
+        self.screen, self.menu_tail, self.line_comm = None, 0, 4
+        # BufferBattlePartyCurrentOrder: the active mon first, the rest in
+        # order; the measured case is the lead leading.
+        self.battle_order = (list(range(len(self.mons)))
+                             if battle.active_index[0] == 0 else None)
         self._refuse_prompt()
+        self._lines_changed(self.frames)
 
     def _start_trainer_battle(self, person) -> None:
         """trainerbattle_single, talked to: the party as
@@ -1385,11 +1452,12 @@ class SimGame:
         self.begin_battle(make)
 
     def _refuse_prompt(self) -> None:
-        """A battle waiting on anything but the action menu: the
-        forget-a-move prompt, "Use next POKéMON?", the SHIFT prompt or a
-        forced switch. None of their screens is ported."""
+        """A battle waiting on a prompt the simulator does not port: the
+        forget-a-move prompt. ("Use next POKéMON?", the SHIFT question and
+        the forced party screen are ``battle.prompt``s, see
+        ``_lines_changed``.)"""
         battle = self.battle
-        if battle.outcome is not None:
+        if battle.outcome is not None or battle.prompt is not None:
             return
         choices = battle.choices()
         if any(choice.startswith("fight") for choice in choices):
@@ -1398,17 +1466,77 @@ class SimGame:
             raise SimUnsupported("learning a fifth move (the forget-a-move "
                                  "prompt) is not ported")
         raise SimUnsupported(f"the battle prompt with choices {choices} "
-                             "(next POKéMON, SHIFT) is not ported")
+                             "is not ported")
 
-    def _battle_press(self, key: str) -> None:
+    def _lines_changed(self, now: int) -> None:
+        """The battle's text lines changed (a turn's lines, or one
+        acknowledged): the last line of "Use next POKéMON?" or the SHIFT
+        question shows its yes/no box; with no line left the forced party
+        screen opens, or the battle's next menu (or end) follows."""
+        battle = self.battle
+        if self.battle_lines:
+            if battle.prompt in ("next", "shift") and len(self.battle_lines) == 1:
+                self.battle_ui, self.yesno_cursor = "yesno", 0
+            return
+        if battle.outcome is None and battle.prompt == "send_out":
+            self._open_party("forced_trainer" if battle.trainer
+                             else "forced_wild", "send_out", now, None)
+            return
+        self._battle_text_done()
+
+    def _open_party(self, entry: str, action: str, now: int,
+                    text: str | None) -> None:
+        """The key at ``now`` opens the party screen; ``text`` is what the
+        battle's text box shows meanwhile ("keep" entries)."""
+        if self.battle_order is None:
+            raise SimUnsupported(
+                "the party screen of a battle whose lead did not lead "
+                "(gBattlePartyCurrentOrder) is not measured")
+        mons = self.mons
+        self.screen = PartyScreen(
+            entry, action, now, self.battle_order,
+            [mon.hp > 0 for mon in mons], [mon.name for mon in mons],
+            lambda message, started: Page(text=message, started=started,
+                                          exact_typing=True))
+        self.screen_text = text
+        self.battle_ui = "party"
+
+    def _battle_press(self, key: str, frames: int = 2) -> None:
         """A button tap on the battle screen: A pages the battle text; the
         action menu and the move list move their cursors on the d-pad (the
-        move cursor only onto a move) and take A, B leaves the move list."""
+        move cursor only onto a move) and take A, B leaves the move list;
+        the yes/no box and the party screen are ``sim.screens``."""
+        now = self.frames
+        if self.battle_ui == "closing":
+            if now < self.closing_until:
+                raise SimUnsupported(
+                    f"a {key} press while the party screen closes is not "
+                    "modelled")
+            self.battle_ui = self.closing_next
         if self.battle_ui == "text":
             if key == "a":
                 self.battle_lines.pop(0)
-                if not self.battle_lines:
-                    self._battle_text_done()
+                self._lines_changed(now)
+            return
+        if self.battle_ui == "yesno":
+            if key == "up":
+                self.yesno_cursor = 0
+            elif key == "down":
+                self.yesno_cursor = 1
+            elif key in ("a", "b"):
+                yes = key == "a" and self.yesno_cursor == 0
+                prompt = self.battle.prompt
+                if yes:
+                    self._open_party(
+                        "yes_wild" if prompt == "next" else "yes_shift",
+                        "send_out" if prompt == "next" else "choose", now,
+                        self.battle_lines[0])
+                else:
+                    self._battle_choose("run" if prompt == "next" else "keep",
+                                        now, answered=True)
+            return
+        if self.battle_ui == "party":
+            self._press_party(key, now, frames)
             return
         if self.battle_ui == "action":
             row, col = self.action_cursor
@@ -1425,6 +1553,13 @@ class SimGame:
                         self.battle_ui = "moves"
                 elif option == "run" and not self.battle.trainer:
                     self._battle_choose("run")
+                elif option == "pokemon":
+                    if len(self.mons) < 2:
+                        raise SimUnsupported(
+                            "POKéMON with a single mon (SUMMARY only) is "
+                            "not measured")
+                    self._open_party("menu", "choose", now,
+                                     self._battle_screen()["text"])
                 else:
                     raise SimUnsupported(
                         f"the battle {option.upper()} choice "
@@ -1447,7 +1582,12 @@ class SimGame:
                                      "message) is not ported")
             self._battle_choose(f"fight:{slot}")
 
-    def _battle_choose(self, choice: str) -> None:
+    def _battle_choose(self, choice: str, now: int | None = None, *,
+                       answered: bool = False, comm: int = 4) -> None:
+        """Give the battle a choice. ``answered``: it answers a prompt or
+        comes from the party screen, so the text that follows shows as
+        battle_menu (comm 1); otherwise it shows with communication byte
+        ``comm`` (4, or 6 after the SHIFT party screen's CANCEL)."""
         from .battle import Refused
         try:
             self.battle_lines = self.battle.act(choice)
@@ -1455,9 +1595,41 @@ class SimGame:
             raise SimUnsupported(f"battle: {exc}") from exc
         self._sync_party()  # HP, PP and exp reach gPlayerParty in battle
         self.battle_ui = "text"
+        self.line_comm = comm
+        prompt = {"next": 1, "shift": 2}.get(self.battle.prompt, 0)
+        self.menu_tail = len(self.battle_lines) if answered else prompt
         self._refuse_prompt()
-        if not self.battle_lines:
-            self._battle_text_done()
+        self._lines_changed(self.frames if now is None else now)
+
+    def _press_party(self, key: str, now: int, frames: int) -> None:
+        """A key on the party screen; a mon chosen or the screen left
+        hands the battle its answer and starts the screen's close."""
+        outcome = self.screen.press(key, now, frames)
+        if outcome is None:
+            return
+        screen, self.screen = self.screen, None
+        if outcome[0] == "summary":
+            raise SimUnsupported("the SUMMARY screen is not ported")
+        entry = screen.entry
+        if outcome[0] == "send":
+            position = outcome[1]
+            index = screen.order[position]
+            order = list(screen.order)
+            order[0], order[position] = order[position], order[0]
+            self.battle_order = order
+            self.closing_until = now + PARTY_SEND_FRAMES
+            self._battle_choose(f"switch:{index}", now,
+                                answered=entry != "menu")
+        elif entry == "menu":  # CANCEL: back to the action menu
+            self.closing_until = now + PARTY_CANCEL_FRAMES
+            self.battle_ui = "closing"
+            self.closing_next = "action"
+            return
+        else:  # CANCEL from the SHIFT screen keeps the mon (answer NO)
+            self.closing_until = now + PARTY_SHIFT_CANCEL_FRAMES
+            self._battle_choose("keep", now, comm=SHIFT_CANCEL_COMM)
+        self.closing_next = self.battle_ui
+        self.battle_ui = "closing"
 
     def _battle_text_done(self) -> None:
         """The last line of a turn was acknowledged: the action menu, or the
