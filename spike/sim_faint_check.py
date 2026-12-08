@@ -21,8 +21,13 @@ Checks:
   mons, the outcome and the call's result. The enemy's HP is compared
   exactly at 0 and otherwise as "alive" (damage rolls are battle.py's, proved
   by sim_battle_check). A case passes when at least one seed follows the
-  real flow and none mismatches. Red controls break the yes/no cursor, the
-  party order and the screen timing: each must fail at least one case.
+  real flow and none mismatches; a case that reaches the SHIFT question
+  passes when every seed refuses it (the question's battle text typing is
+  not ported).
+- unit: sim-only cases (no emulator): both mons fainting in one turn asks
+  no SHIFT question (HITMARKER_PLAYER_FAINTED), and the party screen
+  refuses TrySwitchInPokemon's egg, already-selected, ability-prevented and
+  can't-switch failures.
 - keys (key_fuzz): random key presses with random gaps from six starts
   (the yes/no boxes, the forced party screen, the action menu), real
   against simulator, compared at every read. A sequence passes when one
@@ -34,9 +39,6 @@ Checks:
   press at every second frame from 30 to 98 after the opening A.
 - controls: three red controls (the box opens on NO, the party shown in the
   save order, the screen opening 4 frames late) must each fail something.
-
-Rollouts reported as GAP (``TYPING_GAP``) diverge by design and do not fail
-the check; see their comment.
 """
 
 from __future__ import annotations
@@ -294,11 +296,13 @@ CASES = {
     "trainer_shift_six": ("trainer(enemy_hp=1, bench=5)",
                           ["fight(1)", "wait", "switch(5)"]),
 }
-# Real battle text is still typing at the end of a call, and the harness's
-# next A presses fall inside it; the simulator's battle lines are settled
-# and instantly ready (I2's idealisation, in the ledger). These rollouts
-# diverge from it by design and are reported, not failed.
-TYPING_GAP = ("trainer_shift_fight", "trainer_shift_no")
+# Cases whose real flow reaches the SHIFT question, which the simulator
+# refuses (its battle text typing is not ported): every seed must refuse
+# with this message. The question is asked whenever the trainer's mon faints
+# while the player's is alive, another can fight and the style is SHIFT.
+EXPECT_REFUSED = {name: "SHIFT question" for name in (
+    "trainer_shift_fight", "trainer_shift_switch", "trainer_shift_unsettled",
+    "trainer_shift_no", "trainer_shift_six")}
 EXTRA_CALLS = 4
 SETTLE_FRAMES = 180
 
@@ -409,20 +413,136 @@ def run_cases(real: Real, seeds: int, only: tuple = ()):
                "slow": real.slow_enemy}
         exec(setup, env)
         real_rows = drive(real.tools, read_state, calls)
-        followed, bad = 0, []
+        followed, bad, refused = 0, [], []
         for seed in range(seeds):
             try:
                 rows = sim_rollout(real, setup, calls, seed)
             except SimUnsupported as exc:
-                bad.append((seed, "refused", str(exc)))
+                refused.append(str(exc))
                 continue
             count, mismatches, diverged = compare(real_rows, rows, name in HIT_CASES)
             if not diverged:
                 followed += 1
             bad.extend((seed,) + m for m in mismatches)
         summary[name] = {"calls": len(real_rows), "followed": followed,
-                         "mismatches": bad}
+                         "mismatches": bad, "refused": refused}
     return summary
+
+
+# -- sim-only unit cases (no emulator) ---------------------------------------
+
+def _trainer_battle(seed: int = 7, *, struggle: bool = False) -> sim.TrainerBattle:
+    """A trainer battle whose mons know one ported move each; with
+    ``struggle`` the lead has no PP left (chosen before the action menu)."""
+    rng = Rng(seed)
+    player = [sim.create_mon(by("RATTATA"), 6, rng) for _ in range(3)]
+    enemy = [sim.create_mon(by("RATTATA"), 6, rng) for _ in range(2)]
+    tackle = next(m for m, v in sim.MOVES.items() if v["name"] == "TACKLE")
+    growl = next(m for m, v in sim.MOVES.items() if v["name"] == "GROWL")
+    for mon in player:
+        mon.moves, mon.pp = [tackle], [sim.MOVES[tackle]["pp"]]
+    for mon in enemy:
+        mon.moves, mon.pp = [growl], [sim.MOVES[growl]["pp"]]
+    if struggle:
+        player[0].pp = [0]
+    return sim.TrainerBattle(player, enemy, 0, {}, rng,
+                             trainer_class="CAMPER", trainer_name="LIAM", items=())
+
+
+def both_faint_case() -> tuple[bool, str]:
+    """Both mons faint in one turn (Struggle kills the foe, its recoil the
+    user): BattleScript_HandleFaintedMon asks no SHIFT question
+    (HITMARKER_PLAYER_FAINTED stays set until the replacements). Control:
+    clearing the marker first asks it (now refused)."""
+    battle = _trainer_battle(struggle=True)
+    battle.active[0].mon.hp = 1
+    battle.active[1].mon.hp = 1
+    lines = battle.act("fight:struggle")
+    if battle.prompt != "send_out":
+        return False, f"first prompt {battle.prompt!r}, not send_out"
+    if "keep" in battle.choices():
+        return False, "the SHIFT question's keep choice was offered"
+    lines += battle.act(battle.choices()[0])
+    if battle.prompt is not None or any("about to use" in line for line in lines):
+        return False, f"SHIFT text or prompt after the replacements: {lines}"
+    if battle.player_fainted:
+        return False, "HITMARKER_PLAYER_FAINTED not cleared by the send-out"
+    control = _trainer_battle(struggle=True)
+    control.active[0].mon.hp = 1
+    control.active[1].mon.hp = 1
+    control.act("fight:struggle")
+    control.player_fainted = False  # as if the faint had not been tracked
+    try:
+        control.act(control.choices()[0])
+    except sim.Refused as exc:
+        if "SHIFT question" in str(exc):
+            return True, "no SHIFT question after both fainted; the control asks it"
+        return False, f"the control refused for another reason: {exc}"
+    return False, "the control did not ask the SHIFT question"
+
+
+def run_text_case() -> tuple[bool, str]:
+    """A run from the faint question ends with HandleEndTurn_RanFromBattle's
+    text: the Run Away message (battle_message.c sText_PkmnFledUsing) when
+    the lead has it, else the got-away text."""
+    rng = Rng(11)
+    growl = next(m for m, v in sim.MOVES.items() if v["name"] == "GROWL")
+    tackle = next(m for m, v in sim.MOVES.items() if v["name"] == "TACKLE")
+    expected = {"RUN_AWAY": "ŒÙ RATTATA fled\nusing RUN AWAY!", "GUTS": sim.GOT_AWAY}
+    for ability_name, speed in (("RUN_AWAY", 1), ("GUTS", 999)):
+        player = [sim.create_mon(by("RATTATA"), 6, rng) for _ in range(2)]
+        enemy = [sim.create_mon(by("RATTATA"), 6, rng)]
+        player[0].moves, player[0].pp = [growl], [sim.MOVES[growl]["pp"]]
+        enemy[0].moves, enemy[0].pp = [tackle], [sim.MOVES[tackle]["pp"]]
+        battle = sim.WildBattle(player, enemy[0], {}, rng)
+        battle.active[0].mon.hp = 1
+        battle.active[0].ability_override = sim.ABILITY[ability_name]
+        battle.active[0].mon.stats["spe"] = speed
+        battle.active[1].mon.stats["spe"] = 50
+        for _ in range(4):  # Tackle can miss
+            battle.act("fight:0")
+            if battle.prompt == "next":
+                break
+        else:
+            return False, f"{ability_name}: the lead never fainted"
+        lines = battle.act("run")
+        if not lines or lines[-1] != expected[ability_name]:
+            return False, f"{ability_name}: {lines[-1:]!r}, not {expected[ability_name]!r}"
+    return True, "Run Away prints its ability message; otherwise got away safely"
+
+
+def screen_failure_cases() -> list[tuple[str, bool, str]]:
+    """TrySwitchInPokemon's egg, already-selected, ability-prevented and
+    can't-switch failures refuse; a plain send still goes through."""
+    def printer(message, started):
+        return None
+
+    def choose(**kwargs):
+        screen = screens.PartyScreen(
+            "menu", kwargs.pop("action", "choose"), 0, [0, 1],
+            kwargs.pop("alive", [True, True]), ["AAA", "BBB"], printer, **kwargs)
+        screen.mode = "list"
+        screen.cursor = 1
+        screen.press("a", 10, 2)     # open the submenu
+        return screen.press("a", 16, 2)  # its first entry (A accepted from +6)
+    rows = []
+    for label, kwargs in (("egg", {"eggs": [False, True]}),
+                          ("already selected", {"selected": 1}),
+                          ("ability prevents", {"action": "ability_prevents"}),
+                          ("can't switch", {"action": "cant_switch"})):
+        try:
+            choose(**kwargs)
+        except SimUnsupported as exc:
+            rows.append((label, True, str(exc)))
+        else:
+            rows.append((label, False, "the mon was sent"))
+    try:
+        outcome = choose()
+    except SimUnsupported as exc:
+        rows.append(("plain send", False, str(exc)))
+    else:
+        rows.append(("plain send", outcome == ("send", 1), repr(outcome)))
+    return rows
 
 
 # -- key-level fuzz ----------------------------------------------------------
@@ -676,9 +796,15 @@ CONTROLS = {"yes/no cursor starts on NO": broken_cursor,
 
 
 def failing(summary: dict) -> list[str]:
-    return [name for name, row in summary.items()
-            if name not in TYPING_GAP
-            and (row["mismatches"] or row["followed"] == 0)]
+    bad = []
+    for name, row in summary.items():
+        if name in EXPECT_REFUSED:
+            refused = row["refused"]
+            if not refused or any(EXPECT_REFUSED[name] not in r for r in refused):
+                bad.append(name)
+        elif row["mismatches"] or row["followed"] == 0:
+            bad.append(name)
+    return bad
 
 
 def main() -> int:
@@ -690,8 +816,20 @@ def main() -> int:
     parser.add_argument("--fuzz-seed", type=int, default=1234)
     parser.add_argument("--per-start", type=int, default=40)
     args = parser.parse_args()
-    real = Real()
     failed = False
+    if args.only in ("", "unit"):
+        ok, detail = both_faint_case()
+        failed |= not ok
+        print(f"{'PASS' if ok else 'FAIL'} both_faint_no_shift: {detail}")
+        ok, detail = run_text_case()
+        failed |= not ok
+        print(f"{'PASS' if ok else 'FAIL'} run_text: {detail}")
+        for label, ok, detail in screen_failure_cases():
+            failed |= not ok
+            print(f"{'PASS' if ok else 'FAIL'} screen_failure '{label}': {detail}")
+        if args.only == "unit":
+            return 1 if failed else 0
+    real = Real()
     if args.only in ("", "sweep"):
         stats = fuzz(real, 0, args.seeds, SWEEP_STARTS, sweep=SWEEP)
         ok = not stats["failures"] and stats["steps"] > 0
@@ -707,10 +845,18 @@ def main() -> int:
         only = tuple(args.case.split(",")) if args.case else ()
         summary = run_cases(real, args.seeds, only)
         for name, row in summary.items():
+            if name in EXPECT_REFUSED:
+                wanted = EXPECT_REFUSED[name]
+                ok = (len(row["refused"]) == args.seeds
+                      and all(wanted in refused for refused in row["refused"]))
+                failed |= not ok
+                print(f"{'PASS' if ok else 'FAIL'} {name}: {row['calls']} calls, "
+                      f"{len(row['refused'])}/{args.seeds} seeds refused "
+                      f"({wanted!r} expected)")
+                continue
             ok = row["followed"] > 0 and not row["mismatches"]
-            gap = name in TYPING_GAP
-            failed |= not ok and not gap
-            print(f"{'PASS' if ok else 'GAP ' if gap else 'FAIL'} {name}: {row['calls']} calls, "
+            failed |= not ok
+            print(f"{'PASS' if ok else 'FAIL'} {name}: {row['calls']} calls, "
                   f"{row['followed']}/{args.seeds} seeds follow the real "
                   f"flow, {len(row['mismatches'])} mismatches")
             for item in row["mismatches"][:6]:

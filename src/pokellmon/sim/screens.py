@@ -125,11 +125,15 @@ class PartyScreen:
     ``action`` is "send_out" (PARTY_ACTION_SEND_OUT: a mon must be sent
     out, B does nothing) or "choose" (PARTY_ACTION_CHOOSE_MON: SHIFT, and B
     leaves). ``order`` is gBattlePartyCurrentOrder: menu position -> party
-    index, the active mon first."""
+    index, the active mon first. ``eggs`` (by party index) and ``selected``
+    (gBattleStruct->playerPartyIdx) model TrySwitchInPokemon's other failure
+    sources; a caller that leaves them None says the party has no egg and no
+    already-selected mon (a `Mon` is never an egg)."""
 
     def __init__(self, entry: str, action: str, started: int,
                  order: list[int], alive: list[bool], names: list[str],
-                 printer_page) -> None:
+                 printer_page, eggs: list[bool] | None = None,
+                 selected: int | None = None) -> None:
         size = len(order)
         timing = ENTRIES[entry]
         if size not in timing.visible:
@@ -143,6 +147,8 @@ class PartyScreen:
         self.order = list(order)
         self.alive = alive      # by party index
         self.names = names      # by party index
+        self.eggs = eggs        # by party index; None: none can be an egg
+        self.selected = selected  # gBattleStruct->playerPartyIdx; None: PARTY_SIZE
         self.cursor = 0         # a menu position, or SLOT_CANCEL
         self.last_selected = 0  # sPartyMenuInternal->lastSelectedSlot
         self.mode = "opening"   # opening | list | submenu | message
@@ -292,13 +298,28 @@ class PartyScreen:
         return self._send(now)
 
     def _send(self, now: int):
-        """CursorCB_SendMon: TrySwitchInPokemon."""
+        """CursorCB_SendMon: TrySwitchInPokemon's checks in pret's order (HP,
+        already in battle, egg, already selected, ability prevents, can't
+        switch). The last four are refused: their messages and screens are
+        not modelled."""
         position = self.cursor
         index = self.order[position]
         if not self.alive[index]:
             text = f"{self.names[index]} has no energy\nleft to battle!"
         elif position == 0:
             text = f"{self.names[index]} is already\nin battle!"
+        elif self.eggs is not None and self.eggs[index]:
+            raise SimUnsupported("the party screen's egg message is not ported")
+        elif self.selected is not None and index == self.selected:
+            raise SimUnsupported(
+                "the party screen's already-selected message is not ported")
+        elif self.action not in ("send_out", "choose"):
+            # PARTY_ACTION_ABILITY_PREVENTS / PARTY_ACTION_CANT_SWITCH (a
+            # trapped or wrapped lead): SetMonPreventsSwitchingString and the
+            # can't-switch message are not ported.
+            raise SimUnsupported(
+                f"the party screen's action {self.action!r} (ability prevents "
+                "switching / can't switch) is not ported")
         else:
             return ("send", position)
         self.message = self._printer_page(text, now)

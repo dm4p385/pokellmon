@@ -815,8 +815,9 @@ class Battle:
     until it next waits for the player and returns the text shown on the way.
     Choice strings: "fight:<slot>", "fight:struggle", "item:<NAME>" (on the
     active mon) or "item:<NAME>:<party index>", "switch:<party index>", "run",
-    "learn:<slot to forget>" / "learn:no", and after a trainer's faint in SHIFT
-    style "keep". Party indexes are positions in `player` (the list given).
+    "learn:<slot to forget>" / "learn:no", and "keep" / "switch:<index>" for a
+    SHIFT question (which is refused: its text typing is not ported). Party
+    indexes are positions in `player` (the list given).
     """
 
     trainer = False
@@ -865,6 +866,10 @@ class Battle:
         self.result_flags = 0
         self.turn_order = [0, 1]  # gBattlerByTurnOrder
         self.action_number = 0    # gCurrentTurnActionNumber
+        # gHitMarker's HITMARKER_PLAYER_FAINTED: set when the player's battler
+        # faints, cleared by resetplayerfainted (a trainer send-out) or by
+        # TurnValuesCleanUp at the end of the turn. The SHIFT question reads it.
+        self.player_fainted = False
         self._choices: list[str] = []
         self._answer: str | None = None
         # The replacement screen the battle waits on (None at the action menu
@@ -973,6 +978,9 @@ class Battle:
                 bm.status2 &= ~STATUS2_FLINCHED
             self._end_turn_effects()
         yield from self._fainted_mon_actions()
+        # TurnValuesCleanUp(FALSE) clears HITMARKER_PLAYER_FAINTED (its only
+        # reader, the SHIFT question, ran inside the faint actions above).
+        self.player_fainted = False
         if self.outcome is None:
             self.rng.next()  # gRandomTurnNumber
 
@@ -1152,12 +1160,20 @@ class Battle:
         """HandleAction_Run (not a link battle)."""
         if self._try_run():
             self.outcome = "ran"
-            if self.active[0].ability == ABILITY["RUN_AWAY"]:
-                self.say(f"{self.name_with_prefix(0)} fled using its {_ability_text(ABILITY['RUN_AWAY'])}!")
-            else:
-                self.say(GOT_AWAY)
+            self.say(self._flee_text())
         else:
             self.say("Can't escape!")
+
+    def _flee_text(self) -> str:
+        """HandleEndTurn_RanFromBattle: the text by gProtectStructs[].fleeType.
+        Held items are refused, so only Run Away (FLEE_ABILITY) or the plain
+        escape (default) can arise."""
+        if self.active[0].ability == ABILITY["RUN_AWAY"]:
+            # sText_PkmnFledUsing: {PLAY_SE SE_FLEE}{B_ATK_NAME_WITH_PREFIX}
+            # fled\nusing {B_ATK_ABILITY}!
+            return (f"ŒÙ {self.name_with_prefix(0)} fled\n"
+                    f"using {_ability_text(ABILITY['RUN_AWAY'])}!")
+        return GOT_AWAY
 
     # -- items -------------------------------------------------------------------
 
@@ -1882,6 +1898,8 @@ class Battle:
         bm = self.active[battler]
         if bm.mon.hp == 0 and not bm.fainted_shown:
             bm.fainted_shown = True
+            if battler == 0:
+                self.player_fainted = True  # HITMARKER_PLAYER_FAINTED
             bm.status1 = 0
             self._emit_status(battler)
             self._clear_last_moves(battler)
@@ -1932,14 +1950,22 @@ class Battle:
         if answer == "run":
             if self._try_run():
                 self.outcome = "ran"
-                self.say(GOT_AWAY)
+                self.say(self._flee_text())
                 return False
             self.say("Can't escape!")
             self.prompt = "send_out"
             answer = yield choices
             self.prompt = None
         self._send_out(0, int(answer.partition(":")[2]))
+        self._reset_player_fainted()
         return True
+
+    def _reset_player_fainted(self) -> None:
+        """BattleScript_FaintedMonSendOutNew's resetplayerfainted
+        (VARIOUS_RESET_PLAYER_FAINTED): in a single trainer battle, once both
+        active mons are alive the player's faint bit is cleared."""
+        if self.trainer and self.active[0].mon.hp != 0 and self.active[1].mon.hp != 0:
+            self.player_fainted = False
 
     def _get_exp(self):
         """battle_script_commands.c Cmd_getexp for the fainted opponent."""
@@ -2160,8 +2186,8 @@ class TrainerBattle(Battle):
     nothing). Double battles and the first (Oak's lab) battle are not ported.
     `trainer_class` is the TRAINER_CLASS_* suffix (money), `class_name` the
     displayed class. `shift=True` is the SHIFT battle style (the game's
-    default): after the trainer's mon faints the player may switch ("keep" or
-    "switch:<i>")."""
+    default): after the trainer's mon faints the real game may ask the SHIFT
+    question, which is refused (its text typing is not ported)."""
 
     trainer = True
 
@@ -2541,27 +2567,23 @@ class TrainerBattle(Battle):
     def _replace_fainted(self, battler: int):
         """BattleScript_HandleFaintedMon in a trainer battle: the player picks
         a mon (no "Use next POKéMON?"); the trainer's AI picks its next mon,
-        and in SHIFT style the player may switch first."""
+        and in SHIFT style the player may switch first. The SHIFT question is
+        refused: its text types in the real game, which the simulator does not
+        model, so the box would be answered too early."""
         if battler == 0:
             self.prompt = "send_out"
             answer = yield [f"switch:{i}" for i in self._switch_targets()]
             self.prompt = None
             self._send_out(0, int(answer.partition(":")[2]))
+            self._reset_player_fainted()
             return True
         index = self._most_suitable_mon()
-        player_fainted = self.active[0].mon.hp == 0
-        if self.shift and not player_fainted and self._switch_targets():
-            # STRINGID_ENEMYABOUTTOSWITCHPKMN, one string of two pages.
-            name = self.enemy_party[index].name
-            self.say(f"{self._trainer_title()} is\nabout to use {name}.")
-            self.say(f"Will {self.player_name} change\nPOKéMON?")
-            self.prompt = "shift"
-            answer = yield ["keep"] + [f"switch:{i}" for i in self._switch_targets()]
-            self.prompt = None
-            if answer != "keep":
-                self._handle_switch(int(answer.partition(":")[2]))
-                self.sent_in = 1 << self.active_index[0]  # resetsentmonsvalue
+        if self.shift and not self.player_fainted and self._switch_targets():
+            # The SHIFT block: jumpifword HITMARKER_PLAYER_FAINTED,
+            # jumpifbyte sBATTLE_STYLE, jumpifcantswitch all passed.
+            raise Refused("SHIFT question: battle text typing not ported")
         self._send_out(1, index)
+        self._reset_player_fainted()
         return True
 
     def _handle_enemy_switch(self, index: int) -> None:
