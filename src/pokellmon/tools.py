@@ -75,6 +75,12 @@ class Tools:
                     return index
         return 0
 
+    @staticmethod
+    def _faint(move: dict) -> str:
+        """The result of a fight that stopped on a forced send-out screen."""
+        return (f"ok: {move['name']} was not used; a party member "
+                "fainted; choose the next one with switch(slot)")
+
     def _settle_battle(self, *, halt_party: bool = False) -> dict:
         """Advance battle text until the next menu, choice, or free movement.
 
@@ -131,6 +137,13 @@ class Tools:
             self._tap("a", 60)
             if self._state()["situation"] != "battle_moves":
                 self.emu.step(40)
+                # A yes/no prompt ("Use next POKéMON?") reads as the action
+                # menu (same communication byte): the A above answers it and
+                # the party screen opens. Never press another A there, it
+                # opens the mon's selection window (SEND OUT / SUMMARY /
+                # CANCEL), and switch would then press down onto SUMMARY.
+                if self._state()["situation"] == "party_menu":
+                    return self._faint(move)
                 self._tap("a", 60)
             if self._state()["situation"] != "battle_moves":
                 return "error: could not open the move list"
@@ -146,9 +159,12 @@ class Tools:
         settled = self._settle_battle(halt_party=True)
         if settled["situation"] == "party_menu":
             # The move finished and the lead fainted: the game waits on the
-            # forced send-out screen, which switch(slot) answers.
-            return (f"ok: {move['name']} was not used; a party member "
-                    "fainted; choose the next one with switch(slot)")
+            # forced send-out screen, which switch(slot) answers. The A that
+            # finished the faint text can land on the opening screen and open
+            # the selection window; B closes it (ignored on this screen
+            # otherwise).
+            self._tap("b", 60)
+            return self._faint(move)
         after_moves = self._battle_moves(settled)
         if not after_moves:
             # The move can end the battle. Level-ups change level and max HP,
