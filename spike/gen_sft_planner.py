@@ -93,9 +93,11 @@ TRAIN_SPLIT = OUT / "train_system_split.jsonl"
 # Runner steps per world (sim.runner.PLAY_STEPS) and planner decisions per
 # world: about 70% of decisions are kept and at most PER_WORLD_CAP per world
 # are used, so past about 20 a world's DeepSeek calls are mostly wasted and
-# are better spent on a new world.
+# are better spent on a new world. A free teacher (SubQ) has no such cost;
+# a quest chain is about 6 steps at about 8 decisions each, so
+# SFT_MAX_DECISIONS=60 lets a world reach its later stages (gate, gym).
 MAX_STEPS = 1500
-MAX_DECISIONS = 20
+MAX_DECISIONS = int(os.environ.get("SFT_MAX_DECISIONS", 20))
 # Kept examples per world. A world is one layout and one quest chain; at
 # most 8 of its states keeps any world under 2% of a 400-example set, so the
 # set needs 50+ worlds, and 8 still covers the stages of a typical episode
