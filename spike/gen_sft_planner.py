@@ -3,27 +3,33 @@
 DeepSeek (eval_decisions.deepseek, the eval v2 arm, user-approved for
 training data) plays generated worlds as the planner; the outcome tables'
 scripted executor carries each target out. Before every planner step the
-game and harness memory are saved; at each planner decision the eval v2
-answer key (``spike/sim_key.py``: ladder plus a 3-call greedy lookahead over
-3 draws, acceptable within TOLERANCE of the best) values every CHECKLIST
-label from that save, and the quest's exact scores (``score_labels_at``) are
-kept beside it for GRPO and for comparing the two filters.
+game and harness memory are saved; at each planner decision the answer key
+(``spike/sim_key.py``: ladder plus a 3-call greedy lookahead over 3 draws)
+values every CHECKLIST label from that save, and the quest's exact scores
+(``score_labels_at``) and true progress are kept beside it.
+
+Two filters (docs/planner-key-v3.md). The key is a mistake veto only
+(``sim_key.acceptable``): it rules out a label that finds nothing new, or
+risks a whiteout, beside one that finds something new safely. It does not
+rank the rest, since its follow-up sees behind every door and so penalises
+exploring. Which of the rest was good is judged by outcome: a decision is
+credited when the world's quest progress rose within OUTCOME_WINDOW
+decisions of it, on the teacher's own run.
 
     play SEED_RANGE [WORKERS]   e.g. play 1000-1039 6; even seeds without
                                 battle gates, odd seeds with them
-    report                      informative and full counts, label mix,
+    report                      credited and full counts, label mix,
                                 decisions per world, prompt lengths, stops
-    export                      chat JSONL: train.jsonl (informative states,
+    export                      chat JSONL: train.jsonl (kept and credited,
                                 the main set) and train_all.jsonl (also the
-                                states where every label is acceptable)
+                                kept decisions with no progress after them)
 
 A reply is kept when: DeepSeek's first reply passed the harness's own
 validation (no repair), every label of the state has a key value (no
 simulator refusal on any path), the prompt re-rendered from the save equals
-the prompt DeepSeek saw and the reply's first label is acceptable. The
-main training set is the kept examples whose state separates the labels
-(not every allowed label acceptable: eval v2's drop rule); the full set
-keeps the rest too. Identical prompts are kept once and at most PER_WORLD_CAP examples come from
+the prompt DeepSeek saw and the reply's first label passes the veto. The
+main training set is the kept examples that are also credited by outcome;
+the full set keeps the uncredited ones too. Identical prompts are kept once and at most PER_WORLD_CAP examples come from
 one world. Provider errors are retried and never scored or kept.
 
 Output (git-ignored): states/sft/planner/worlds/<seed>.jsonl (one line per
@@ -49,7 +55,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from eval_decisions import ARMS, first_label, location  # noqa: E402
-from sim_key import Key, acceptable, stem_prompt  # noqa: E402
+from sim_key import (Key, acceptable, hindsight_acceptable,  # noqa: E402
+                     quest_progress, stem_prompt)
 
 from pokellmon.output import ToolCall  # noqa: E402
 from pokellmon.sim.battle import Refused  # noqa: E402
@@ -65,13 +72,21 @@ ROOT = Path(__file__).resolve().parents[1]
 # with another teacher without touching the main data.
 OUT = Path(os.environ.get("SFT_PLANNER_OUT", ROOT / "states" / "sft" / "planner"))
 WORLDS = OUT / "worlds"
-# The main training set is the informative examples (the key separates the
-# labels, as eval v2 requires of its states); train_all.jsonl adds the
-# examples whose every allowed label is acceptable.
+# The main training set is the kept examples credited by outcome;
+# train_all.jsonl adds the kept ones with no quest progress after them.
 TRAIN = OUT / "train.jsonl"
 TRAIN_META = OUT / "train_meta.jsonl"
 TRAIN_ALL = OUT / "train_all.jsonl"
 TRAIN_ALL_META = OUT / "train_all_meta.jsonl"
+# True quest progress at each decision of worlds recorded before decisions
+# stored it (planner_key_audit.py progress: replayed, prompts byte-equal).
+PROGRESS = OUT / "progress.jsonl"
+# A decision is credited when the quest's progress rises within this many
+# planner decisions of it on the teacher's own run: the median number of
+# decisions between two quest steps in the first 101 DeepSeek worlds
+# (quartiles 5/8/10, 95 steps), so a credited decision is in the stretch
+# of play that reached the next step.
+OUTCOME_WINDOW = 8
 # The main set with the system block as its own message, for trainers that
 # want system/user/assistant; the harness itself sends one user message.
 TRAIN_SPLIT = OUT / "train_system_split.jsonl"
@@ -127,6 +142,7 @@ class Teacher(ScriptedExecutor):
         self.name_resamples = 0
         self.no_target_steps = 0
         self.quest_scores: dict | None = None
+        self.progress = 0
         from sft_data_check import Scanner
         self.scanner = Scanner()
 
@@ -135,6 +151,7 @@ class Teacher(ScriptedExecutor):
         game.end_episode_if_due()
         points = list(getattr(obs, "point_items", None) or [])
         quest = game.world.quest
+        self.progress = quest_progress(game)
         self.quest_scores = quest.score_labels_at(
             game.key, game.x, game.y, game.quest_flags, points)
         self.quest_stay = -(1.0 + quest.distance(quest.node(
@@ -283,6 +300,7 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
                    "decisions": counts["decisions"],
                    "battles": game.battles,
                    "quest_flags": sorted(game.quest_flags),
+                   "final_progress": quest_progress(game),
                    "provider_errors": teacher.provider_errors,
                    "empty_replies": teacher.empty_replies,
                    "name_resamples": teacher.name_resamples,
@@ -323,6 +341,7 @@ def decision(seed, gates, step, row, chats, saved, key, world, pre,
         "planner_calls_in_step": len([c for c in chats if not c["repair"]]),
         "quest_scores": teacher.quest_scores,
         "quest_stay": teacher.quest_stay,
+        "quest_progress": teacher.progress,
     }
     if not saved:
         record.update(keyed=False, why_unkeyed="no save (battle)")
@@ -349,21 +368,23 @@ def decision(seed, gates, step, row, chats, saved, key, world, pre,
     return record
 
 
-def is_informative(record: dict) -> bool:
-    return bool(record.get("acceptable")) and \
-        len(record["acceptable"]) < len(record["allowed"])
-
-
-def is_kept(record: dict, require_informative: bool = False) -> bool:
-    """The key's acceptable rule. eval v2 also drops states where every
-    allowed label is acceptable; that is ``require_informative`` here, and
-    ``export`` writes the informative set as the main file and the full
-    set apart."""
+def is_kept(record: dict) -> bool:
+    """Valid, keyed, re-rendered equal, and the first label passes the
+    key's veto. ``export`` writes the credited ones as the main file and
+    all of them as the full set."""
     return bool(record["valid_first"] and record.get("keyed")
                 and not record.get("unsupported")
                 and record.get("prompt_matches")
-                and (is_informative(record) or not require_informative)
                 and record["label"] in (record.get("acceptable") or []))
+
+
+def credit(decisions: list[dict], final: int) -> None:
+    """Mark one world's decisions (in order) credited when its progress rose
+    within OUTCOME_WINDOW decisions; ``final`` is the progress at its end."""
+    progress = [d["quest_progress"] for d in decisions] + [final]
+    for index, record in enumerate(decisions):
+        later = progress[min(index + OUTCOME_WINDOW, len(progress) - 1)]
+        record["credited"] = later > progress[index]
 
 
 # -- play -----------------------------------------------------------------
@@ -399,18 +420,34 @@ def play(seeds: list[int], workers: int) -> None:
 # -- report and export ----------------------------------------------------
 
 def load(folder: Path = WORLDS) -> tuple[list[dict], list[dict]]:
+    """Decisions with the current veto and outcome credit, and world lines.
+    A world with no stored or replayed progress credits nothing."""
+    replayed = {row["seed"]: row for row in map(
+        json.loads, PROGRESS.read_text().splitlines())} \
+        if PROGRESS.exists() else {}
     decisions, worlds = [], []
     for path in sorted(folder.glob("*.jsonl")):
         if path.name.endswith(".provider_failed.jsonl"):
             continue
-        for line in path.read_text().splitlines():
-            row = json.loads(line)
-            if row["kind"] == "decision":
-                if row.get("keyed"):  # the current acceptable rule
-                    row["acceptable"], row["allowed"] = acceptable(row["key"])
-                row["kept"] = is_kept(row)
-                row["informative"] = is_informative(row)
-            (worlds if row["kind"] == "world" else decisions).append(row)
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        world = [row for row in rows if row["kind"] == "decision"]
+        for row in world:
+            if row.get("keyed"):  # the current rules
+                row["acceptable"], row["allowed"] = acceptable(row["key"])
+                row["hindsight"] = hindsight_acceptable(row["key"])[0]
+            row["kept"] = is_kept(row)
+            row["credited"] = False
+        end = next((row for row in rows if row["kind"] == "world"), None)
+        seed = world[0]["seed"] if world else None
+        if end and "final_progress" in end:
+            credit(world, end["final_progress"])
+        elif seed in replayed and len(replayed[seed]["progress_at"]) == \
+                len(world):
+            for row, progress in zip(world, replayed[seed]["progress_at"]):
+                row["quest_progress"] = progress
+            credit(world, replayed[seed]["final"])
+        decisions += world
+        worlds += [row for row in rows if row["kind"] == "world"]
     return decisions, worlds
 
 
@@ -433,10 +470,10 @@ def evenly(rows: list[dict], count: int) -> list[dict]:
 
 def select(decisions: list[dict], dropped: Counter | None = None) -> list[dict]:
     """Kept, without real names (sft_data_check.contamination), prompts
-    deduplicated, at most PER_WORLD_CAP per world: informative states first,
-    then the rest, each sampled evenly over the episode. The informative
-    examples of the result are the informative set (the cap fills them
-    first, so it is the same set a cap on informative states alone gives)."""
+    deduplicated, at most PER_WORLD_CAP per world: credited decisions first,
+    then the rest, each sampled evenly over the episode. The credited
+    examples of the result are the main set (the cap fills them first, so
+    it is the same set a cap on credited decisions alone gives)."""
     from sft_data_check import Scanner, contamination
     scanner = Scanner()
     dropped = dropped if dropped is not None else Counter()
@@ -459,9 +496,9 @@ def select(decisions: list[dict], dropped: Counter | None = None) -> list[dict]:
     for seed, rows in sorted(by_world.items()):
         dropped["over the per-world cap"] += max(0, len(rows) - PER_WORLD_CAP)
         if len(rows) > PER_WORLD_CAP:
-            first = evenly([r for r in rows if r["informative"]],
+            first = evenly([r for r in rows if r["credited"]],
                            PER_WORLD_CAP)
-            rest = [row for row in rows if not row["informative"]]
+            rest = [row for row in rows if not row["credited"]]
             rows = sorted(first + evenly(rest, PER_WORLD_CAP - len(first)),
                           key=lambda row: row["step"])
         chosen += rows
@@ -483,11 +520,11 @@ def report() -> None:
     decisions, worlds = load()
     dropped = Counter()
     chosen = select(decisions, dropped)
-    main = [d for d in chosen if d["informative"]]
-    print(f"TRAINING SET: {len(main)} informative examples from "
+    main = [d for d in chosen if d["credited"]]
+    print(f"TRAINING SET: {len(main)} credited examples from "
           f"{len({d['seed'] for d in main})} worlds ({TRAIN.name}); full set "
           f"{len(chosen)} from {len({d['seed'] for d in chosen})} worlds "
-          f"incl. uninformative ({TRAIN_ALL.name}); from {len(decisions)} "
+          f"incl. uncredited ({TRAIN_ALL.name}); from {len(decisions)} "
           "decisions")
     print(f"worlds {len(worlds)} (battle gates "
           f"{sum(w['battle_gates'] for w in worlds)}), "
@@ -514,8 +551,8 @@ def report() -> None:
         ("keyed", lambda d: d.get("keyed")),
         ("no unsupported label", lambda d: not d.get("unsupported")),
         ("prompt re-renders equal", lambda d: d.get("prompt_matches")),
-        ("label acceptable", lambda d: d["label"] in (d.get("acceptable") or [])),
-        ("(strict) informative state", is_informative),
+        ("label passes the veto", lambda d: d["label"] in (d.get("acceptable") or [])),
+        (f"progress within {OUTCOME_WINDOW} decisions", lambda d: d["credited"]),
     ]
     rows = decisions
     print("funnel:")
@@ -523,12 +560,12 @@ def report() -> None:
         rows = [d for d in rows if test(d)]
         print(f"  {name:28} {len(rows)}")
     total = len(decisions)
-    strict = sum(is_kept(d, require_informative=True) for d in decisions)
     kept = sum(d["kept"] for d in decisions)
-    informative = sum(d["informative"] for d in decisions)
-    print(f"valid and acceptable {kept}/{total}; informative states "
-          f"{informative}/{total}; informative and acceptable {strict}/{total} "
-          "(before dedupe, real names and the per-world cap)")
+    credited = sum(d["credited"] for d in decisions)
+    strict = sum(d["kept"] and d["credited"] for d in decisions)
+    print(f"kept (veto) {kept}/{total}; credited {credited}/{total}; kept and "
+          f"credited {strict}/{total} (before dedupe, real names and the "
+          "per-world cap)")
     keyed = [d for d in decisions if d.get("keyed") and not d.get("unsupported")]
     print("why unkeyed:", dict(Counter(d.get("why_unkeyed") for d in decisions
                                        if not d.get("keyed"))))
@@ -540,25 +577,16 @@ def report() -> None:
                  for e in d["key"].values())
     labels = sum(len(d["key"]) for d in keyed)
     print(f"labels whose three draws differ: {differ}/{labels}")
-    informative = [d for d in keyed if d.get("prompt_matches")
-                   and d["informative"]]
-    if informative:
-        hit = sum(d["label"] in d["acceptable"] for d in informative)
-        chance = sum(len(d["acceptable"]) / len(d["allowed"])
-                     for d in informative) / len(informative)
-        quest_best = sum(
-            bool(d["quest_scores"]) and d["quest_scores"].get(d["label"]) ==
-            max(d["quest_scores"].values()) for d in informative)
-        print(f"informative states {len(informative)}: DeepSeek acceptable "
-              f"{hit / len(informative):.0%}, random pick {chance:.0%}, "
-              f"DeepSeek label quest-best {quest_best / len(informative):.0%}")
-        agree = Counter()
-        for d in informative:
-            scores = d["quest_scores"] or {}
-            best = max(scores.values()) if scores else None
-            agree[(d["label"] in d["acceptable"],
-                   scores.get(d["label"]) == best)] += 1
-        print("  (key acceptable, quest best) counts:", dict(agree))
+    scored = [d for d in keyed if d.get("prompt_matches") and d["acceptable"]]
+    if scored:
+        veto = sum(d["label"] in d["acceptable"] for d in scored)
+        hindsight = sum(d["label"] in d["hindsight"] for d in scored)
+        print(f"scored decisions {len(scored)}: first label passes the veto "
+              f"{veto / len(scored):.0%}, the old hindsight rule "
+              f"{hindsight / len(scored):.0%}")
+        agree = Counter((d["label"] in d["hindsight"], d["credited"])
+                        for d in scored)
+        print("  (old rule acceptable, credited) counts:", dict(agree))
     print(f"full set: {len(chosen)} examples from "
           f"{len({d['seed'] for d in chosen})} worlds (cap {PER_WORLD_CAP}"
           f"/world); dropped from the kept: "
@@ -567,7 +595,7 @@ def report() -> None:
     if hits:
         print("  real-name hits in dropped examples:", hits[:15])
     if chosen:
-        print(f"  informative {len(main)}")
+        print(f"  credited {len(main)}")
         print("  settings:", dict(Counter(
             "gates" if d["battle_gates"] else "no gates" for d in chosen)))
         print("  label kinds:", dict(Counter(map(label_kind, chosen))
@@ -600,7 +628,7 @@ def report() -> None:
 def export() -> None:
     decisions, _ = load()
     chosen = select(decisions)
-    main = [d for d in chosen if d["informative"]]
+    main = [d for d in chosen if d["credited"]]
 
     def write(path: Path, rows: list[dict], meta_path: Path) -> None:
         with path.open("w") as train, meta_path.open("w") as meta:
@@ -615,7 +643,7 @@ def export() -> None:
                     key: d[key] for key in (
                         "seed", "battle_gates", "step", "map", "trigger",
                         "label", "acceptable", "allowed", "quest_scores",
-                        "quest_stay", "informative")}
+                        "quest_stay", "quest_progress", "credited")}
                     | {"values": {label: e.get("value") for label, e in
                                   d["key"].items()}}) + "\n")
 
@@ -629,7 +657,7 @@ def export() -> None:
                 {"role": "user",
                  "content": d["prompt"][len(SYSTEM_TEXT):].lstrip("\n")},
                 {"role": "assistant", "content": d["raw"]}]}) + "\n")
-    print(f"wrote {len(main)} informative examples to {TRAIN.name} (+ "
+    print(f"wrote {len(main)} credited examples to {TRAIN.name} (+ "
           f"{TRAIN_META.name}, {TRAIN_SPLIT.name}) and the full set of "
           f"{len(chosen)} to {TRAIN_ALL.name} (+ {TRAIN_ALL_META.name})")
 

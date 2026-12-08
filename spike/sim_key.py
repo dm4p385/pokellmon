@@ -249,9 +249,20 @@ class Key:
         return labels
 
 
-def acceptable(key: dict) -> tuple[list[str], list[str]]:
+# Rung 1 (new tiles seen): the least a label can give. Below it, a path of
+# the label and two greedy follow-ups found nothing new at all.
+NEW_TILES = 1
+
+
+def hindsight_acceptable(key: dict) -> tuple[list[str], list[str]]:
     """eval_v2.build's rule: (acceptable labels, allowed labels). Empty if any
     label is unsupported (the best value is then unknown).
+
+    Not the training filter any more (2026-12-08, docs/planner-key-v3.md):
+    the greedy follow-up tries every label in the simulator, so it sees what
+    is behind each door, and a label that only gathers information (a sign,
+    a person, an unseen area) loses to the one that, in hindsight, led to
+    the quest. Kept to report the old rule beside the new one.
 
     One guard beyond eval v2: a label with a negative value (some draw ended
     in a whiteout) is acceptable only when the best label is negative too,
@@ -269,8 +280,35 @@ def acceptable(key: dict) -> tuple[list[str], list[str]]:
                   and (values[label] >= 0 or best < 0)), allowed
 
 
+def acceptable(key: dict) -> tuple[list[str], list[str]]:
+    """The mistake veto: (acceptable labels, allowed labels). Empty if any
+    label is unsupported (a refusal's value is unknown).
+
+    The key only rules out what a player who cannot see ahead could also
+    have avoided (docs/planner-key-v3.md): a label that finds nothing new
+    when another label does, or one that risks a whiteout in some draw
+    when another label finds something new with no risk. Among the labels
+    that are left the key does not rank: which of them leads to the quest
+    is judged by what the player's own run went on to do
+    (gen_sft_planner's outcome filter). When no label finds anything new,
+    the old rule applies (within TOLERANCE of the best, no whiteout risk
+    beside a safe label)."""
+    if any("unsupported" in entry for entry in key.values()):
+        return [], []
+    values = {label: entry["value"] for label, entry in key.items()}
+    allowed = [label for label, value in values.items() if value > -2]
+    if not values or max(values.values()) < NEW_TILES:
+        return hindsight_acceptable(key)
+    safe = any(entry["value"] >= NEW_TILES and not entry["blackout"]
+               for entry in key.values())
+    return sorted(label for label in allowed
+                  if values[label] >= NEW_TILES
+                  and not (key[label]["blackout"] and safe)), allowed
+
+
 __all__ = ["Key", "acceptable", "labels_at", "rollout_one", "facts", "NAMES",
            "quest_progress",
            "stem_prompt",
-           "TOLERANCE", "OFFSETS", "MAX_STEPS", "DEPTH", "Unsupported",
+           "TOLERANCE", "NEW_TILES", "hindsight_acceptable", "OFFSETS",
+           "MAX_STEPS", "DEPTH", "Unsupported",
            "ScriptedExecutor"]

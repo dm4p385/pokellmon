@@ -4,12 +4,12 @@
 
 PASS/FAIL lines, exit 1 on any FAIL:
 
-- main_set: train.jsonl (the informative examples) is a subset of the full
-  set train_all.jsonl, and the key separates labels in each.
+- main_set: train.jsonl (the examples credited by outcome) is a subset of
+  the full set train_all.jsonl, and each of its examples is credited.
 - format (full set): every example is one user message (the harness prompt, system
   block included, as LLMPolicy._chat sends it) and one assistant reply;
   meta lines align; no prompt twice; at most PER_WORLD_CAP per world; the
-  reply's first label is acceptable under the stored key.
+  reply's first label passes the key's veto (sim_key.acceptable).
 - system_text: every prompt starts with the real planner system block
   (``prompts.planner_system()``, "Pokemon FireRed" by design ruling 5).
 - no_real_names: outside that block, no FireRed/Emerald place or person
@@ -373,14 +373,12 @@ def main() -> int:
     check.add("format", not errors,
               f"{len(examples)} examples, {len(per_world)} worlds"
               + (f"; {errors[:3]}" if errors else ""))
-    uninformative = [m for m in main_metas
-                     if len(m["acceptable"]) >= len(m["allowed"])]
+    uncredited = [m for m in main_metas if not m["credited"]]
     check.add("main_set", len(main_prompts) == len(main_metas)
-              and not uninformative
+              and not uncredited
               and set(main_prompts) <= set(prompts),
-              f"{len(main_prompts)} informative examples (every one "
-              f"separates labels, {len(uninformative)} do not), all in the "
-              f"full set of {len(prompts)}")
+              f"{len(main_prompts)} credited examples ({len(uncredited)} "
+              f"not), all in the full set of {len(prompts)}")
     no_system = sum(not p.startswith(SYSTEM_TEXT) for p in prompts)
     in_body = sum("firered" in p[len(SYSTEM_TEXT):].lower().replace(" ", "")
                   for p in prompts)

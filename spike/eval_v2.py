@@ -134,6 +134,17 @@ def run(arm: str, variant: str, samples: int, workers: int) -> None:
                 print(f"{arm}/{variant}: {index}/{len(jobs)}", flush=True)
 
 
+def no_mistake(values: dict, label: str | None) -> bool:
+    """sim_key.acceptable's mistake veto on values alone (the points keep no
+    whiteout share): the label finds something new (rung 1) when any label
+    does, else it is within TOLERANCE of the best. The pre-registered score
+    above ranks labels by a follow-up that sees behind every door, which
+    penalises exploring (docs/planner-key-v3.md); this is reported beside it."""
+    best = max(values.values())
+    value = values.get(label, -2)
+    return value >= 1 if best >= 1 else value >= best - TOLERANCE
+
+
 def report() -> None:
     points = {p["id"]: p for p in map(json.loads,
                                       POINTS.read_text().splitlines())}
@@ -142,33 +153,45 @@ def report() -> None:
     for point in points.values():
         for run, label in point["logged_picks"]:
             arm = "logged_deepseek" if run.startswith("deepseek") else "logged_9b"
-            logged[arm].append((point["id"], label in point["acceptable"]))
+            logged[arm].append((point["id"], label in point["acceptable"],
+                                no_mistake(point["values"], label)))
     tables = {arm: rows for arm, rows in logged.items()}
     for path in sorted(OUT.glob("v2_results_*.jsonl")):
         name = path.stem.removeprefix("v2_results_")
         # Recompute from the current key, so a key change needs no rerun.
-        tables[name] = [(row["id"], row["answer"] in points[row["id"]]["acceptable"])
+        tables[name] = [(row["id"], row["answer"] in points[row["id"]]["acceptable"],
+                         no_mistake(points[row["id"]]["values"], row["answer"]))
                         for row in map(json.loads, path.read_text().splitlines())
                         if row["id"] in points and not row["error"]]
-    chance = []
+    chance, chance_fine = [], []
     for split in ("seen", "held_out"):
         rates = [len(p["acceptable"]) / sum(v > -2 for v in p["values"].values())
                  for p in points.values() if p["split"] == split]
         chance.append(f"{sum(rates) / len(rates):.0%} n={len(rates)}"
                       if rates else "-")
-    print(f"{'arm':28} {'seen':>12} {'held_out':>12}   (mean per state, n states)")
-    print(f"{'random pick (expected)':28} {chance[0]:>12} {chance[1]:>12}")
+        fine = [sum(no_mistake(p["values"], label)
+                    for label, v in p["values"].items() if v > -2)
+                / sum(v > -2 for v in p["values"].values())
+                for p in points.values() if p["split"] == split]
+        chance_fine.append(f"{sum(fine) / len(fine):.0%}" if fine else "-")
+    print(f"{'arm':28} {'seen':>12} {'held_out':>12}   (mean per state, n states;"
+          " then the share with no mistake, seen/held_out)")
+    print(f"{'random pick (expected)':28} {chance[0]:>12} {chance[1]:>12}   "
+          f"no mistake {chance_fine[0]}/{chance_fine[1]}")
     for arm, rows in tables.items():
         per_state = defaultdict(list)
-        for point_id, correct in rows:
-            per_state[point_id].append(correct)
+        for point_id, correct, fine in rows:
+            per_state[point_id].append((correct, fine))
         cells = []
-        for split in ("seen", "held_out"):
-            scores = [sum(v) / len(v) for k, v in per_state.items()
-                      if points[k]["split"] == split]
-            cells.append(f"{sum(scores) / len(scores):.0%} n={len(scores)}"
-                         if scores else "-")
-        print(f"{arm:28} {cells[0]:>12} {cells[1]:>12}")
+        for column in (0, 1):
+            for split in ("seen", "held_out"):
+                scores = [sum(r[column] for r in v) / len(v)
+                          for k, v in per_state.items()
+                          if points[k]["split"] == split]
+                cells.append(f"{sum(scores) / len(scores):.0%} n={len(scores)}"
+                             if scores else "-")
+        print(f"{arm:28} {cells[0]:>12} {cells[1]:>12}   no mistake "
+              f"{cells[2].split()[0]}/{cells[3].split()[0]}")
 
 
 if __name__ == "__main__":

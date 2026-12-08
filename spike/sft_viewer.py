@@ -139,6 +139,17 @@ def read_decisions():
                 if row.get("kind") == "decision":
                     row["_file"] = name
                     decisions.append(row)
+    # The stored acceptable lists are the rule at record time; show the
+    # current veto and outcome credit (gen_sft_planner.load).
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import gen_sft_planner
+    from pathlib import Path
+    current = {(d["seed"], d["step"]): d
+               for d in gen_sft_planner.load(Path(WORLDS_DIR))[0]}
+    for row in decisions:
+        now = current.get((row.get("seed"), row.get("step")), {})
+        row.update({key: now[key] for key in
+                    ("acceptable", "allowed", "kept", "credited") if key in now})
     decisions.sort(
         key=lambda r: (r.get("seed") or 0, r.get("step") or 0, r.get("_file") or "")
     )
