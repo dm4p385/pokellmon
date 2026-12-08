@@ -66,6 +66,7 @@ class Person:
     after: list[str] = field(default_factory=list)
     asks: str | None = None          # the yes/no page; None = no box
     declined: list[str] = field(default_factory=list)  # after NO
+    accepted: list[str] = field(default_factory=list)  # after YES, before a mon gift
     takes: str | None = None
     heals: bool = False              # a nurse: YES heals the party
     local_id: int = 0                # N<local_id> label, set by worldgen
@@ -102,6 +103,7 @@ class Person:
             pages.append(self.asks)
             if not yes:
                 return pages + list(self.declined), flags
+            pages += self.accepted
         if self.is_trainer and not won:
             return pages, flags
         if self.sets_flag is not None:

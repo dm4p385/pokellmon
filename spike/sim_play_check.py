@@ -13,7 +13,9 @@ Checks:
 
 - plays_worlds: seeds 0..N-1 without and with battle gates. PASS needs no
   "error: runner exception" result and no uncaught exception. Prints the
-  stop cause distribution and the refusal rate per cause.
+  stop cause distribution and the refusal rate per cause (mechanic
+  refusals only: a run that stops mid-battle keeps its real cause, and its
+  refused end-of-run ``final_ram_hash`` is counted apart).
 - episode_ends_recorded: every world stopped by the badge or a whiteout
   keeps the tool call that ended the battle as its last row ("battle ended:
   you won" / "you lost").
@@ -22,6 +24,9 @@ Checks:
   runner exception" row or as an exception out of the Runner.
 - model_run_ends: a SimRunner model run (BridgePolicy) whose game has a
   pending episode end raises SimEpisodeEnd before the model is asked.
+- gift_paths: a world's mon gift answered NO to the nickname joins the
+  party and ends the talk; YES (the naming screen) and a full party (the
+  PC) are refused.
 - run_tool: the harness's own ``Tools.run`` on ``SimEmu``: refused in a
   trainer battle (gBattleTypeFlags' trainer bit), selected in a wild one.
 - determinism: the same seed gives the same trajectory (calls, results,
@@ -45,7 +50,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from pokellmon.sim import battle as battle_module  # noqa: E402
-from pokellmon.sim.game import (SimEpisodeEnd, SimGame, SimUnsupported,  # noqa: E402
+from pokellmon.sim.game import (PARTY_SIZE, SimEpisodeEnd, SimGame,  # noqa: E402
+                                SimUnsupported, person_pages,
                                 start_wild_battle)
 from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.runner import (RUNNER_EXCEPTION, SimEmu, SimRunner,  # noqa: E402
@@ -55,6 +61,8 @@ from pokellmon.tools import Tools  # noqa: E402
 from pokellmon.sim.worldgen import generate_world  # noqa: E402
 
 DETERMINISM_SEEDS = range(10)
+# Frames enough for a page to type, or the received text and its fanfare.
+GIFT_WAIT_FRAMES = 1000
 LAST_RESULT = {"quest done": "battle ended: you won",
                "whiteout": "battle ended: you lost"}
 # Refusal messages name a mon, a move or an item; the cause keeps the part
@@ -174,6 +182,42 @@ def run_results() -> dict[str, str]:
     return results
 
 
+def gift_paths() -> dict[str, str]:
+    """A world's mon gift through SimGame.press, from its yes/no ask: NO to
+    the nickname adds the mon and ends the talk, YES opens the naming screen
+    (refused), and a full party (the PC) is refused."""
+    for seed in range(50):
+        world = generate_world(seed)
+        givers = [person for person in world.people.values()
+                  if person.gives and person.gives.startswith("mon:")]
+        if givers:
+            break
+    giver = givers[0]
+    outcomes = {}
+    register(world)
+    try:
+        for case in ("no", "yes", "full party"):
+            game = SimGame(world, Rng(world.seed))
+            if case == "full party":
+                game.mons = game.mons * PARTY_SIZE
+            game.page = person_pages(giver, set(), game.player_name)[-1]
+            game.page.started = game.frames
+            try:
+                for key in ("a", "a"):  # YES to the ask, A on the next page
+                    game.advance(GIFT_WAIT_FRAMES)
+                    game.press(key)
+                game.advance(GIFT_WAIT_FRAMES)  # received text, fanfare, question
+                if case != "yes":
+                    game.press("down")
+                game.press("a")
+                outcomes[case] = f"{game.situation}, party {len(game.party)}"
+            except SimUnsupported as exc:
+                outcomes[case] = f"refused: {exc}"
+    finally:
+        unregister(world)
+    return outcomes
+
+
 def model_run_end() -> str:
     """The first model turn of a SimRunner whose game whited out."""
     world = generate_world(0)
@@ -209,7 +253,7 @@ def main() -> int:
     stops: dict[bool, Counter] = {False: Counter(), True: Counter()}
     exceptions, uncaught, unrecorded = [], [], []
     ended = 0
-    steps, battles = Counter(), Counter()
+    steps, battles, in_battle = Counter(), Counter(), Counter()
     for gates in (False, True):
         for seed in range(args.seeds):
             try:
@@ -220,6 +264,7 @@ def main() -> int:
             stops[gates][cause_of(result["stop"])] += 1
             steps[gates] += result["steps"]
             battles[gates] += result["battles"]
+            in_battle[gates] += result["snapshot_in_battle"]
             if result["runner_exceptions"]:
                 exceptions.append((seed, gates, result["runner_exceptions"][0]))
             if result["stop"] in LAST_RESULT:
@@ -238,7 +283,8 @@ def main() -> int:
     for gates in (False, True):
         total = sum(stops[gates].values())
         print(f"    battle_gates={gates}: {total} worlds, {steps[gates]} runner "
-              f"steps, {battles[gates]} battles")
+              f"steps, {battles[gates]} battles, {in_battle[gates]} "
+              f"stopped mid-battle (final_ram_hash refused, cause kept)")
         for cause, count in stops[gates].most_common():
             print(f"      {count:4d}  {count / total:6.1%}  {cause}")
     refused = Counter()
@@ -268,6 +314,13 @@ def main() -> int:
     good = ended == "SimEpisodeEnd(whiteout)"
     ok &= good
     print(f"{'PASS' if good else 'FAIL'} model_run_ends: {ended}")
+
+    outcomes = gift_paths()
+    good = (outcomes["no"] == "free, party 2"
+            and "naming screen" in outcomes["yes"]
+            and "full party" in outcomes["full party"])
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} gift_paths: {outcomes}")
 
     results = run_results()
     good = (results.get("trainer") == "error: cannot run from a trainer battle"

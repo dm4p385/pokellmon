@@ -190,6 +190,32 @@ def land_slot(roll: int) -> int:
 # west: both on the door tile from frame 22, the house from frame 82).
 DOOR_ENTRY_FRAMES = 82
 
+# A mon gift, as the starter's (pret PalletTown_ProfessorOaksLab
+# _EventScript_ChoseStarter, the only gift script fetched): givemon, then
+# `message` "{PLAYER} received the {MON}\nfrom {GIVER}!", waitmessage,
+# playfanfare MUS_OBTAIN_KEY_ITEM, waitfanfare, then msgbox
+# Text_GiveNicknameToThisMon, MSGBOX_YESNO; YES opens the naming screen.
+# Measured per frame on the emulator (three starter gifts:
+# deepseek_flash_v031_newgame_seed1 SQUIRTLE, deepseek_flash_v031_seed1
+# BULBASAUR and CHARMANDER): the mon is in the party 4 frames after the A
+# press, before the text types (SimGame adds it at the press). The game's text printer (pret text.c
+# RenderText) shows the first character 2 + 4 frames after the press that
+# opened the page, then one every 4 frames (3 after a newline), and is done
+# 4 frames after the last; an A or B newly pressed between two characters
+# makes the next one come the frame after, and from then on (for that
+# printer) every frame A or B is held prints at once. The nickname question
+# starts 170 frames after the received text is done (the fanfare; nothing
+# pressed meanwhile matters), is typed the same way, and its yes/no box
+# shows 2 frames after it is done. These two pages are typed by that rule
+# (Page.exact_typing); SimGame's other pages keep TEXT_START_FRAMES, which
+# agrees with the game at the harness's reads, not frame by frame.
+# sim_runner_check ``gift_mechanics_match``.
+GAME_TEXT_START_FRAMES = 2
+GAME_NEWLINE_FRAMES = 3
+CHOICE_BOX_FRAMES = 2
+KEY_ITEM_FANFARE_FRAMES = 170
+PARTY_SIZE = 6
+
 # Pocket of an item, by id (pret src/data/items.h pocket field), as far as
 # the early game needs; anything else is an ITEMS POCKET item.
 KEY_ITEMS = {"OAK'S PARCEL", "TOWN MAP", "BICYCLE", "OLD AMBER",
@@ -232,9 +258,38 @@ class Page:
     no: list["Page"] = field(default_factory=list)
     heals: bool = False
     # A quest trainer whose battle starts when this page is acknowledged, and
-    # a mon gift (``mon:<SPECIES>:<level>``, refused: the nickname prompt).
+    # a mon gift (``mon:<SPECIES>:<level>``, ScriptGiveMon; see gift_pages).
     trainer: object | None = None
     gives_mon: str | None = None
+    # waitfanfare: once typed, the page stays this many frames, deaf to A
+    # and B, then the next page opens by itself.
+    fanfare: int = 0
+    # YES on this yes/no box opens the naming screen (refused).
+    names_mon: bool = False
+    # Typed by the measured rule (see GAME_TEXT_START_FRAMES), with the
+    # frames A or B was tapped while it was shown: (press frame, frames held).
+    exact_typing: bool = False
+    presses: list[tuple[int, int]] = field(default_factory=list)
+
+    def printer(self, now: int) -> tuple[int, int | None]:
+        """By the measured rule: the characters shown at frame ``now`` and
+        the frame the printer was done (None while it types)."""
+        new, held = set(), set()
+        for start, length in self.presses:
+            new.add(start + 1)  # the game reads a tap from the next frame
+            held.update(range(start + 1, start + length + 1))
+        due = self.started + GAME_TEXT_START_FRAMES + TEXT_FRAMES_PER_CHAR
+        sped, shown = False, 0
+        for frame in range(self.started + 1, now + 1):
+            if frame >= due or sped and frame in held:
+                if shown == len(self.text):
+                    return shown, frame
+                shown += 1
+                due = frame + (GAME_NEWLINE_FRAMES if self.text[shown - 1] == "\n"
+                               else TEXT_FRAMES_PER_CHAR)
+            elif frame in new:
+                sped, due = True, frame + 1
+        return shown, None
 
 
 @dataclass
@@ -302,28 +357,43 @@ def person_pages(person, flags: set[str], player: str) -> list[Page]:
         return pages
     if person.gives and person.gives.startswith("item:"):
         effects.gives = (person.gives.split(":", 1)[1], 1)
-    if person.gives and person.gives.startswith("mon:"):
-        effects.gives_mon = person.gives
     if person.takes and person.takes.startswith("item:"):
         effects.takes = (person.takes.split(":", 1)[1], 1)
     effects.sets_flag = person.sets_flag
     effects.heals = bool(getattr(person, "heals", False))
+    gift = (gift_pages(person.gives, person.name, player)
+            if person.gives and person.gives.startswith("mon:") else [])
     if person.asks is not None:
         ask = page(person.asks, len(pages) + 1)
         ask.choice = True
-        ask.yes = []
+        ask.yes = [page(text, i + 1) for i, text in
+                   enumerate(person.accepted)] + gift
         ask.no = [page(text, i + 1) for i, text in enumerate(person.declined)]
         _attach(ask, effects)
         pages.append(ask)
     elif pages:
         _attach(pages[-1], effects)
+        pages += gift
     return pages
+
+
+def gift_pages(gift: str, giver: str, player: str) -> list[Page]:
+    """A mon gift's script after the giver's last page (see
+    KEY_ITEM_FANFARE_FRAMES): givemon (an empty page, applied as it is
+    shown), the received text through its fanfare, then the nickname
+    question, whose NO ends the talk."""
+    name = gift.split(":")[1]
+    return [Page(text="", gives_mon=gift),
+            Page(text=f"{player} received the {name}\nfrom {giver}!",
+                 fanfare=KEY_ITEM_FANFARE_FRAMES, exact_typing=True),
+            Page(text=f"Do you want to give a nickname to\nthis {name}?",
+                 choice=True, names_mon=True, exact_typing=True)]
 
 
 def _attach(page: Page, effects: Page) -> None:
     page.gives, page.takes = effects.gives, effects.takes
     page.sets_flag, page.heals = effects.sets_flag, effects.heals
-    page.trainer, page.gives_mon = effects.trainer, effects.gives_mon
+    page.trainer = effects.trainer
 
 
 def party_record(mon) -> dict:
@@ -498,19 +568,29 @@ class SimGame:
 
     def typed(self) -> int:
         """Characters of the open page typed so far."""
-        elapsed = self.frames - self.page.started - TEXT_START_FRAMES
+        page = self.page
+        if page.exact_typing:
+            return page.printer(self.frames)[0]
+        elapsed = self.frames - page.started - TEXT_START_FRAMES
         return max(0, elapsed // TEXT_FRAMES_PER_CHAR)
 
     def page_ready(self) -> bool:
-        return self.page is not None and self.typed() >= len(self.page.text)
+        page = self.page
+        if page is not None and page.exact_typing:
+            return page.printer(self.frames)[1] is not None
+        return page is not None and self.typed() >= len(page.text)
 
     @property
     def situation(self) -> str:
         if self.page is None:
             return "free"
         # The yes/no box opens once its question is typed.
-        return "choice" if self.page.choice and self.page_ready() \
-            else "dialogue"
+        page = self.page
+        if page.choice and page.exact_typing:
+            done = page.printer(self.frames)[1]
+            return "choice" if done is not None and \
+                self.frames >= done + CHOICE_BOX_FRAMES else "dialogue"
+        return "choice" if page.choice and self.page_ready() else "dialogue"
 
     def map_name(self, key=None) -> str:
         """The name read_state gives a map: ``state.MAP_NAMES`` (which
@@ -1000,6 +1080,12 @@ class SimGame:
             warp, _ = self.pending_warp
             self.pending_warp = None
             self._warp(warp)
+        page = self.page
+        done = page.printer(self.frames)[1] if page is not None \
+            and page.fanfare else None
+        if done is not None and self.frames >= done + page.fanfare:
+            self._apply(page)
+            self._show(self.pages, done + page.fanfare)
 
     def press(self, key: str, frames: int = 2) -> None:
         """A button tap."""
@@ -1023,12 +1109,17 @@ class SimGame:
             return
         if key not in ("a", "b"):
             return
+        if page is not None and page.exact_typing:
+            page.presses.append((self.frames, frames))
         if page is None:
             if key == "a":
                 self._interact()
             return
-        if not self.page_ready():
-            return  # A while a page types only speeds it up for the press
+        if not self.page_ready() or page.fanfare or \
+                page.choice and self.situation != "choice":
+            # A while a page types only speeds it up for the press; through
+            # a fanfare or before the yes/no box shows it does nothing.
+            return
         if page.choice:
             answer_yes = self.cursor_yes and key == "a"
             self._apply(page)  if answer_yes else None
@@ -1040,14 +1131,14 @@ class SimGame:
 
     # -- effects ---------------------------------------------------------
 
-    def _show(self, pages: list[Page]) -> None:
+    def _show(self, pages: list[Page], started: int | None = None) -> None:
         pages = list(pages)
         while pages and not pages[0].text:
             self._apply(pages.pop(0))
         self.page = pages[0] if pages else None
         self.pages = pages[1:]
         if self.page is not None:
-            self.page.started = self.frames
+            self.page.started = self.frames if started is None else started
 
     def _apply(self, page: Page) -> None:
         if page.heals:
@@ -1057,12 +1148,11 @@ class SimGame:
             raise SimUnsupported(
                 "the Pokemon Center heal script (messages without A, the "
                 "heal field effect) is not ported")
-        if page.gives_mon:
-            # ScriptGiveMon is followed by the received fanfare and the
-            # nickname prompt (naming screen), which are not ported.
+        if page.names_mon:
             raise SimUnsupported(
-                f"a mon gift ({page.gives_mon}): the received fanfare and "
-                "nickname prompt are not ported")
+                "the naming screen (YES to a nickname) is not ported")
+        if page.gives_mon:
+            self._give_mon(page.gives_mon)
         if page.trainer is not None:
             self._start_trainer_battle(page.trainer)
         if page.gives:
@@ -1075,6 +1165,21 @@ class SimGame:
             self.quest_flags.add(page.sets_flag)
         if page.game_flags:
             self.flags.update(page.game_flags)
+
+    def _give_mon(self, gift: str) -> None:
+        """script_pokemon_util.c ScriptGiveMon: CreateMon (random IVs, the
+        player's OT ID), then GiveMonToPlayer into the party."""
+        from .battle import create_mon
+        if self.mons is None:
+            raise SimUnsupported("a mon gift needs the party's Mon records")
+        if len(self.mons) >= PARTY_SIZE:
+            raise SimUnsupported(
+                "a mon gift with a full party (sent to the PC) is not ported")
+        _, name, level = gift.split(":")
+        species = next(number for number, info in SPECIES.items()
+                       if info["name"] == name)
+        self.mons.append(create_mon(species, int(level), self.rng))
+        self._sync_party()
 
     def add_item(self, name: str, quantity: int) -> None:
         slots = self.bag[pocket_of(name)]

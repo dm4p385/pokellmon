@@ -560,6 +560,35 @@ def species_supported(species: int, max_level: int, *, player: bool = False) -> 
     return all(move in learnable for lv, move in LEARNSETS[species] if lv <= max_level)
 
 
+# GetEvolutionTargetSpecies(EVO_MODE_NORMAL)'s level methods (evolution_target).
+LEVEL_EVOLUTIONS = ("LEVEL", "LEVEL_NINJASK", "LEVEL_ATK_GT_DEF", "LEVEL_ATK_EQ_DEF",
+                    "LEVEL_ATK_LT_DEF", "LEVEL_SILCOON", "LEVEL_CASCOON")
+MAX_MON_MOVES = 4
+
+
+def species_allowed(species: int, max_level: int, *, player: bool = False) -> bool:
+    """Whether every property a mon of this species can show up to
+    `max_level` is ported, so a world may generate it: species_supported (not
+    held out, both abilities ported, every level-up move up to `max_level`
+    ported) and no wild held item (pokemon.c SetWildMonHeldItem draws from
+    the species' two held items; a trainer's or a gift's mon holds none, but
+    one set serves wild and trainer mons). A player's mon (a start party or
+    a gift) also levels up and evolves: no Pickup (PLAYER_REFUSED_ABILITIES),
+    no evolution by `max_level` (evolution_target: a friendship method is
+    refused at any level) and at most four distinct level-up moves by
+    `max_level` (a fifth opens the forget-a-move prompt, which is refused)."""
+    if not species_supported(species, max_level, player=player):
+        return False
+    if any(SPECIES[species]["held_items"]):
+        return False
+    if not player:
+        return True
+    for method, param, _target in EVOLUTIONS.get(species, ()):
+        if method == "FRIENDSHIP" or method in LEVEL_EVOLUTIONS and param <= max_level:
+            return False
+    return len({move for lv, move in LEARNSETS[species] if lv <= max_level}) <= MAX_MON_MOVES
+
+
 def make_wild(species: int, level: int, rng: Rng, *, allow_held_out: bool = False) -> Mon:
     """wild_encounter.c GenerateWildMon -> pokemon.c CreateMonWithNature and
     CreateBoxMon: nature = Random() % 25, then Random32() until the

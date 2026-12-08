@@ -120,6 +120,12 @@ class SimEmu:
         _unsupported
 
     def ram_hash(self) -> str:
+        """The harness calls this at the start and in its end-of-run
+        summary (``final_ram_hash``). A live battle cannot be snapshotted
+        (its turn is a generator), so this raises ``SnapshotInBattle``,
+        which ``play_world`` tells apart from a mechanic refusal."""
+        if self.sim_game.battle is not None:
+            raise SnapshotInBattle("a snapshot during a battle is not ported")
         return hashlib.sha256(self.sim_game.snapshot()).hexdigest()
 
     def save_state_to(self, path: str | Path) -> Path:
@@ -475,11 +481,18 @@ class WorldPlanner(ScriptedExecutor):
         return super().plan(obs)
 
 
+class SnapshotInBattle(SimUnsupported):
+    """``SimEmu.ram_hash`` during a battle: harness bookkeeping (the
+    run's ``final_ram_hash``), not a game mechanic."""
+
+
 def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
     """Play a generated world with ``WorldPlanner`` until the badge, the
     step cap, a whiteout or a refusal. Refusals are caught by name
     (``SimUnsupported``, ``battle.Refused``), as is ``SimEpisodeEnd``;
-    anything else propagates. Returns the stop cause, runner steps, battles,
+    anything else propagates. A run that stops mid-battle keeps its real
+    stop cause; the summary's refused ``final_ram_hash`` is recorded as
+    ``snapshot_in_battle``. Returns the stop cause, runner steps, battles,
     rows and the results that are "error: runner exception" (a bug)."""
     from .rng import Rng
     from .worldgen import register, unregister
@@ -489,8 +502,12 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
         policy = WorldPlanner(game)
         sim = SimRunner(game, policy=policy, config=sim_config(max_steps))
         sim.start()
+        snapshot_in_battle = False
         try:
-            sim.harness.run()
+            try:
+                sim.harness.run()
+            except SnapshotInBattle:  # raised by the summary, after the stop
+                snapshot_in_battle = True
             if game.episode_end is not None:  # ended before the next input
                 stop = game.episode_end
             elif BADGE in game.quest_flags:
@@ -507,7 +524,8 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
         except (SimUnsupported, Refused) as exc:
             stop = f"refused: {exc}"
         rows = sim.harness.rows
-        return {"stop": stop, "steps": sim.harness.step,
+        return {"stop": stop, "snapshot_in_battle": snapshot_in_battle,
+                "steps": sim.harness.step,
                 "battles": game.battles,
                 "flags": sorted(game.quest_flags), "rows": rows,
                 "runner_exceptions": [row["result"] for row in rows
@@ -519,4 +537,5 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
 
 __all__ = ["SimRunner", "SimEmu", "SimNav", "ScriptedExecutor",
            "BridgePolicy", "WorldPlanner", "SimUnsupported", "SimEpisodeEnd",
+           "SnapshotInBattle",
            "read_state", "sim_config", "play_world", "DIRS", "INTERRUPTS"]

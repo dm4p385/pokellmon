@@ -34,21 +34,26 @@ from pokellmon.maps import MAPS, resolve  # noqa: E402
 from pokellmon.navigation import Navigator  # noqa: E402
 from pokellmon.observation import Observation  # noqa: E402
 from pokellmon.prompts import GOAL  # noqa: E402
-from pokellmon.sim.battle import TrainerBattle  # noqa: E402
+from pokellmon.sim.battle import (Refused, TrainerBattle,  # noqa: E402
+                                  check_supported, create_mon, make_wild)
 from pokellmon.sim.game import (DOOR_ENTRY_FRAMES,  # noqa: E402
                                 MB_POKEMART_SIGN, MB_POKEMON_CENTER_SIGN,
                                 MB_SIGNPOST, SimGame, SimUnsupported)
 from pokellmon.sim.quest import BADGE, UNSOLVABLE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
-from pokellmon.sim.worldgen import (CENTER_SUFFIX, HOME_NAME, MAX_LINE,  # noqa: E402
-                                    SIM_GROUPS, generate_world, real_words,
-                                    register, unregister)
+from pokellmon.sim import worldgen as worldgen_module  # noqa: E402
+from pokellmon.sim.worldgen import (CENTER_SUFFIX, ENEMY_SPECIES,  # noqa: E402
+                                    HOME_NAME, LAND_SPECIES, MAX_LINE,
+                                    PLAYER_SPECIES, SIM_GROUPS,
+                                    WORLD_MAX_LEVEL, generate_world,
+                                    real_words, register, unregister)
 from pokellmon.target import checklist_lines  # noqa: E402
 from pokellmon.world import (DIRECTION_LETTERS, DIRECTION_WORDS,  # noqa: E402
                              WALKABLE, WORKING_WARP_BEHAVIORS, WorldMemory,
                              warp_behavior)
 
 SEEDS = range(200)
+SPECIES_ID = {info["name"]: number for number, info in SPECIES.items()}
 REAL_KEYS = frozenset(MAPS)
 REFERENCE = MAPS[(3, 0)]
 DIRS = ((0, -1), (0, 1), (-1, 0), (1, 0))
@@ -689,7 +694,8 @@ def main() -> int:
 
     pages = [page for world in worlds for person in world.people.values()
              for page in person.lines + person.waiting + person.after
-             + person.declined + ([person.asks] if person.asks else [])]
+             + person.declined + person.accepted
+             + ([person.asks] if person.asks else [])]
     pages += [page for world in worlds for texts in world.signs.values() for page in texts]
     long = [page for page in pages
             if page.count("\n") > 1 or any(len(line) > MAX_LINE for line in page.split("\n"))]
@@ -710,7 +716,8 @@ def main() -> int:
     firered = set()
     source = PRET / "ref/src/data/wild_encounters.json"
     if source.exists():
-        by_name = {info["name"]: number for number, info in SPECIES.items()}
+        by_name = {info["name"].replace("♀", " F").replace("♂", " M"): number
+                   for number, info in SPECIES.items()}
         data = json.loads(source.read_text())
         for group in data["wild_encounter_groups"]:
             for entry in group["encounters"]:
@@ -726,6 +733,72 @@ def main() -> int:
               f"{'' if firered else ' (pret source missing: not checked)'}; "
               f"held out used: {held_out}"
               + (f"; unknown {unknown[:3]} outside {outside[:5]}" if unknown or outside else ""))
+
+    # Worlds generate only species whose every reachable property is ported.
+    gated = [generate_world(seed, battle_gates=True) for seed in SEEDS]
+    enemy, player, levels = set(), set(), []
+    for world in worlds + gated:
+        for table in world.encounters.values():
+            enemy |= {species for species, *_ in table}
+            levels += [high for _, _, high, _ in table]
+        for person in world.people.values():
+            enemy |= {species for species, _, _ in person.party}
+            levels += [level for _, level, _ in person.party]
+            if person.gives and person.gives.startswith("mon:"):
+                _, name, level = person.gives.split(":")
+                player.add(SPECIES_ID[name])
+                levels.append(int(level))
+        player |= {species for species, _ in world.start_party}
+        levels += [level for _, level in world.start_party]
+    # The runtime refusals agree: every allowed species at every level up to
+    # the bound is a mon a battle accepts (check_supported), wild or given.
+    refused = []
+    for species in ENEMY_SPECIES:
+        for level in range(1, WORLD_MAX_LEVEL + 1):
+            mons = [(make_wild(species, level, Rng(species)), False)]
+            if species in PLAYER_SPECIES:
+                mons.append((create_mon(species, level, Rng(species)), True))
+            for mon, mine in mons:
+                try:
+                    check_supported(mon, player=mine)
+                except Refused as exc:
+                    refused.append(str(exc))
+    # Red control: generate_world itself refuses a world past the bound.
+    worldgen_module.WORLD_MAX_LEVEL = max(levels) - 1
+    guarded = False
+    try:
+        for seed in SEEDS:
+            for gates in (False, True):
+                try:
+                    generate_world(seed, battle_gates=gates)
+                except ValueError:
+                    guarded = True
+            if guarded:
+                break
+    finally:
+        worldgen_module.WORLD_MAX_LEVEL = WORLD_MAX_LEVEL
+    names = lambda pool: [SPECIES[s]["name"] for s in pool]  # noqa: E731
+    excluded = {name: SPECIES_ID[name] not in ENEMY_SPECIES
+                for name in ("PIKACHU", "MEOWTH", "PARAS", "EKANS")}
+    excluded["CATERPIE (player)"] = SPECIES_ID["CATERPIE"] not in PLAYER_SPECIES
+    check.add("species_allowed",
+              (not firered or set(LAND_SPECIES) == firered)
+              and enemy <= set(ENEMY_SPECIES) and player <= set(PLAYER_SPECIES)
+              and set(PLAYER_SPECIES) <= set(ENEMY_SPECIES)
+              and max(levels) <= WORLD_MAX_LEVEL and not refused
+              and all(excluded.values()) and guarded,
+              f"of {len(LAND_SPECIES)} land-table species, {len(ENEMY_SPECIES)} "
+              f"allowed for wild and trainer mons {names(ENEMY_SPECIES)}, "
+              f"{len(PLAYER_SPECIES)} for the start party and gifts "
+              f"{names(PLAYER_SPECIES)} (up to level {WORLD_MAX_LEVEL}); "
+              f"{len(worlds + gated)} worlds use {len(enemy)} and {len(player)}, "
+              f"highest level {max(levels)}; refused at runtime: {refused[:3]}; "
+              f"controls excluded {excluded}, a bound of {max(levels) - 1} "
+              f"refused in generate_world {guarded}"
+              + (f"; outside: {sorted(enemy - set(ENEMY_SPECIES))} "
+                 f"{sorted(player - set(PLAYER_SPECIES))}"
+                 if not (enemy <= set(ENEMY_SPECIES) and player <= set(PLAYER_SPECIES))
+                 else ""))
 
     # register / unregister leave the harness tables as they were.
     before = (dict(MAPS), dict(maps_module.ALIASES), dict(state_module.MAP_NAMES),

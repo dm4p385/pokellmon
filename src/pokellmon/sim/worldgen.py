@@ -34,6 +34,7 @@ import re
 from dataclasses import dataclass, field
 
 from ..world import WINDOW_DOWN, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_UP
+from .battle import species_allowed
 from .quest import BADGE, Person, Quest
 
 SIM_GROUPS = range(100, 128)  # map groups no real game uses
@@ -47,11 +48,31 @@ MAT_SIDE_BEHAVIOR = 0     # the mat's side tiles, as in real interiors
 # own fixed LAND_SLOT_RATES (the same values), so nothing may rely on it.
 ENCOUNTER_RATE = 21
 LAND_SLOT_RATES = (20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1)
-# Only species from FireRed's own land tables (pret wild_encounters.json,
+# Every species in FireRed's own land tables (pret wild_encounters.json,
 # FireRed labels), so none is in data.HELD_OUT_SPECIES; sim_world_check
 # `species_and_items` asserts it.
-WILD_SPECIES = (10, 13, 16, 19, 21, 23, 25, 39, 43, 46, 48, 52, 56, 63, 84,
-                161, 165, 167, 177, 179, 187)
+LAND_SPECIES = (
+    10, 11, 13, 14, 16, 17, 19, 20, 21, 22, 23, 24, 25, 29, 30, 32, 33, 35,
+    39, 41, 42, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+    63, 64, 66, 67, 74, 77, 78, 81, 82, 84, 86, 87, 88, 92, 93, 95, 96, 97,
+    100, 101, 102, 104, 105, 109, 110, 111, 113, 114, 115, 123, 125, 128,
+    132, 161, 165, 167, 177, 179, 187, 190, 193, 194, 198, 201, 202, 204,
+    206, 213, 214, 216, 218, 220, 225, 227, 228, 231, 234, 235, 246)
+# The highest level any generated mon has. Wild: a branch off the fourth
+# town has level 2 + 6 // 2 = 5 and its grass reaches 3 above (8); a main
+# route's reaches 4 + 3 = 7. Trainers: the third route's level 4 + 1, plus
+# 1 for a second mon (6). The leader: 4 + 2, plus 1 (7). A gift: 7. The
+# start party: 5. generate_world refuses a world past it.
+WORLD_MAX_LEVEL = 8
+# Worlds generate only species whose every property up to WORLD_MAX_LEVEL is
+# ported (battle.species_allowed), so nothing is refused mid-episode: wild
+# and trainer mons from ENEMY_SPECIES, the start party and gifts from
+# PLAYER_SPECIES (also no evolution, no fifth move, no Pickup). The player's
+# mons can still level past WORLD_MAX_LEVEL; that stays refused at runtime.
+ENEMY_SPECIES = tuple(species for species in LAND_SPECIES
+                      if species_allowed(species, WORLD_MAX_LEVEL))
+PLAYER_SPECIES = tuple(species for species in LAND_SPECIES
+                       if species_allowed(species, WORLD_MAX_LEVEL, player=True))
 # Fetch items cannot be used up (no shops in the worlds), so a delivery can
 # never be lost; gifts are ordinary items.
 FETCH_ITEMS = ("NUGGET", "PEARL", "STARDUST", "BIG PEARL", "STAR PIECE")
@@ -921,13 +942,14 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
             giver.after = say(f"Use that {item} well!")
             need = f"the {item} from {giver.name}"
         elif key_kind == "mon":
-            species = rng.choice(WILD_SPECIES)
+            species = rng.choice(PLAYER_SPECIES)
             mon = _species_name(species)
             giver.gives = f"mon:{mon}:{rng.randint(4, 7)}"
             giver.lines = say(f"I have a {mon} that needs a good TRAINER.",
                               speaker=voice)
             giver.asks = wrap(f"Would you like to have my {mon}?")[0]
             giver.declined = say("Oh... Come back if you change your mind.")
+            giver.accepted = say(f"My {mon} looks happy already!")
             giver.after = say(f"Take good care of my {mon}!")
             need = f"{giver.name}'s {mon}"
         else:
@@ -1180,7 +1202,7 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
         add_map(area.key, area.name, rows, warps, connections, persons,
                 area.sign_tiles, doors, area.kind)
         if area.grass:
-            chosen = rng.sample(WILD_SPECIES, rng.randint(3, 5))
+            chosen = rng.sample(ENEMY_SPECIES, rng.randint(3, 5))
             table = []
             for slot, rate in enumerate(LAND_SLOT_RATES):
                 species = chosen[slot % len(chosen)]
@@ -1221,7 +1243,7 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
         start = (towns[0].key, door[0], door[1] + 1)
 
     quest = Quest(chain.order(), chain.steps)
-    species = rng.choice(WILD_SPECIES)
+    species = rng.choice(PLAYER_SPECIES)
     world = SimWorld(seed=seed, maps=maps, start=start, people=people,
                      signs=signs, encounters=encounters, heal=heal,
                      quest=quest, arrivals=arrivals,
@@ -1235,23 +1257,26 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
     if gym_trainer is not None:
         trainers.append((gym_trainer, top + 1))
     _give_parties(random.Random(f"trainers:{seed}"), trainers, leader, top + 2)
+    levels = ([high for table in encounters.values() for _, _, high, _ in table]
+              + [level for _, level in world.start_party]
+              + [level for person in world.people.values()
+                 for _, level, _ in person.party]
+              + [int(person.gives.split(":")[2]) for person in world.people.values()
+                 if (person.gives or "").startswith("mon:")])
+    if max(levels) > WORLD_MAX_LEVEL:
+        raise ValueError(f"world {seed} has a mon at level {max(levels)}, "
+                         f"past WORLD_MAX_LEVEL {WORLD_MAX_LEVEL}")
     return world
 
 
 def _give_parties(rng: random.Random, trainers: list[tuple[Person, int]],
                   leader: Person, leader_level: int) -> None:
     """Class, AI flags, items and a party of 1-2 mons for every trainer and
-    two for the leader, from species whose moves and abilities up to the
-    level are all ported (battle.species_supported). A separate generator,
-    so worlds without battle gates keep their layouts."""
-    from .battle import species_supported
+    two for the leader, from ENEMY_SPECIES. A separate generator, so worlds
+    without battle gates keep their layouts."""
 
     def party(level: int, count: int) -> tuple[tuple[int, int, int], ...]:
-        pool = [species for species in WILD_SPECIES
-                if species_supported(species, level + 1)]
-        if not pool:
-            raise RuntimeError(f"no supported species at level {level + 1}")
-        return tuple((rng.choice(pool), level + index, TRAINER_IV)
+        return tuple((rng.choice(ENEMY_SPECIES), level + index, TRAINER_IV)
                      for index in range(count))
 
     for trainer, level in trainers:

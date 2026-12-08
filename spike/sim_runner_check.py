@@ -1105,6 +1105,186 @@ def check_talks(rows: list[dict], states: dict, maps: dict,
             "moving_failures": moving_failures}
 
 
+# -- mon gifts (I3) -------------------------------------------------------------
+
+# The recordings the gift's timing was measured on, per frame on the emulator
+# (game.py KEY_ITEM_FANFARE_FRAMES); reported apart from the rest.
+GIFT_CALIBRATION = {("deepseek_flash_v031_newgame_seed1", 104, "N6"),
+                    ("deepseek_flash_v031_seed1", 173, "N5"),
+                    ("deepseek_flash_v031_seed1", 173, "N7")}
+# Rows the deaf-to-A control fails: of the rows where an A or B press
+# speeds a gift page's printer up at a state read, those where a compared
+# read or call result shows it (the harness's advance waits for the text to
+# be ready, which hides an earlier done frame in the others). Counted on the
+# recordings when the control was written; a change means the recordings or
+# the printer changed.
+GIFT_DEAF_TO_A_ROWS = 59
+GIFT_FIELDS = ("situation", "text", "text_ready", "text_page", "text_valid",
+               "text_source", "party")
+
+
+def gift_slice(row: dict) -> tuple[int, int, int] | None:
+    """The recorded calls of a starter gift (pret PalletTown_ProfessorOaksLab
+    _EventScript_ChoseStarter): the YES to the ask, the A press on the next
+    page that runs givemon (the next state has the mon in the party), and
+    the nickname question's NO. None when the rollout does not reach the
+    NO."""
+    trace = row["trace"]
+    states = [entry["before"] for entry in trace] + [row["final"]]
+    given = next((index for index in range(len(trace))
+                  if len(states[index + 1]["party"])
+                  > len(states[index]["party"])), None)
+    if given is None:
+        return None
+    yes = max((index for index in range(given)
+               if trace[index]["call"] == 'choose("yes")'), default=None)
+    end = next((index for index in range(given, len(trace))
+                if trace[index]["call"] == 'choose("no")'), None)
+    return None if yes is None or end is None else (yes, given, end)
+
+
+def gift_facts(state: dict) -> dict:
+    """The compared fields; the party by name and level (HP comes from the
+    mon's IVs, a random draw)."""
+    return {"situation": state["situation"], "text": state["text"],
+            "text_ready": state["text_ready"], "text_page": state["text_page"],
+            "text_valid": state["text_valid"],
+            "text_source": state["text_source"],
+            "party": [mon[:2] for mon in state["party"]]}
+
+
+def replay_gift(row: dict, state: dict, maps: dict, fanfare: int) -> list:
+    """Replay a recorded gift slice on a fixture game. The giver is a quest
+    Person (named PROF. OAK, as the script says) whose ask, page after YES
+    and mon are the recorded ones, so game.person_pages and gift_pages build
+    the pages as for a world; the ask box is open and typed, and the
+    harness's own advance and choose drive it, with ``fanfare`` frames.
+    Returns the mismatches."""
+    from pokellmon.sim.game import (FACING_WORDS, TEXT_FRAMES_PER_CHAR,
+                                    TEXT_START_FRAMES, person_pages)
+    from pokellmon.sim.quest import Person
+    from pokellmon.sim.runner import SimEmu, read_state as sim_read_state
+    from pokellmon.tools import Tools
+    yes, given, end = gift_slice(row)
+    trace = row["trace"]
+    states = [entry["before"] for entry in trace] + [row["final"]]
+    ask = trace[yes]["before"]
+    name, level = row["final"]["party"][0][:2]
+    giver = Person(name="PROF. OAK", lines=[""] * (ask["text_page"] - 1),
+                   gives=f"mon:{name}:{level}", needs_flag=None,
+                   sets_flag=None, blocks=None, is_trainer=False,
+                   asks=ask["text"], accepted=[states[given]["text"]])
+    game = fixture_game(state, maps)
+    game.key, game.x, game.y = tuple(ask["key"]), ask["x"], ask["y"]
+    game.facing = FACING_WORDS[ask["facing"]]
+    game.mons, game.frames = [], 10_000
+    game.page = person_pages(giver, set(), state["player_name"])[-1]
+    game.page.started = (game.frames - TEXT_START_FRAMES
+                         - len(game.page.text) * TEXT_FRAMES_PER_CHAR)
+    game.page.yes[2].fanfare = fanfare
+    tools = Tools(SimEmu(game))
+    wrong = []
+    for index in range(yes, end + 1):
+        mine = gift_facts(brief(sim_read_state(tools.emu)))
+        want = gift_facts(states[index])
+        if mine != want:
+            wrong.append((trace[index]["step"], {
+                key: (want[key], mine[key]) for key in GIFT_FIELDS
+                if want[key] != mine[key]}))
+        call = trace[index]["call"]
+        result = (tools.advance() if call == "advance()"
+                  else tools.choose(call.split('"')[1]))
+        # After the NO the real game runs Oak's lab's rival cutscene; a
+        # world's giver has nothing more to say.
+        if index < end and result != trace[index]["result"]:
+            wrong.append((trace[index]["step"], {"result": (
+                trace[index]["result"], result)}))
+    final = brief(sim_read_state(tools.emu))
+    if [mon[:2] for mon in final["party"]] != \
+            [mon[:2] for mon in row["final"]["party"]] or \
+            final["situation"] != "free":
+        wrong.append(("after NO", final["situation"], final["party"]))
+    return wrong
+
+
+def check_gifts(rows: list[dict], states: dict, maps: dict) -> dict:
+    """gift_mechanics_match: every recorded starter gift (the rows
+    classify_talk leaves out as "party"), replayed from givemon to the
+    nickname NO, with the text pages, the yes/no box and the party equal at
+    every recorded call. Red controls: the fanfare frames off by 4 either
+    way or none must fail every row; a printer deaf to A must fail
+    GIFT_DEAF_TO_A_ROWS rows, all of them rows where an A or B press speeds
+    a gift page up at a state read (the printer then differs from the deaf
+    one inside ``SimGame.state``)."""
+    from pokellmon.sim.game import KEY_ITEM_FANFARE_FRAMES, Page, SimGame
+    gifts = [row for row in rows if row["label"][0] in TALK_KINDS
+             and [mon[0] for mon in row["final"]["party"]]
+             != [mon[0] for mon in row["start"]["party"]]]
+    result = {"rows": len(gifts), "sliced": 0, "match": 0, "calibration": 0,
+              "calibration_match": 0, "sped": 0, "deaf_within": False,
+              "texts": set(), "failures": [], "controls": {}}
+    sliced = [row for row in gifts if gift_slice(row) is not None]
+    result["sliced"] = len(sliced)
+    printer = Page.printer
+
+    def deaf(page, now):
+        presses, page.presses = page.presses, []
+        try:
+            return printer(page, now)
+        finally:
+            page.presses = presses
+
+    sped_rows, sped, reading = set(), [], []
+    game_state = SimGame.state
+
+    def watched(page, now):
+        shown = printer(page, now)
+        sped.append(bool(reading) and shown != deaf(page, now))
+        return shown
+
+    def read(game):
+        reading.append(True)
+        try:
+            return game_state(game)
+        finally:
+            reading.pop()
+
+    for index, row in enumerate(sliced):
+        state = states[(row["run"], row["step"])]
+        sped.clear()
+        Page.printer, SimGame.state = watched, read
+        try:
+            wrong = replay_gift(row, state, maps, KEY_ITEM_FANFARE_FRAMES)
+        finally:
+            Page.printer, SimGame.state = printer, game_state
+        if any(sped):
+            sped_rows.add(index)
+        calibration = (row["run"], row["step"], row["label"]) in GIFT_CALIBRATION
+        result["calibration"] += calibration
+        result["calibration_match"] += calibration and not wrong
+        result["match"] += not wrong
+        _, given, _ = gift_slice(row)
+        result["texts"].add(row["trace"][given + 2]["before"]["text"])
+        if wrong:
+            result["failures"].append((row["run"], row["step"], row["label"],
+                                       wrong[:3]))
+    for fanfare in (KEY_ITEM_FANFARE_FRAMES - 4, KEY_ITEM_FANFARE_FRAMES + 4, 0):
+        result["controls"][fanfare] = sum(
+            bool(replay_gift(row, states[(row["run"], row["step"])], maps,
+                             fanfare)) for row in sliced)
+    Page.printer = deaf
+    try:
+        deaf_rows = {index for index, row in enumerate(sliced)
+                     if replay_gift(row, states[(row["run"], row["step"])],
+                                    maps, KEY_ITEM_FANFARE_FRAMES)}
+    finally:
+        Page.printer = printer
+    result["controls"]["deaf to A"] = len(deaf_rows)
+    result["sped"] = len(sped_rows)
+    result["deaf_within"] = deaf_rows <= sped_rows
+    return result
+
+
 # -- arrivals (Track C concern 7) ----------------------------------------------
 
 # Frames the emulator is given after a connection step (the step is 16) and
@@ -1635,7 +1815,7 @@ def run_checks(only: str = "", limit: int = 0) -> int:
             if result["real"] != result["sim"]:
                 print("    real", result["real"])
                 print("    sim ", result["sim"])
-    if only in ("", "moves", "talk"):
+    if only in ("", "moves", "talk", "gifts"):
         if limit:
             rows = rows[:limit]
         from outcome_table import ForcedLabel  # noqa: F401
@@ -1694,6 +1874,32 @@ def run_checks(only: str = "", limit: int = 0) -> int:
         print(f"    replayed-people tier mismatches: "
               f"{len(result['moving_failures'])}",
               json.dumps(result["moving_failures"][:8]))
+    if only in ("", "gifts"):
+        result = check_gifts(rows, states, maps)
+        ok = (result["sliced"] > result["calibration"] > 0
+              and result["match"] == result["sliced"]
+              and all(count == result["sliced"]
+                      for fanfare, count in result["controls"].items()
+                      if fanfare != "deaf to A")
+              and result["controls"]["deaf to A"] == GIFT_DEAF_TO_A_ROWS
+              and result["deaf_within"])
+        failed |= not ok
+        others = result["sliced"] - result["calibration"]
+        print(f"{'PASS' if ok else 'FAIL'} gift_mechanics_match: "
+              f"{result['match']}/{result['sliced']} recorded starter gifts "
+              f"({result['calibration_match']}/{result['calibration']} "
+              f"measured per frame, {result['match'] - result['calibration_match']}"
+              f"/{others} others; of {result['rows']} party rows) give the "
+              f"same pages, typing, yes/no boxes, call results and party at "
+              f"every call from the YES through givemon to the nickname NO; "
+              f"{len(result['texts'])} received texts; red controls, rows "
+              f"failing (fanfare frames, each expected {result['sliced']}, "
+              f"or a printer deaf to A, expected {GIFT_DEAF_TO_A_ROWS}, all "
+              f"among the {result['sped']} rows where A or B speeds a gift "
+              f"page up at a read {result['deaf_within']}): "
+              f"{result['controls']}")
+        for failure in result["failures"][:8]:
+            print("   ", json.dumps(failure)[:400])
     return 1 if failed else 0
 
 
