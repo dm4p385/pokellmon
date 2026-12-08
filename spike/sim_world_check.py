@@ -779,7 +779,7 @@ def main() -> int:
         worldgen_module.WORLD_MAX_LEVEL = WORLD_MAX_LEVEL
     names = lambda pool: [SPECIES[s]["name"] for s in pool]  # noqa: E731
     excluded = {name: SPECIES_ID[name] not in ENEMY_SPECIES
-                for name in ("PIKACHU", "MEOWTH", "PARAS", "EKANS")}
+                for name in ("GROWLITHE", "MEOWTH", "PARAS", "EKANS")}  # A5: Pikachu (Static) now allowed
     excluded["CATERPIE (player)"] = SPECIES_ID["CATERPIE"] not in PLAYER_SPECIES
     check.add("species_allowed",
               (not firered or set(LAND_SPECIES) == firered)
