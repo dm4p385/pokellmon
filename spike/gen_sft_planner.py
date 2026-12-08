@@ -65,7 +65,8 @@ from pokellmon.sim.quest import BADGE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.runner import (ScriptedExecutor, SimRunner,  # noqa: E402
                                   SnapshotInBattle, sim_config)
-from pokellmon.sim.worldgen import generate_world, register, unregister  # noqa: E402
+from pokellmon.sim.worldgen import (generate_world, register,  # noqa: E402
+                                    training_seeds, unregister)
 
 ROOT = Path(__file__).resolve().parents[1]
 # SFT_PLANNER_OUT and SFT_TEACHER (an eval_decisions arm) allow a dry run
@@ -669,7 +670,7 @@ def parse_seeds(text: str) -> list[int]:
     for part in text.split(","):
         low, _, high = part.partition("-")
         seeds += list(range(int(low), int(high or low) + 1))
-    return seeds
+    return training_seeds(seeds)
 
 
 if __name__ == "__main__":

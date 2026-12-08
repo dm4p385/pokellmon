@@ -842,6 +842,20 @@ def _species_name(species: int) -> str:
     return SPECIES[species]["name"]
 
 
+# Seeds held out for evaluation (docs/eval-v3.md): no training data may
+# come from a world or battle scenario with one of these seeds.
+EVAL_SEEDS = range(900_000, 1_000_000)
+
+
+def training_seeds(seeds: list[int]) -> list[int]:
+    """``seeds`` unchanged, or ValueError if any is held out for evaluation."""
+    held = [seed for seed in seeds if seed in EVAL_SEEDS]
+    if held:
+        raise ValueError(f"seeds {held[:5]}... are held out for evaluation "
+                         f"({EVAL_SEEDS.start}-{EVAL_SEEDS.stop - 1})")
+    return seeds
+
+
 def generate_world(seed: int, battle_gates: bool = False,
                    first_stage_starter: bool = True) -> SimWorld:
     """One world. ``battle_gates`` adds trainer battle gates (needs Track A's

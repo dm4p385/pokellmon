@@ -1,0 +1,168 @@
+# Evals v3: rules, fixed before any v3 number is computed
+
+Written 2026-12-09, after the v2 scores were seen. It replaces eval v2
+(`docs/eval-v2.md`) and battle eval v2 (`docs/eval-battle-v2.md`) as the
+yardsticks for the SFT comparison. The v2 scores stay recorded as they were,
+with the note at the end of this file. Change a rule here only with a dated
+note saying why, and rescore every arm.
+
+## Why v2 is replaced
+
+- **Battle v2 measures luck.** Three draws per action, a fixed 0.25 tolerance,
+  and points kept only when actions differ: of the 18 points where move 1 is
+  "wrong", 16 hinge on one draw in three. An arm that always picks move 1
+  scores 83% held out / 56% contested, the same as the 9B (83/56), SubQ
+  (83/57) and DeepSeek (84/63). A replayed suspicious loss (Lv6 BULBASAUR,
+  13 HP, against a Lv3 RATTATA, TACKLE missed twice) was a real game outcome,
+  so the rollouts are sound; the statistics are not. 92 of 97 points are
+  Route 1 wild battles with a one-mon party.
+- **Planner v2's key sees behind every door.** Its value follows each label
+  with greedy steps that try every label, the bias found on 2026-12-08
+  (`docs/planner-key-v3.md`), so exploring is marked wrong. Under the fair
+  veto computed on the same follow-up values a random pick scores 99% / 86%,
+  so the per-decision score cannot separate planners.
+
+## Common rules
+
+- **Calibration arms** are reported beside every model, on the same points:
+  random pick (expected value), and the trivial policies named per eval
+  below. A model "beats" another only when the 95% CI of the paired
+  difference (bootstrap over states or worlds, 10,000 resamples, seed 0)
+  excludes 0. Every number is printed with n and its 95% CI.
+- **Held-out seeds.** Synthetic evals use seeds 900000-999999
+  (`worldgen.EVAL_SEEDS`). `gen_sft_planner.py` and `gen_sft_battle.py`
+  refuse those seeds (`worldgen.training_seeds`). No FireRed state is ever
+  trained on.
+- **Pinning.** Every results file records the git commit it was made at. All
+  arms of one eval are run on the same commit of the simulator and harness;
+  a change to either means rerunning every arm.
+- **Provider errors** are retried and never scored. An unparsed reply or an
+  action the screen does not offer is wrong.
+
+## E1. FireRed battle v3 (real game, emulator)
+
+The transfer test for battles.
+
+- **States:** every battle snapshot in `states/tables/*/battle` (115 from
+  the four non-drifted DeepSeek runs), deduplicated as in v2. Prompts are
+  rendered by the current harness, as in v2.
+- **Draws:** each offered action is forced and the battle finished with
+  `oracle.rule_battle`, at **40 offsets** (idle frames 0, 3, 6, ..., 117), the
+  same offsets for every action of a state, so actions are compared draw by
+  draw. Outputs go to `states/eval/battle_v3/`; the v2 outcome files are not
+  touched. Before the full run, one state is timed and the 40 draws of one
+  action are checked to give more than one distinct trace (outcome, HP,
+  turns); if fewer than 10 distinct traces, the offsets are widened and the
+  change noted here before any scoring.
+- **What a draw records:** outcome (won or caught = win; lost; ran or the
+  enemy fled), and the **fought-HP fraction**: HP left of the mons that were
+  on the field, over their HP at the decision (not their max HP after a
+  level-up), capped at 1. This is battle key v2's objective
+  (`docs/battle-key-v2.md`) with the HP base fixed, so training labels and
+  the eval share one objective.
+- **Best action:** battle key v2's rank (most wins; then highest mean
+  fought-HP on won draws; then fewest turns; then fewest losses; then menu
+  order).
+- **Wrong action** (pre-registered test, alpha 0.05 one-sided, no
+  correction):
+  1. *Wins:* its win rate is at least **10 points** below the best's, and an
+     exact sign test on the draws where exactly one of the two won rejects
+     "equal" at 0.05; or
+  2. *HP:* not wrong by 1, both win on at least half their draws, its mean
+     fought-HP on draws both won is at least **0.15** below the best's, and
+     a paired sign test on those draws rejects at 0.05.
+- **Run:** a run is never a win, so in a wild battle it is wrong whenever
+  some fight wins at least 10 points more often with significance. This is
+  the same stance as battle key v2 ("prefer trying to win over fleeing").
+  Default, and the user's to change.
+- **Informative state:** at least one offered action is wrong. Only
+  informative states are scored. A state with any refused action or any
+  unfinished draw is dropped, as in v2. Drop counts are reported.
+- **Calibration arms:** random over offered actions; always `fight(1)`;
+  never-run (uniform over offered non-run actions); the rule's own pick
+  (`rule_battle` on the snapshot); the key's best (100% by construction).
+- **Model arms:** the stored v2 replies (9B, SubQ, DeepSeek) are rescored
+  with no new calls. States new to v3 (not in v2's 97) get new SubQ replies
+  (2 samples) and 9B replies on Modal (2 samples, thinking off, the v2
+  sampling); DeepSeek is not rerun.
+- **Reported:** n informative, per-arm score with CI, and paired difference
+  against always `fight(1)`. If always `fight(1)` is within CI of the key's
+  best on the informative set, the report says the eval cannot measure
+  battle skill on these states.
+
+## E2. Synthetic battle eval (simulator, held-out scenarios)
+
+The in-distribution battle test: varied species, levels, trainers, bags,
+parties of one to three. The simulator matches the emulator on 97/97 real
+battle points (`sim_battle_screen_check`).
+
+- **States:** standalone battle scenarios from `gen_sft_battle.py`'s
+  sampler, seeds 900000-900299, played by the key itself (`play-key`
+  trajectory), up to `MAX_DECISIONS` decisions each. Every decision is a
+  candidate state, with its harness prompt as rendered by `SimRunner`.
+- **Draws:** **200** paired offsets per action (0-199 RNG positions).
+- **Best, wrong, informative, run:** the E1 rules exactly, with the
+  fought-HP base the HP at the decision.
+- **Sampling:** at most 2 informative states per scenario (evenly spaced),
+  so one long battle does not dominate; target 200 informative states.
+- **Calibration arms:** as E1, plus "best damaging move" (the strongest move
+  by `oracle.best_move_slot`).
+- **Model arms:** SubQ (2 samples) and the 9B on Modal (2 samples).
+
+## E3. Synthetic episode eval (planner, simulator, held-out worlds)
+
+The planner test that matters: does the planner get further through a quest
+it has never seen? Per-decision keys cannot judge exploring fairly; whole
+episodes can.
+
+- **Worlds:** seeds 900000-900039 (40), battle gates set by
+  `gen_sft_planner.world_setting(seed)` as in training.
+- **Play:** exactly `gen_sft_planner.play_seed`'s loop (SimRunner, the
+  scripted executor, `rule_battle` in battle, the same prompt), with the
+  arm as the planner, **60 planner decisions** or 1500 runner steps, or the
+  badge, a whiteout or a refusal. No answer key, no veto: the arm's plan is
+  carried out as given. An invalid reply is retried once with the harness's
+  error, as in the live harness; a second invalid reply ends the decision
+  with no target and counts as invalid.
+- **Primary metric:** quest progress fraction at the end (flags set over
+  the chain's steps), per world, mean over worlds with paired bootstrap CI.
+  Secondary: badge rate, steps reached by decision 20 and 40, invalid-reply
+  rate, stop causes. A refusal stop is reported as its own cause and the
+  world keeps the progress it had (refusals depend on behaviour, so they are
+  shown per arm).
+- **Calibration arms:** random over the CHECKLIST labels the harness would
+  accept; a fixed explorer rule (first not-done label in this order: person,
+  sign, door not entered, edge not crossed, unseen area; ties by label);
+  and the quest oracle (`sim_play_check`'s planner, which knows the quest's
+  exact scores) as the ceiling.
+- **Model arms:** SubQ and the 9B (Modal), one episode per world each.
+
+## E4. FireRed planner v3 (real game, rescore only)
+
+A sanity check on real FireRed states, not a skill score.
+
+- **States and replies:** eval v2's 84 points and every stored reply (no new
+  calls).
+- **Fair veto:** computed on each label's **own** rollout (`first`, the tier
+  of carrying out that label alone, in the stored keys), never on the
+  follow-up: a label is a mistake if the harness refuses it, or it finds
+  nothing new (tier below 1) while another label's own rollout finds
+  something new, or it blacks out in some draw while another label finds
+  something new with no blackout.
+- **Scored set:** only points where the veto rejects at least one offered
+  label.
+- **Reported:** mistake-free rate with CI per arm and variant, the
+  invalid-label rate (a target not on the CHECKLIST) as its own column, and
+  random.
+
+## The headline
+
+Live FireRed milestones stay the headline. Offline, the SFT comparison
+reports E3 (planner) and E2 (battles) in distribution, E1 and E4 for
+transfer to the real game.
+
+## Note on v2
+
+2026-12-09: eval v2 and battle eval v2 are superseded for the reasons above.
+Their recorded numbers are kept unchanged in `STATUS.md` and the result
+files; they are not to be quoted as skill measures.

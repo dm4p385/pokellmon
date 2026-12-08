@@ -86,7 +86,8 @@ from pokellmon.sim.game import (POCKETS, SimEpisodeEnd, SimGame,  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.runner import BridgePolicy, SimRunner, sim_config  # noqa: E402
 from pokellmon.sim.worldgen import (ENEMY_SPECIES, PLAYER_SPECIES,  # noqa: E402
-                                    generate_world, register, unregister)
+                                    generate_world, register, training_seeds,
+                                    unregister)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "states" / "sft" / "battle"
@@ -1250,7 +1251,7 @@ def parse_seeds(text: str) -> list[int]:
     for part in text.split(","):
         low, _, high = part.partition("-")
         seeds += list(range(int(low), int(high or low) + 1))
-    return seeds
+    return training_seeds(seeds)
 
 
 # -- the key's report ------------------------------------------------------
