@@ -161,6 +161,9 @@ def calc_stats(species: int, level: int, ivs, evs, personality: int) -> dict[str
 
 
 SPECIES_SHEDINJA = next(key for key, value in SPECIES.items() if value["name"] == "SHEDINJA")
+SPECIES_DITTO = next(key for key, value in SPECIES.items() if value["name"] == "DITTO")
+SPECIES_CUBONE = next(key for key, value in SPECIES.items() if value["name"] == "CUBONE")
+SPECIES_MAROWAK = next(key for key, value in SPECIES.items() if value["name"] == "MAROWAK")
 
 
 def level_from_exp(species: int, exp: int) -> int:
@@ -210,6 +213,9 @@ class BattleMon:
     fainted_shown: bool = False
     exp_given: bool = False
     faint_handled: bool = False
+    # gBattleResources->flags->flags[battler] & RESOURCE_FLAG_FLASH_FIRE: set
+    # by absorbing a Fire move, cleared on switch-in (a new BattleMon) and faint.
+    flash_fire: bool = False
 
     def __post_init__(self) -> None:
         if self.status1 is None:
@@ -240,11 +246,13 @@ def is_type_physical(type_id: int) -> bool:
 
 
 def base_damage(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bool,
-                badges: frozenset[int] = frozenset(), side_status: int = 0) -> int:
+                badges: frozenset[int] = frozenset(), side_status: int = 0,
+                mud_sport: bool = False, water_sport: bool = False) -> int:
     """pokemon.c CalculateBaseDamage (2385-2649) for a single battle with no
-    weather, no held items, no Flash Fire and no Mud/Water Sport (none of these
-    can arise in the simulator: their sources are refused). `badges` are the
-    player's badge numbers (1-8); boosts apply on the player's side only."""
+    weather (its sources are refused). `badges` are the player's badge numbers
+    (1-8); boosts apply on the player's side only. Held items use the effects
+    in ITEM_HOLD_EFFECTS (an unsupported item is refused). `mud_sport` /
+    `water_sport`: a battler on the field has STATUS3_MUDSPORT/WATERSPORT."""
     info = MOVES[move]
     power = info["power"]
     type_id = info["type_id"]
@@ -253,8 +261,8 @@ def base_damage(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bo
     defense = d.stats["def"]
     sp_attack = a.stats["spa"]
     sp_defense = d.stats["spd"]
-    if a.held_item or d.held_item:
-        raise Refused("held items are not ported")
+    atk_hold, atk_param = hold_effect(a.held_item)
+    def_hold, _def_param = hold_effect(d.held_item)
 
     if attacker.ability in (ABILITY["HUGE_POWER"], ABILITY["PURE_POWER"]):
         attack = (attack * 2) & 0xFFFF
@@ -266,6 +274,17 @@ def base_damage(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bo
         sp_attack = (110 * sp_attack // 100) & 0xFFFF
     if 7 in badges and defender.side == 0:
         sp_defense = (110 * sp_defense // 100) & 0xFFFF
+    for hold, type_name in HOLD_EFFECT_TO_TYPE:
+        if atk_hold == hold and type_id == TYPE_IDS[type_name]:
+            if is_type_physical(type_id):
+                attack = (attack * (atk_param + 100) // 100) & 0xFFFF
+            else:
+                sp_attack = (sp_attack * (atk_param + 100) // 100) & 0xFFFF
+            break
+    if def_hold == "METAL_POWDER" and d.species == SPECIES_DITTO:
+        defense = (defense * 2) & 0xFFFF
+    if atk_hold == "THICK_CLUB" and a.species in (SPECIES_CUBONE, SPECIES_MAROWAK):
+        attack = (attack * 2) & 0xFFFF
     if defender.ability == ABILITY["THICK_FAT"] and type_id in (TYPE_IDS["FIRE"], TYPE_IDS["ICE"]):
         sp_attack //= 2
     if attacker.ability == ABILITY["HUSTLE"]:
@@ -279,6 +298,10 @@ def base_damage(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bo
         attack = (150 * attack // 100) & 0xFFFF
     if defender.ability == ABILITY["MARVEL_SCALE"] and defender.status1:
         defense = (150 * defense // 100) & 0xFFFF
+    if type_id == TYPE_IDS["ELECTRIC"] and mud_sport:
+        power //= 2  # ABILITYEFFECT_FIELD_SPORT: STATUS3_MUDSPORT on any battler
+    if type_id == TYPE_IDS["FIRE"] and water_sport:
+        power //= 2  # STATUS3_WATERSPORT
     third = a.stats["max_hp"] // 3
     for boost_type, ability in (("GRASS", "OVERGROW"), ("FIRE", "BLAZE"),
                                 ("WATER", "TORRENT"), ("BUG", "SWARM")):
@@ -324,6 +347,8 @@ def base_damage(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bo
         damage //= 50
         if side_status:
             raise Refused("Light Screen is not ported")
+        if attacker.flash_fire and type_id == TYPE_IDS["FIRE"]:
+            damage = (15 * damage) // 10  # gBattleResources flags RESOURCE_FLAG_FLASH_FIRE
     return damage + 2
 
 
@@ -354,6 +379,7 @@ MOVE_RESULT_SUPER_EFFECTIVE = 1 << 1
 MOVE_RESULT_NOT_VERY_EFFECTIVE = 1 << 2
 MOVE_RESULT_DOESNT_AFFECT_FOE = 1 << 3
 MOVE_RESULT_FAILED = 1 << 5
+MOVE_RESULT_FOE_HUNG_ON = 1 << 7
 MOVE_RESULT_NO_EFFECT = MOVE_RESULT_MISSED | MOVE_RESULT_DOESNT_AFFECT_FOE | MOVE_RESULT_FAILED
 
 
@@ -419,10 +445,12 @@ def apply_random_multiplier(damage: int, roll: int) -> int:
 
 
 def damage_stages(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bool,
-                  roll: int, badges: frozenset[int] = frozenset()) -> dict[str, int]:
+                  roll: int, badges: frozenset[int] = frozenset(),
+                  mud_sport: bool = False, water_sport: bool = False) -> dict[str, int]:
     """gBattleMoveDamage after damagecalc, typecalc and adjustnormaldamage, and
     the move result flags, for one hit (dmgMultiplier 1; no Charge, no Helping Hand)."""
-    after_calc = base_damage(attacker, defender, move, crit=crit, badges=badges) * (2 if crit else 1)
+    after_calc = base_damage(attacker, defender, move, crit=crit, badges=badges,
+                             mud_sport=mud_sport, water_sport=water_sport) * (2 if crit else 1)
     after_type, flags = type_calc(after_calc, attacker, defender, move)
     final = apply_random_multiplier(after_type, roll)
     return {"damagecalc": after_calc, "typecalc": after_type, "final": final, "flags": flags}
@@ -535,6 +563,10 @@ PORTED_EFFECTS: dict[str, tuple] = {
     "EFFECT_FLINCH_MINIMIZE_HIT": ("hit", MOVE_EFFECT_FLINCH),
     "EFFECT_FOCUS_ENERGY": ("focus_energy",),
     "EFFECT_ABSORB": ("absorb",),
+    "EFFECT_FORESIGHT": ("foresight",),
+    "EFFECT_MULTI_HIT": ("multi_hit",),
+    "EFFECT_MUD_SPORT": ("sport", "mud"),
+    "EFFECT_WATER_SPORT": ("sport", "water"),
 }
 
 # Abilities whose battle effects are ported, or which cannot act given what is
@@ -556,6 +588,8 @@ PORTED_ABILITIES = frozenset(ABILITY[name] for name in (
     # A5: Lightning Rod only redirects in a double battle (battle_main.c
     # HandleAction_UseMove, battle_util.c GetMoveTarget): inert in singles.
     "LIGHTNING_ROD",
+    # A6: Flash Fire absorbs a Fire move and boosts later Fire moves.
+    "FLASH_FIRE",
 ))
 # Pickup acts after a won wild battle for the player's party (Cmd_pickup draws
 # Random()); not ported, so a player mon with it is refused.
@@ -565,6 +599,50 @@ PLAYER_REFUSED_ABILITIES = frozenset({ABILITY["PICKUP"]})
 HP_ITEMS = {"POTION": 20, "SUPER POTION": 50, "HYPER POTION": 200, "MAX POTION": 255,
             "FRESH WATER": 50, "SODA POP": 60, "LEMONADE": 80, "MOOMOO MILK": 100}
 ITEM_ID = {name: key for key, name in ITEMS.items()}
+ITEM_NONE = 0
+
+# Held-item battle effects. pret src/data/items.h gItems holdEffect/holdEffectParam
+# for every item a battle here can see: the wild held items of worldgen's
+# LAND_SPECIES (SetWildMonHeldItem). An item not listed is refused when a
+# battle mon holds it, so only items whose effects are ported appear. The
+# effect names are pret's HOLD_EFFECT_* without the prefix.
+ITEM_HOLD_EFFECTS: dict[str, tuple[str, int]] = {
+    "ORAN BERRY": ("RESTORE_HP", 10), "SITRUS BERRY": ("RESTORE_HP", 30),
+    "BERRY JUICE": ("RESTORE_HP", 20), "RAWST BERRY": ("CURE_BRN", 0),
+    "ASPEAR BERRY": ("CURE_FRZ", 0),
+    "SHARP BEAK": ("FLYING_POWER", 10), "TWISTEDSPOON": ("PSYCHIC_POWER", 10),
+    "MAGNET": ("ELECTRIC_POWER", 10), "SILVERPOWDER": ("BUG_POWER", 10),
+    "POISON BARB": ("POISON_POWER", 10), "NEVERMELTICE": ("ICE_POWER", 10),
+    "SPELL TAG": ("GHOST_POWER", 10), "HARD STONE": ("ROCK_POWER", 10),
+    "THICK CLUB": ("THICK_CLUB", 0), "METAL POWDER": ("METAL_POWDER", 0),
+    "FOCUS BAND": ("FOCUS_BAND", 10), "LUCKY EGG": ("LUCKY_EGG", 0),
+    "MOON STONE": ("NONE", 0), "TINYMUSHROOM": ("NONE", 0), "BIG MUSHROOM": ("NONE", 0),
+    "NUGGET": ("NONE", 0),
+}
+# pokemon.c sHoldEffectToType: the type each power-boosting hold effect raises.
+HOLD_EFFECT_TO_TYPE = (
+    ("BUG_POWER", "BUG"), ("STEEL_POWER", "STEEL"), ("GROUND_POWER", "GROUND"),
+    ("ROCK_POWER", "ROCK"), ("GRASS_POWER", "GRASS"), ("DARK_POWER", "DARK"),
+    ("FIGHTING_POWER", "FIGHTING"), ("ELECTRIC_POWER", "ELECTRIC"),
+    ("WATER_POWER", "WATER"), ("FLYING_POWER", "FLYING"), ("POISON_POWER", "POISON"),
+    ("ICE_POWER", "ICE"), ("GHOST_POWER", "GHOST"), ("PSYCHIC_POWER", "PSYCHIC"),
+    ("FIRE_POWER", "FIRE"), ("DRAGON_POWER", "DRAGON"), ("NORMAL_POWER", "NORMAL"),
+)
+
+
+def hold_effect(item: int) -> tuple[str, int]:
+    """(hold effect, parameter) of an item in battle (ItemId_GetHoldEffect)."""
+    if item == ITEM_NONE:
+        return ("NONE", 0)
+    effect = ITEM_HOLD_EFFECTS.get(ITEMS.get(item, ""))
+    if effect is None:
+        raise Refused(f"held item {item} ({ITEMS.get(item, '?')}) is not ported")
+    return effect
+
+
+def held_item_supported(item: int) -> bool:
+    """Whether a battle mon may hold this item: its effect is ported (or none)."""
+    return item == ITEM_NONE or ITEMS.get(item) in ITEM_HOLD_EFFECTS
 
 STAT_NAMES = ("HP", "ATTACK", "DEFENSE", "SPEED", "SP. ATK", "SP. DEF", "accuracy", "evasiveness")
 
@@ -635,22 +713,24 @@ def species_allowed(species: int, max_level: int, *, player: bool = False) -> bo
     """Whether every property a mon of this species can show up to
     `max_level` is ported, so a world may generate it: species_supported (not
     held out, both abilities ported, every level-up move up to `max_level`
-    ported) and no wild held item (pokemon.c SetWildMonHeldItem draws from
-    the species' two held items; a trainer's or a gift's mon holds none, but
-    one set serves wild and trainer mons). A player's mon (a start party or
-    a gift) also levels up and evolves: no Pickup (PLAYER_REFUSED_ABILITIES),
-    no evolution by `max_level` (evolution_target: a friendship method is
-    refused at any level) and at most four distinct level-up moves by
-    `max_level` (a fifth opens the forget-a-move prompt, which is refused).
-    A name the ported charmap cannot write (NIDORAN♂, NIDORAN♀) is refused
-    when a battle shows it (`_game_text`), so such a species is not generated."""
+    ported) and every wild held item ported (pokemon.c SetWildMonHeldItem
+    draws from the species' two held items; a trainer's or a gift's mon holds
+    none, but one set serves wild and trainer mons; an item whose battle
+    effect is not ported is refused at battle start). A player's mon (a start
+    party or a gift) also levels up and evolves: no Pickup
+    (PLAYER_REFUSED_ABILITIES), no evolution by `max_level` (evolution_target:
+    a friendship method is refused at any level) and at most four distinct
+    level-up moves by `max_level` (a fifth opens the forget-a-move prompt,
+    which is refused). A name the ported charmap cannot write (NIDORAN♂,
+    NIDORAN♀) is refused when a battle shows it (`_game_text`), so such a
+    species is not generated."""
     if not species_supported(species, max_level, player=player):
         return False
     try:
         _game_text(SPECIES[species]["name"])
     except Refused:
         return False
-    if any(SPECIES[species]["held_items"]):
+    if not all(held_item_supported(item) for item in SPECIES[species]["held_items"]):
         return False
     if not player:
         return True
@@ -791,8 +871,7 @@ def check_supported(mon: Mon, *, player: bool) -> None:
     """Refuse a mon that needs anything not ported."""
     if mon.species in HELD_OUT_SPECIES:
         raise Refused(f"{mon.name}: held-out species")
-    if mon.held_item:
-        raise Refused(f"{mon.name}: held items are not ported")
+    hold_effect(mon.held_item)  # refuses an item whose battle effect is not ported
     if not mon.is_player_ot and player:
         raise Refused(f"{mon.name}: traded mons (obedience, boosted exp) are not ported")
     allowed = PORTED_ABILITIES - (PLAYER_REFUSED_ABILITIES if player else frozenset())
@@ -866,6 +945,10 @@ class Battle:
         self.result_flags = 0
         self.turn_order = [0, 1]  # gBattlerByTurnOrder
         self.action_number = 0    # gCurrentTurnActionNumber
+        # gStatuses3[].STATUS3_MUDSPORT / STATUS3_WATERSPORT, per battler
+        # position and kept across switches (SwitchInClearSetData keeps both).
+        self.mud_sport = [False, False]
+        self.water_sport = [False, False]
         # gHitMarker's HITMARKER_PLAYER_FAINTED: set when the player's battler
         # faints, cleared by resetplayerfainted (a trainer send-out) or by
         # TurnValuesCleanUp at the end of the turn. The SHIFT question reads it.
@@ -1009,6 +1092,8 @@ class Battle:
                 bm.status1 = 0
                 self._emit_status(battler)
                 self.say(f"{name}'s {_ability_text(bm.ability)} cured its {text} problem!")
+            self._end_turn_item_effects(battler, move_turn=False)
+            self._end_turn_item_effects(battler, move_turn=True)
             for bits, divisor, message in ((STATUS1_POISON, 8, "is hurt by poison!"),
                                            (STATUS1_TOXIC_POISON, 16, "is hurt by poison!"),
                                            (STATUS1_BURN, 8, "is hurt by its burn!")):
@@ -1024,6 +1109,45 @@ class Battle:
                 self._try_faint(battler)
                 if self._check_teams_lost():
                     return
+
+    def _consume_held_item(self, battler: int) -> None:
+        """Cmd_removeitem: the battle mon and its party mon lose the item."""
+        self.active[battler].mon.held_item = ITEM_NONE
+
+    def _end_turn_item_effects(self, battler: int, *, move_turn: bool) -> None:
+        """battle_util.c ItemBattleEffects(ITEMEFFECT_NORMAL) at ENDTURN_ITEMS1
+        (moveTurn FALSE) and ENDTURN_ITEMS2 (TRUE), for the held items that can
+        arise: a berry heals (Oran 10, Sitrus 30, Berry Juice 20) when the
+        holder is at half HP or less and it is not a move turn, or cures burn
+        (Rawst) or freeze (Aspear) with no moveTurn guard. The berry's script
+        prints its line, applies the change and removes the item."""
+        bm = self.active[battler]
+        if bm.mon.hp == 0:
+            return
+        hold, param = hold_effect(bm.mon.held_item)
+        if hold == "NONE":
+            return
+        item_name = ITEMS[bm.mon.held_item]
+        name = self.name_with_prefix(battler)
+        max_hp = bm.mon.stats["max_hp"]
+        if hold == "RESTORE_HP":
+            if bm.mon.hp <= max_hp // 2 and not move_turn:
+                heal = param
+                if bm.mon.hp + param > max_hp:
+                    heal = max_hp - bm.mon.hp
+                bm.mon.hp += heal
+                self.say(f"{name}'s {item_name}\nrestored health!")
+                self._consume_held_item(battler)
+        elif hold == "CURE_BRN" and bm.status1 & STATUS1_BURN:
+            bm.status1 &= ~STATUS1_BURN
+            self._emit_status(battler)
+            self.say(f"{name}'s {item_name}\nhealed its burn!")
+            self._consume_held_item(battler)
+        elif hold == "CURE_FRZ" and bm.status1 & STATUS1_FREEZE:
+            bm.status1 &= ~STATUS1_FREEZE
+            self._emit_status(battler)
+            self.say(f"{name}'s {item_name}\ndefrosted it!")
+            self._consume_held_item(battler)
 
     def _action_choices(self) -> list[str]:
         mon = self.active[0].mon
@@ -1273,6 +1397,7 @@ class Battle:
         self.physical_dmg = [0, 0]
         self.sync_pending = False
         self.sync_effect = 0
+        self.move_end_done = False  # a script ending with `end` runs its own moveend
         if MOVES[move]["target"] == "MOVE_TARGET_USER":
             target = attacker
         if self._atk_canceller(attacker, move):
@@ -1292,20 +1417,30 @@ class Battle:
                 self._effect_focus_energy(attacker, move, slot)
             elif kind[0] == "absorb":
                 self._effect_absorb(attacker, 1 - attacker, move, slot)
+            elif kind[0] == "foresight":
+                self._effect_foresight(attacker, 1 - attacker, move, slot)
+            elif kind[0] == "multi_hit":
+                self._effect_multi_hit(attacker, 1 - attacker, move, slot)
+            elif kind[0] == "sport":
+                self._effect_sport(attacker, move, slot, kind[1])
             elif kind[2] > 0:
                 self._effect_stat_up(attacker, move, slot, kind[1], kind[2])
             else:
                 self._effect_stat_down(attacker, 1 - attacker, move, slot, kind[1], -kind[2])
-        self._move_end(attacker, target, move)
+        if not self.move_end_done:
+            self._move_end(attacker, target, move)
 
-    def _move_end(self, attacker: int, target: int, move: int) -> None:
+    def _move_end(self, attacker: int, target: int, move: int, *, tail: bool = False) -> None:
         """Cmd_moveend (moveendall) for the cases that can act: MOVEEND_DEFROST,
         MOVEEND_SYNCHRONIZE_TARGET, MOVEEND_IMMUNITY_ABILITIES,
         MOVEEND_SYNCHRONIZE_ATTACKER, then MOVEEND_UPDATE_LAST_MOVES
         (HITMARKER_OBEYS: an attacker stopped before it obeyed records
         MOVE_UNAVAILABLE; the target's HITMARKER_FAINTED stops gLastHitBy).
         MOVEEND_ON_DAMAGE_ABILITIES comes between the two Synchronize steps
-        and the immunity cures. Rage, items and the rest cannot act."""
+        and the immunity cures. Rage, items and the rest cannot act. `tail`
+        is the multi-hit script's trailing `moveendcase
+        MOVEEND_SYNCHRONIZE_TARGET` / `moveendfrom MOVEEND_IMMUNITY_ABILITIES`,
+        which skips the on-damage abilities (already run for the last hit)."""
         t = self.active[target]
         if (t.status1 & STATUS1_FREEZE and t.mon.hp != 0 and attacker != target
                 and self.special_dmg[target] and not self.result_flags & MOVE_RESULT_NO_EFFECT
@@ -1314,12 +1449,15 @@ class Battle:
             self._emit_status(target)
             self.say(f"{self.name_with_prefix(target)} was defrosted!")  # BattleScript_DefrostedViaFireMove
         self._synchronize(target, attacker, target, affects_user=True)
-        effect = self._on_damage_effect(attacker, target, move)
-        if effect:  # BattleScript_ApplySecondaryEffect: seteffectsecondary
-            self._set_move_effect(attacker, target, effect, 0, by_ability=True)
+        if not tail:
+            effect = self._on_damage_effect(attacker, target, move)
+            if effect:  # BattleScript_ApplySecondaryEffect: seteffectsecondary
+                self._set_move_effect(attacker, target, effect, 0, by_ability=True)
         while self._immunity_abilities():
             pass  # MOVEEND_IMMUNITY_ABILITIES runs again until no battler is cured
         self._synchronize(attacker, attacker, target, affects_user=False)
+        while self._item_effects_move_end():
+            pass  # MOVEEND_ITEM_EFFECTS_ALL repeats until no berry cures anyone
         self.last_moves[attacker] = move if self.obeys else MOVE_UNAVAILABLE
         if not self.active[target].fainted_shown:
             self.last_hit_by[target] = attacker
@@ -1327,6 +1465,28 @@ class Battle:
             self.last_landed[target] = move
         else:
             self.last_landed[target] = MOVE_UNAVAILABLE
+
+    def _item_effects_move_end(self) -> bool:
+        """battle_script_commands.c Cmd_moveend MOVEEND_ITEM_EFFECTS_ALL:
+        ItemBattleEffects(ITEMEFFECT_MOVE_END, 0, FALSE) loops over the battlers
+        in order and cures the first status a held berry cures (Rawst burn,
+        Aspear freeze), removing the item; the state repeats until it acts on
+        nobody."""
+        for battler in (0, 1):
+            bm = self.active[battler]
+            hold, _ = hold_effect(bm.mon.held_item)
+            if hold == "CURE_BRN" and bm.status1 & STATUS1_BURN:
+                bits, text = STATUS1_BURN, "healed its burn!"
+            elif hold == "CURE_FRZ" and bm.status1 & STATUS1_FREEZE:
+                bits, text = STATUS1_FREEZE, "defrosted it!"
+            else:
+                continue
+            bm.status1 &= ~bits
+            self._emit_status(battler)
+            self.say(f"{self.name_with_prefix(battler)}'s {ITEMS[bm.mon.held_item]}\n{text}")
+            self._consume_held_item(battler)
+            return True
+        return False
 
     def _on_damage_effect(self, attacker: int, target: int, move: int) -> int:
         """AbilityBattleEffects ABILITYEFFECT_ON_DAMAGE for the target's
@@ -1482,6 +1642,40 @@ class Battle:
         stage = min(crit_stage_of(a, move), len(CRITICAL_HIT_CHANCE) - 1)
         return self.rng.next() % CRITICAL_HIT_CHANCE[stage] == 0
 
+    def _focus_band(self, target: int, dealt: int) -> tuple[int, bool]:
+        """Cmd_adjustnormaldamage's Focus Band, after the random multiplier:
+        the holder draws Random() % 100 and, below holdEffectParam, hangs on
+        if the hit would faint it (gBattleMoveDamage becomes hp - 1 and
+        MOVE_RESULT_FOE_HUNG_ON is set). No False Swipe or Endure is ported."""
+        hold, param = hold_effect(self.active[target].mon.held_item)
+        if hold != "FOCUS_BAND" or not self.rng.next() % 100 < param:
+            return dealt, False
+        if self.active[target].mon.hp <= dealt:
+            self.result_flags |= MOVE_RESULT_FOE_HUNG_ON
+            return self.active[target].mon.hp - 1, True
+        return dealt, False
+
+    def _absorbing_ability(self, target: int, move: int) -> bool:
+        """battle_util.c AbilityBattleEffects ABILITYEFFECT_ABSORBING, reached
+        from Cmd_accuracycheck -> JumpIfMoveFailed after the move hits:
+        Flash Fire absorbs a Fire move unless the holder is frozen, setting
+        RESOURCE_FLAG_FLASH_FIRE the first time (the boost message) or saying
+        the move is ineffective. The move ends (PP spent, attack string
+        printed, then BattleScript_MoveEnd). Volt/Water Absorb cannot arise
+        (their abilities are not in PORTED_ABILITIES)."""
+        bm = self.active[target]
+        if (bm.ability != ABILITY["FLASH_FIRE"] or MOVES[move]["type_id"] != TYPE_IDS["FIRE"]
+                or bm.status1 & STATUS1_FREEZE):
+            return False
+        self._record_ability(target)
+        name = self.name_with_prefix(target)
+        if not bm.flash_fire:
+            bm.flash_fire = True
+            self.say(f"{name}'s {_ability_text(bm.ability)}\nraised its FIRE power!")
+        else:
+            self.say(f"{name}'s {_ability_text(bm.ability)}\nmade {MOVES[move]['name']} ineffective!")
+        return True
+
     def _effect_hit(self, attacker: int, target: int, move: int, slot: int | None,
                     move_effect: int) -> None:
         """data/battle_scripts_1.s BattleScript_EffectHit (and EffectRecoil for
@@ -1494,16 +1688,21 @@ class Battle:
             self.say(f"{self.name_with_prefix(attacker)}'s attack missed!")
             self.result_flags |= MOVE_RESULT_MISSED
             return
+        if self._absorbing_ability(target, move):
+            self._attack_string(attacker, move, slot)
+            return
         self._attack_string(attacker, move, slot)
         crit = self._crit(attacker, target, move)
         roll = self.rng.next() % 16
         stages = damage_stages(a, d, move, crit=crit, roll=roll,
-                               badges=self.badges if attacker == 0 else frozenset())
-        flags = stages["flags"]
+                               badges=self.badges if attacker == 0 else frozenset(),
+                               mud_sport=any(self.mud_sport), water_sport=any(self.water_sport))
+        dealt, hung_on = self._focus_band(target, stages["final"])
+        flags = stages["flags"] | (MOVE_RESULT_FOE_HUNG_ON if hung_on else 0)
         self.result_flags |= flags
         hp_dealt = 0
         if not flags & MOVE_RESULT_NO_EFFECT:
-            hp_dealt = min(d.mon.hp, stages["final"])
+            hp_dealt = min(d.mon.hp, dealt)
             d.mon.hp -= hp_dealt
             if not is_type_physical(MOVES[move]["type_id"]):
                 self.special_dmg[target] = hp_dealt  # Cmd_datahpupdate: gSpecialStatuses
@@ -1532,16 +1731,21 @@ class Battle:
             self.say(f"{self.name_with_prefix(attacker)}'s attack missed!")
             self.result_flags |= MOVE_RESULT_MISSED
             return
+        if self._absorbing_ability(target, move):
+            self._attack_string(attacker, move, slot)
+            return
         self._attack_string(attacker, move, slot)
         crit = self._crit(attacker, target, move)
         roll = self.rng.next() % 16
         stages = damage_stages(a, d, move, crit=crit, roll=roll,
-                               badges=self.badges if attacker == 0 else frozenset())
-        flags = stages["flags"]
+                               badges=self.badges if attacker == 0 else frozenset(),
+                               mud_sport=any(self.mud_sport), water_sport=any(self.water_sport))
+        dealt, hung_on = self._focus_band(target, stages["final"])
+        flags = stages["flags"] | (MOVE_RESULT_FOE_HUNG_ON if hung_on else 0)
         self.result_flags |= flags
         hp_dealt = 0
         if not flags & MOVE_RESULT_NO_EFFECT:
-            hp_dealt = min(d.mon.hp, stages["final"])
+            hp_dealt = min(d.mon.hp, dealt)
             d.mon.hp -= hp_dealt
             if not is_type_physical(MOVES[move]["type_id"]):
                 self.special_dmg[target] = hp_dealt
@@ -1584,6 +1788,9 @@ class Battle:
             return "It's not very effective…"
         if rest & MOVE_RESULT_DOESNT_AFFECT_FOE:
             return f"It doesn't affect {self.name_with_prefix(target)}…"
+        if rest & MOVE_RESULT_FOE_HUNG_ON:
+            return (f"{self.name_with_prefix(target)} hung on\n"
+                    f"using its {ITEMS[self.active[target].mon.held_item]}!")
         if rest & MOVE_RESULT_FAILED:
             return "But it failed!"
         return ""
@@ -1866,6 +2073,98 @@ class Battle:
         bm.status2 |= STATUS2_FOCUS_ENERGY
         self.say(f"{self.name_with_prefix(attacker)} is getting pumped!")
 
+    def _effect_foresight(self, attacker: int, target: int, move: int, slot: int | None) -> None:
+        """BattleScript_EffectForesight: accuracycheck (a miss runs
+        BattleScript_PrintMoveMissed: attackstring, ppreduce, miss),
+        attackstring, ppreduce, setforesight (STATUS2_FORESIGHT on the
+        target; its evasion is ignored from then on), the identified text."""
+        if not self._accuracy_hits(attacker, target, move):
+            self._attack_string(attacker, move, slot)
+            self.say(f"{self.name_with_prefix(attacker)}'s attack missed!")
+            self.result_flags |= MOVE_RESULT_MISSED
+            return
+        self._attack_string(attacker, move, slot)
+        self.active[target].status2 |= STATUS2_FORESIGHT
+        self.say(f"{self.name_with_prefix(attacker)} identified\n"
+                 f"{self.name_with_prefix(target)}!")
+
+    def _effect_multi_hit(self, attacker: int, target: int, move: int, slot: int | None) -> None:
+        """data/battle_scripts_1.s BattleScript_EffectMultiHit: accuracycheck
+        (a miss runs BattleScript_PrintMoveMissed: attackstring, ppreduce,
+        miss), attackstring, ppreduce, setmultihitcounter (Random() & 3: 0 or
+        1 give 2 or 3 hits, 2 or 3 draw again for 2-5), then the hit loop: per
+        hit movevaluescleanup, critcalc, damagecalc, typecalc,
+        adjustnormaldamage (Focus Band), datahpupdate, critmessage and a full
+        moveend (moveendto MOVEEND_NEXT_TARGET), then decrementmultihit; a
+        fainted attacker or target, sleep, or a type immunity ends the loop.
+        Then resultmessage, "Hit N time(s)!" unless no effect,
+        seteffectwithchance (always draws), tryfaintmon and the trailing
+        partial moveend."""
+        a, d = self.active[attacker], self.active[target]
+        if not self._accuracy_hits(attacker, target, move):
+            self._attack_string(attacker, move, slot)
+            self.say(f"{self.name_with_prefix(attacker)}'s attack missed!")
+            self.result_flags |= MOVE_RESULT_MISSED
+            return
+        self._attack_string(attacker, move, slot)
+        count = self.rng.next() & 3
+        if count > 1:
+            count = (self.rng.next() & 3) + 2
+        else:
+            count += 2
+        hits = 0
+        while True:
+            if a.mon.hp == 0 or d.mon.hp == 0 or a.status1 & STATUS1_SLEEP:
+                break
+            self.result_flags = 0  # movevaluescleanup
+            crit = self._crit(attacker, target, move)
+            roll = self.rng.next() % 16
+            stages = damage_stages(a, d, move, crit=crit, roll=roll,
+                                   badges=self.badges if attacker == 0 else frozenset(),
+                                   mud_sport=any(self.mud_sport), water_sport=any(self.water_sport))
+            dealt, hung_on = self._focus_band(target, stages["final"])
+            flags = stages["flags"] | (MOVE_RESULT_FOE_HUNG_ON if hung_on else 0)
+            self.result_flags |= flags
+            if flags & MOVE_RESULT_NO_EFFECT:  # jumpifmovehadnoeffect
+                break
+            hp_dealt = min(d.mon.hp, dealt)
+            d.mon.hp -= hp_dealt
+            if not is_type_physical(MOVES[move]["type_id"]):
+                self.special_dmg[target] = hp_dealt
+            else:
+                self.physical_dmg[target] = hp_dealt
+            hits += 1
+            if crit:
+                self.say("A critical hit!")
+            self._move_end(attacker, target, move)
+            count -= 1
+            if count == 0:
+                break
+        result = self._result_message(self.result_flags, target)
+        if result:
+            self.say(result)
+        if not self.result_flags & MOVE_RESULT_NO_EFFECT:
+            self.say(f"Hit {hits} time(s)!")
+        self._set_effect_with_chance(attacker, target, move, 0, self.result_flags, 0)
+        self._try_faint(target)
+        self._move_end(attacker, target, move, tail=True)
+        self.move_end_done = True
+
+    def _effect_sport(self, attacker: int, move: int, slot: int | None, kind: str) -> None:
+        """BattleScript_EffectMudSport / EffectWaterSport (they share one
+        body): attackstring, ppreduce, settypebasedhalvers (the battler's
+        STATUS3_MUDSPORT or WATERSPORT bit; ButItFailed when already set),
+        then the table message: "Electricity's power was weakened!" or
+        "Fire's power was weakened!"."""
+        self._attack_string(attacker, move, slot)
+        sports = self.mud_sport if kind == "mud" else self.water_sport
+        if sports[attacker]:
+            self.say("But it failed!")
+            return
+        sports[attacker] = True
+        self.say("Electricity's power was\nweakened!" if kind == "mud"
+                 else "Fire's power was\nweakened!")
+
     def _effect_stat_up(self, attacker: int, move: int, slot: int | None, stat: int,
                         change: int) -> None:
         """BattleScript_EffectStatUp (and EffectDefenseCurl): no accuracy check."""
@@ -1902,6 +2201,8 @@ class Battle:
                 self.player_fainted = True  # HITMARKER_PLAYER_FAINTED
             bm.status1 = 0
             self._emit_status(battler)
+            bm.flash_fire = False  # FaintClearSetData clears the resource flags
+            self.mud_sport[battler] = self.water_sport[battler] = False  # and gStatuses3
             self._clear_last_moves(battler)
             self.say(f"{self.name_with_prefix(battler)} fainted!")
 
@@ -1980,6 +2281,9 @@ class Battle:
             if not self.sent_in & (1 << index) or mon.level == MAX_LEVEL or not mon.hp:
                 continue
             gained = share
+            hold, _ = hold_effect(mon.held_item)
+            if hold == "LUCKY_EGG":
+                gained = gained * 150 // 100
             if self.trainer:
                 gained = gained * 150 // 100
             if gained > 0x7FFF:
@@ -2061,7 +2365,8 @@ def accuracy_calc(move: int, buff: int, attacker_ability: int) -> int:
 
 
 def crit_stage_of(attacker: BattleMon, move: int) -> int:
-    """Cmd_critcalc's critChance before clamping (no held items)."""
+    """Cmd_critcalc's critChance before clamping (Scope Lens and Lucky Punch
+    are held items no species here holds)."""
     effect = MOVES[move]["effect"]
     return (2 * bool(attacker.status2 & STATUS2_FOCUS_ENERGY)
             + (effect == "EFFECT_HIGH_CRITICAL") + (effect == "EFFECT_SKY_ATTACK")
@@ -2074,7 +2379,7 @@ MAX_PER_STAT_EVS = 255
 
 
 def mon_gain_evs(mon: Mon, defeated_species: int) -> None:
-    """pokemon.c MonGainEVs (no Macho Brace: held items are refused). A Mon
+    """pokemon.c MonGainEVs (no Macho Brace: no species here holds one). A Mon
     has no Pokérus (CheckPartyHasHadPokerus doubles the EVs): FireRed never
     infects a mon (RandomlyGivePartyPokerus and PartySpreadPokerus are
     stubs), so only a mon that caught it in another game could have it, and
@@ -2097,8 +2402,8 @@ def mon_gain_evs(mon: Mon, defeated_species: int) -> None:
 
 class WildBattle(Battle):
     """A wild battle. The constructor runs what the game does before the first
-    action menu: SetWildMonHeldItem's Random() % 100 (a held item is refused),
-    then TryDoEventsBeforeFirstTurn. `resume=True` starts at the action menu of
+    action menu: SetWildMonHeldItem's Random() % 100, then
+    TryDoEventsBeforeFirstTurn. `resume=True` starts at the action menu of
     a battle already under way (for checks from saved states)."""
 
     def __init__(self, player: list[Mon], enemy: Mon, bag: dict[int, int], rng, **kwargs) -> None:
@@ -2108,15 +2413,16 @@ class WildBattle(Battle):
 
     @staticmethod
     def _wild_held_item(enemy: Mon, rng) -> None:
-        """pokemon.c SetWildMonHeldItem."""
+        """pokemon.c SetWildMonHeldItem (a wild, non-PokeDude, non-legendary
+        battle): one Random() % 100, then common == rare gives that item, else
+        > 44 common and > 94 rare. An item whose effect is not ported is
+        refused by check_supported when the battle is built."""
         rnd = rng.next() % 100
         common, rare = SPECIES[enemy.species]["held_items"]
         if common == rare:
             enemy.held_item = common
         elif rnd > 44:
             enemy.held_item = common if rnd <= 94 else rare
-        if enemy.held_item:
-            raise Refused(f"wild {enemy.name} holds item {enemy.held_item}; held items are not ported")
 
     def _run(self, resume: bool):
         if not resume:
@@ -2413,7 +2719,8 @@ class TrainerBattle(Battle):
     def _ai_damage(self, move: int, simulated_rng: int) -> int:
         """AI_CalcDmg + TypeCalc, times simulatedRNG / 100, at least 1."""
         a, t = self.active[1], self.active[0]
-        damage = base_damage(a, t, move, crit=False, badges=self.badges)
+        damage = base_damage(a, t, move, crit=False, badges=self.badges,
+                             mud_sport=any(self.mud_sport), water_sport=any(self.water_sport))
         damage, _ = type_calc(damage, a, t, move)
         return max(1, damage * simulated_rng // 100)
 
@@ -2457,20 +2764,23 @@ class TrainerBattle(Battle):
     def _ai_should_switch(self) -> int | None:
         """ShouldSwitch for a single battle. Wrapping, Ingrain, Shadow Tag,
         Arena Trap, Magnet Pull, Perish Song and Wonder Guard cannot arise
-        from what is ported; the absorbing abilities and a sleeping Natural
-        Cure holder (ShouldSwitchIfNaturalCure) are refused."""
+        from what is ported; a sleeping Natural Cure holder (ShouldSwitchIf
+        NaturalCure) is refused."""
         available = [i for i, mon in enumerate(self.enemy_party)
                      if mon.hp and i != self.active_index[1]]
         if not available:
             return None
-        # FindMonThatAbsorbsOpponentsMove: draws only when a super-effective move exists.
+        # FindMonThatAbsorbsOpponentsMove: only when no super-effective move
+        # exists (a draw), after the last landed move; one Random() & 1 per
+        # candidate with the absorbing ability (the mon is switched in).
         if not (self._ai_has_super_effective(no_rng=True) and self.rng.next() % 3):
             landed = self.last_landed[1]
             if landed not in (0, MOVE_UNAVAILABLE) and MOVES[landed]["power"]:
                 absorbing = ABSORBING_ABILITY.get(MOVES[landed]["type_id"])
-                if absorbing is not None and any(self.enemy_party[i].ability == absorbing
-                                                 for i in available):
-                    raise Refused("absorbing abilities are not ported")
+                if absorbing is not None and self.active[1].ability != absorbing:
+                    for index in available:
+                        if self.enemy_party[index].ability == absorbing and self.rng.next() & 1:
+                            return index
         bm = self.active[1]
         if (bm.status1 & STATUS1_SLEEP and bm.ability == ABILITY["NATURAL_CURE"]
                 and bm.mon.hp >= bm.mon.stats["max_hp"] // 2):
