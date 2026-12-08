@@ -23,7 +23,10 @@ Checks:
   proved by sim_battle_check). A case passes when at least one seed follows
   the real flow and none mismatches. Only the recorded call list is compared:
   the oracle continuation the check used to append is ordinary random play
-  whose call count differs by seed, so it can never match exactly.
+  whose call count differs by seed, so it can never match exactly. Since the
+  battle yes/no box reads as ``choice`` (state.classify), the fight, switch,
+  run and use_item calls made at it are compared as the game's answers,
+  refusals included; the choice flows themselves are sim_faint_switch_check's.
 - unit: sim-only cases (no emulator): both mons fainting in one turn asks
   no SHIFT question (HITMARKER_PLAYER_FAINTED), and the party screen
   refuses TrySwitchInPokemon's egg, already-selected, ability-prevented and
@@ -36,8 +39,9 @@ Checks:
   answer that leaves the box, whose text then types over the next frames.
 - sweep (entry_sweep): the opening A, a D-pad press and two As, the D-pad
   press at every second frame from 30 to 98 after the opening A.
-- controls: three red controls (the box opens on NO, the party shown in the
-  save order, the screen opening 4 frames late) must each fail something.
+- controls: four red controls (the box opens on NO, the party shown in the
+  save order, the screen opening 4 frames late, close_menu reading at the
+  old 120-frame wait) must each fail something.
 """
 
 from __future__ import annotations
@@ -294,6 +298,13 @@ CASES = {
                          ["fight(1)", "wait", "switch(2)", "switch(2)"]),
     "trainer_shift_six": ("trainer(enemy_hp=1, bench=5)",
                           ["fight(1)", "wait", "switch(5)"]),
+    # close_menu on the SHIFT screen: B cancels, and the next read must be the
+    # reshown battle screen, not a frame inside its 167-frame close. Raw keys
+    # open the screen (the box's A is YES), so this case does not depend on
+    # the "Use next POKéMON?" reading.
+    "trainer_shift_close": ("trainer(enemy_hp=1)",
+                            ["fight(1)", "wait", "a", "wait", "a", "wait",
+                             "close_menu()"]),
 }
 # Only the recorded call list is compared. After it the check would play on
 # with the oracle (fight/advance), but that continuation is ordinary random
@@ -779,6 +790,15 @@ def broken_timing():
     return lambda: screens.ENTRIES.update(original)
 
 
+def broken_close_wait():
+    """close_menu's old wait: a read 120 frames after B, inside the SHIFT
+    screen's 167-frame close (the simulator refuses it)."""
+    from pokellmon import tools as tools_module
+    original = tools_module.PARTY_CLOSE_WAIT
+    tools_module.PARTY_CLOSE_WAIT = 120
+    return lambda: setattr(tools_module, "PARTY_CLOSE_WAIT", original)
+
+
 def _later(value):
     if isinstance(value, dict):
         return {key: _later(item) for key, item in value.items()}
@@ -789,7 +809,8 @@ def _later(value):
 
 CONTROLS = {"yes/no cursor starts on NO": broken_cursor,
             "party shown in the save order": broken_order,
-            "party screen opens 4 frames late": broken_timing}
+            "party screen opens 4 frames late": broken_timing,
+            "close_menu reads 120 frames after B": broken_close_wait}
 
 
 def failing(summary: dict) -> list[str]:

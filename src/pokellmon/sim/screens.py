@@ -74,13 +74,13 @@ ENTRIES: dict[str, Entry] = {
         flip=25,
         visible={2: (48, 48), 3: (50, 50), 4: (53, 53), 5: (55, 55), 6: (57, 57)},
         accept={2: (62, 62), 3: (64, 64), 4: (67, 67), 5: (69, 69), 6: (71, 71)},
-        pre=("battle_menu", 1, "keep", 1), pre_from=0, comm=1, page=1, text="keep"),
+        pre=("choice", 1, "keep", 1), pre_from=0, comm=1, page=1, text="keep"),
     # YES to the trainer's "Will X change POKéMON?" (action CHOOSE_MON).
     "yes_shift": Entry(
         flip=26,
         visible={2: (45, 46), 3: (47, 48), 4: (49, 49), 5: (51, 51), 6: (53, 53)},
         accept={2: (59, 60), 3: (62, 62), 4: (63, 63), 5: (65, 65), 6: (67, 67)},
-        pre=("battle_menu", 1, "keep", 2), pre_from=0, comm=1, page=2, text="keep"),
+        pre=("choice", 1, "keep", 2), pre_from=0, comm=1, page=2, text="keep"),
     # The last text page after the player's mon fainted in a trainer battle:
     # the party screen opens by itself (SEND_OUT).
     "forced_trainer": Entry(
