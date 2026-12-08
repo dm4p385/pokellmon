@@ -87,6 +87,36 @@ DOOR_EXIT_STEP = {MB_WARP_DOOR: "down"}
 # frames after the A press that opened it, in states/conformance).
 TEXT_FRAMES_PER_CHAR = 4
 TEXT_START_FRAMES = 4
+# Battle text uses the same printer and speed through BattlePutTextOnWindow
+# (battle_message.c: GetTextSpeedSetting() for B_WIN_MSG, canABSpeedUpPrint
+# TRUE). The first character of a message appears when its battle script
+# command starts the printer; a page break (\p: RENDER_STATE_WAIT) takes an A
+# or B, and the next page's first character comes the frame after the press.
+BATTLE_TEXT_SPEED = TEXT_FRAMES_PER_CHAR
+# Frames from a finished message to the next message's first character,
+# measured on the emulator (spike/sim_faint_check.py's frame trace of the
+# SHIFT flow): the battle script runs the commands between two prints (waits,
+# health-bar, faint and exp animations) first. Keyed by the message's class;
+# a message not in the table uses the battle script's plain command gap.
+BATTLE_HOLD_DEFAULT = 8
+BATTLE_HOLDS = {"used": 93, "effective": 150, "fainted": 13, "exp": 108,
+                "cantescape": 24, "flee": 100}
+
+
+def _hold_class(text: str) -> str:
+    if text.startswith(("It's not very effective", "It's super effective")):
+        return "effective"
+    if " used" in text:
+        return "used"
+    if "fainted!" in text:
+        return "fainted"
+    if "EXP. Points!" in text:
+        return "exp"
+    if text.startswith("Can't escape"):
+        return "cantescape"
+    if "Got away safely" in text or "fled\nusing" in text:
+        return "flee"
+    return ""
 # Object events load within this many tiles of the player and unload
 # beyond it (pret TrySpawnObjectEvents, RemoveObjectEventIfOutsideView: the
 # camera position minus 2 to plus MAP_OFFSET_W + 2 across and 0 to
@@ -304,6 +334,51 @@ class Page:
             elif frame in new:
                 sped, due = True, frame + 1
         return shown, None
+
+
+def battle_printer(text: str, started: int, presses: list[tuple[int, int]],
+                   now: int) -> tuple[int, int | None]:
+    """pret src/text.c RenderText for one battle message page: the characters
+    shown at frame ``now`` and the frame the printer finished the page (None
+    while it types).
+
+    In RENDER_STATE_HANDLE_CHAR a character prints when the delay counter is
+    spent (textSpeed frames, 4 at MID) and sets it again; a newly pressed A or
+    B (canABSpeedUpPrint) empties it, and while A or B is held after that every
+    frame prints. A newline is RENDER_REPEAT: it prints no glyph and takes no
+    frame of its own. A page break (\\p) is RENDER_STATE_WAIT: the page is
+    done, waiting for A or B."""
+    new = {start for start, _length in presses}
+    held: set[int] = set()
+    for start, length in presses:
+        held.update(range(start, start + length))
+    shown, due, sped = 0, started, False
+    for frame in range(started, now + 1):
+        if shown == len(text):
+            return shown, due
+        if frame >= due or sped and frame in held:
+            while shown < len(text):
+                char = text[shown]
+                shown += 1
+                if char != "\n":
+                    break
+            due = frame + BATTLE_TEXT_SPEED
+        elif frame in new:
+            sped, due = True, frame + 1
+    return shown, None
+
+
+@dataclass
+class BattlePage:
+    """One page of a battle message being typed: its text (one page, no page
+    break), the frame the printer started it and the A/B taps since."""
+
+    text: str
+    started: int
+    presses: list[tuple[int, int]] = field(default_factory=list)
+
+    def progress(self, now: int) -> tuple[int, int | None]:
+        return battle_printer(self.text, self.started, self.presses, now)
 
 
 @dataclass
@@ -546,6 +621,15 @@ class SimGame:
         self.battle = None
         self.battle_lines: list[str] = []
         self.battle_ui = "text"
+        # The battle message printer (pret text.c RenderText): the pages of
+        # the line being printed (split at \p), which one shows (1-based),
+        # the page itself (started frame and A/B taps), the frame the next
+        # line starts by itself, and whether a page break waits for A/B.
+        self.battle_pages: list[str] = []
+        self.battle_page: BattlePage | None = None
+        self.battle_page_no = 1
+        self.battle_next_at: int | None = None
+        self.battle_waiting = False
         self.action_cursor = (0, 0)
         self.move_cursor = 0
         self.battle_person = None
@@ -770,18 +854,27 @@ class SimGame:
             self.battle_ui = self.closing_next
         ui = self.battle_ui
         situation, comm = BATTLE_SITUATIONS.get(ui), BATTLE_COMMUNICATION.get(ui)
-        callback2, party, page = BATTLE_CALLBACK2, None, 1
+        callback2, party, page, ready = BATTLE_CALLBACK2, None, 1, True
         if ui == "text":
-            text = self.battle_lines[0]
+            self._battle_text_update(self.frames)
+            text = None
+            if self.battle_page is not None:
+                shown, done = self.battle_page.progress(self.frames)
+                text = self.battle_page.text[:shown].strip() or None
+                page, ready = self.battle_page_no, done is not None
             answered = len(self.battle_lines) <= self.menu_tail
-            situation = "battle_menu" if answered else "battle"
-            comm = ANSWER_COMM if answered else self.line_comm
-            page = 2 if self.battle.prompt == "shift" \
-                and len(self.battle_lines) == 1 else 1
+            # The prompt's own message is the last line; before it prints,
+            # the battle text still shows as battle (the generator has
+            # already set `prompt`, but its box is not up yet).
+            prompt = (self.battle.prompt in ("next", "shift")
+                      and len(self.battle_lines) == 1)
+            situation = "battle_menu" if answered or prompt else "battle"
+            comm = ANSWER_COMM if answered or prompt else self.line_comm
         elif ui == "yesno":
-            text = self.battle_lines[0]
+            text = self.battle_pages[-1] if self.battle_pages \
+                else self.battle_lines[0]
             situation, comm = "battle_menu", ANSWER_COMM
-            page = 2 if self.battle.prompt == "shift" else 1
+            page = len(self.battle_pages) or 1
         elif ui == "action":
             text = f"What will\n{self.battle.active[0].mon.name} do?"
         elif ui == "party":
@@ -807,7 +900,7 @@ class SimGame:
             # buffer: _visible_page finds the printer outside it (invalid).
             "text_valid": (text is not None and ui != "action")
                           or ui == "party",
-            "text_ready": True,
+            "text_ready": ready,
         }
         if self.battle.outcome == "ran":  # set when the escape resolves
             screen["battle_outcome"] = OUTCOME_CODES["ran"]
@@ -1148,6 +1241,8 @@ class SimGame:
             warp, _ = self.pending_warp
             self.pending_warp = None
             self._warp(warp)
+        if self.battle is not None:
+            self._battle_text_update(self.frames)
         page = self.page
         done = page.printer(self.frames)[1] if page is not None \
             and page.fanfare else None
@@ -1433,6 +1528,8 @@ class SimGame:
         self.battle_outcome = 0
         self.battle_lines = list(battle.opening_lines)
         self.battle_ui = "text"
+        self.battle_page, self.battle_pages = None, []
+        self.battle_next_at, self.battle_waiting = None, False
         self.action_cursor, self.move_cursor = (0, 0), 0
         self.screen, self.menu_tail, self.line_comm = None, 0, 4
         # BufferBattlePartyCurrentOrder: the active mon first, the rest in
@@ -1477,19 +1574,104 @@ class SimGame:
 
     def _lines_changed(self, now: int) -> None:
         """The battle's text lines changed (a turn's lines, or one
-        acknowledged): the last line of "Use next POKéMON?" or the SHIFT
-        question shows its yes/no box; with no line left the forced party
-        screen opens, or the battle's next menu (or end) follows."""
+        acknowledged): the next line starts printing; with no line left the
+        forced party screen opens, or the battle's next menu (or end)
+        follows once the printer has run out."""
         battle = self.battle
         if self.battle_lines:
-            if battle.prompt in ("next", "shift") and len(self.battle_lines) == 1:
-                self.battle_ui, self.yesno_cursor = "yesno", 0
+            if self.battle_page is None and self.battle_next_at is None:
+                self._battle_start_line(now)
             return
         if battle.outcome is None and battle.prompt == "send_out":
             self._open_party("forced_trainer" if battle.trainer
                              else "forced_wild", "send_out", now, None)
             return
         self._battle_text_done()
+
+    # -- battle text printing (pret src/text.c RenderText) -------------------
+
+    def _battle_start_line(self, now: int) -> None:
+        """Start printing ``battle_lines[0]`` at frame ``now`` (its first
+        page's first character)."""
+        self.battle_pages = self.battle_lines[0].split("\\p")
+        self.battle_page_no = 1
+        self.battle_page = BattlePage(self.battle_pages[0], now)
+        self.battle_waiting = False
+
+    def _battle_hold(self, finished: str) -> int:
+        """Frames from a message's last page finishing to the next message's
+        first character, measured on the emulator (sim_faint_check's trace):
+        the battle script runs the next commands (waits, animations) before
+        it prints again. A message that ends waiting for A starts after the
+        press instead (``battle_waiting``)."""
+        return BATTLE_HOLDS.get(_hold_class(finished), BATTLE_HOLD_DEFAULT)
+
+    def _battle_text_update(self, now: int) -> None:
+        """Advance the printer to frame ``now``: a page break waits for A/B;
+        a finished message starts the next one after its hold, or hands the
+        battle its next screen once the last one is done. A read made while
+        this runs (the screen it opens) does not advance it again."""
+        if self.battle is None or getattr(self, "_battle_updating", False):
+            return
+        self._battle_updating = True
+        try:
+            self._battle_text_progress(now)
+        finally:
+            self._battle_updating = False
+
+    def _battle_text_progress(self, now: int) -> None:
+        while True:
+            if self.battle_page is None:
+                if self.battle_next_at is not None and now >= self.battle_next_at:
+                    at, self.battle_next_at = self.battle_next_at, None
+                    self._battle_start_line(at)
+                    continue
+                return
+            _shown, done = self.battle_page.progress(now)
+            if done is None:
+                return
+            if self.battle_page_no < len(self.battle_pages):
+                self.battle_waiting = True  # RENDER_STATE_WAIT at \p
+                return
+            if self.battle_next_at is None:
+                if not self.battle_lines:  # the box answered a prompt
+                    return
+                self.battle_next_at = done + self._battle_hold(
+                    self.battle_lines[0])
+            if now < self.battle_next_at:
+                return
+            finished, self.battle_next_at = self.battle_next_at, None
+            self.battle_lines.pop(0)
+            self.battle_page = None
+            if not self.battle_lines:
+                if self.battle.prompt in ("next", "shift"):
+                    # yesnobox runs once the message has finished.
+                    self.battle_ui, self.yesno_cursor = "yesno", 0
+                    return
+                if self.battle.outcome is None and \
+                        self.battle.prompt == "send_out":
+                    self._open_party(
+                        "forced_trainer" if self.battle.trainer
+                        else "forced_wild", "send_out", finished, None)
+                    return
+                self._battle_text_done()
+                return
+            self._battle_start_line(finished)
+
+    def _battle_page_press(self, key: str, frames: int, now: int) -> None:
+        """A tap on the battle text: while the page types it speeds the
+        printer up (RenderText's JOY_NEW A/B); at a page break it turns to
+        the next page."""
+        if key not in ("a", "b") or self.battle_page is None:
+            return
+        _shown, done = self.battle_page.progress(now)
+        if done is None:
+            self.battle_page.presses.append((now, frames))
+        elif self.battle_waiting:
+            self.battle_page_no += 1
+            self.battle_page = BattlePage(
+                self.battle_pages[self.battle_page_no - 1], now + 1)
+            self.battle_waiting = False
 
     def _open_party(self, entry: str, action: str, now: int,
                     text: str | None) -> None:
@@ -1521,9 +1703,8 @@ class SimGame:
                     "modelled")
             self.battle_ui = self.closing_next
         if self.battle_ui == "text":
-            if key == "a":
-                self.battle_lines.pop(0)
-                self._lines_changed(now)
+            self._battle_text_update(now)
+            self._battle_page_press(key, frames, now)
             return
         if self.battle_ui == "yesno":
             if key == "up":
@@ -1537,7 +1718,7 @@ class SimGame:
                     self._open_party(
                         "yes_wild" if prompt == "next" else "yes_shift",
                         "send_out" if prompt == "next" else "choose", now,
-                        self.battle_lines[0])
+                        self.battle_pages[-1])
                 else:
                     self._battle_choose("run" if prompt == "next" else "keep",
                                         now, answered=True)
@@ -1602,9 +1783,13 @@ class SimGame:
             raise SimUnsupported(f"battle: {exc}") from exc
         self._sync_party()  # HP, PP and exp reach gPlayerParty in battle
         self.battle_ui = "text"
+        self.battle_page, self.battle_pages = None, []
+        self.battle_next_at, self.battle_waiting = None, False
         self.line_comm = comm
-        prompt = {"next": 1, "shift": 2}.get(self.battle.prompt, 0)
-        self.menu_tail = len(self.battle_lines) if answered else prompt
+        # After answering a prompt (or picking from the party screen) the
+        # lines that follow still read as battle_menu (comm 1); a move's own
+        # turn lines read as battle.
+        self.menu_tail = len(self.battle_lines) if answered else 0
         self._refuse_prompt()
         self._lines_changed(self.frames if now is None else now)
 

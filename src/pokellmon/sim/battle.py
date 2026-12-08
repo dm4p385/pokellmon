@@ -82,7 +82,7 @@ class Refused(ValueError):
 # sText_GotAwaySafely starts with {PLAY_SE SE_FLEE}; read_state's text shows
 # the control code's bytes as "ŒÙ " (measured on the emulator, both after RUN
 # and after NO to "Use next POKéMON?").
-GOT_AWAY = "ŒÙ Got away safely!"
+GOT_AWAY = "ŒÙ Got away safely!\\p"
 
 
 # ---------------------------------------------------------------------------
@@ -787,8 +787,10 @@ def max_pp(mon: Mon, slot: int) -> int:
     return base + base * ((mon.pp_bonuses >> (2 * slot)) & 3) // 5
 
 
-def check_supported(mon: Mon, *, player: bool) -> None:
-    """Refuse a mon that needs anything not ported."""
+def check_supported(mon: Mon, *, player: bool, moves: bool = True) -> None:
+    """Refuse a mon that needs anything not ported. ``moves`` False lets a
+    battle that will never use them start with an unported move in the moveset
+    (the move itself still refuses when used, ``_use_move``)."""
     if mon.species in HELD_OUT_SPECIES:
         raise Refused(f"{mon.name}: held-out species")
     if mon.held_item:
@@ -799,7 +801,7 @@ def check_supported(mon: Mon, *, player: bool) -> None:
     if mon.ability not in allowed:
         raise Refused(f"{mon.name}: ability {ABILITY_NAMES[mon.ability]} is not ported")
     for move in mon.moves:
-        if move not in learnable_moves():
+        if move not in learnable_moves() and moves:
             raise Refused(f"{mon.name}: move {MOVES[move]['name']} ({MOVES[move]['effect']}) is not ported")
     if player:
         for lv, move in LEARNSETS[mon.species]:
@@ -816,8 +818,7 @@ class Battle:
     Choice strings: "fight:<slot>", "fight:struggle", "item:<NAME>" (on the
     active mon) or "item:<NAME>:<party index>", "switch:<party index>", "run",
     "learn:<slot to forget>" / "learn:no", and "keep" / "switch:<index>" for a
-    SHIFT question (which is refused: its text typing is not ported). Party
-    indexes are positions in `player` (the list given).
+    SHIFT question. Party indexes are positions in `player` (the list given).
     """
 
     trainer = False
@@ -825,16 +826,17 @@ class Battle:
     def __init__(self, player: list[Mon], enemy_party: list[Mon], bag: dict[int, int], rng,
                  *, badges: frozenset[int] = frozenset(), player_name: str = "RED",
                  resume: bool = False, run_tries: int = 0,
-                 enemy_choice: int | str | None = None) -> None:
+                 enemy_choice: int | str | None = None,
+                 allow_unported_moves: bool = False) -> None:
         if resume and enemy_choice is None:
             raise ValueError("resume needs enemy_choice: the move slot the opponent already "
                              "chose (gBattleStruct->chosenMovePositions[1]) or 'struggle'")
         if not player or not enemy_party:
             raise ValueError("both sides need a mon")
         for mon in player:
-            check_supported(mon, player=True)
+            check_supported(mon, player=True, moves=not allow_unported_moves)
         for mon in enemy_party:
-            check_supported(mon, player=False)
+            check_supported(mon, player=False, moves=not allow_unported_moves)
         if resume and any(mon.status & STATUS1_TOXIC_POISON for mon in (player[0], enemy_party[0])):
             # gBattleMons[].status1 holds the toxic counter, the party copy does not.
             raise Refused("resuming a battle with a badly poisoned battler is not ported")
@@ -1162,7 +1164,7 @@ class Battle:
             self.outcome = "ran"
             self.say(self._flee_text())
         else:
-            self.say("Can't escape!")
+            self.say("Can't escape!\\p")
 
     def _flee_text(self) -> str:
         """HandleEndTurn_RanFromBattle: the text by gProtectStructs[].fleeType.
@@ -1172,7 +1174,7 @@ class Battle:
             # sText_PkmnFledUsing: {PLAY_SE SE_FLEE}{B_ATK_NAME_WITH_PREFIX}
             # fled\nusing {B_ATK_ABILITY}!
             return (f"ŒÙ {self.name_with_prefix(0)} fled\n"
-                    f"using {_ability_text(ABILITY['RUN_AWAY'])}!")
+                    f"using {_ability_text(ABILITY['RUN_AWAY'])}!\\p")
         return GOT_AWAY
 
     # -- items -------------------------------------------------------------------
@@ -1263,7 +1265,9 @@ class Battle:
         else:
             slot = int(arg)
             move = a.mon.moves[slot]
-        kind = PORTED_EFFECTS[_effect_of(move)]
+        kind = PORTED_EFFECTS.get(_effect_of(move))
+        if kind is None:  # only reachable with allow_unported_moves
+            raise Refused(f"{MOVES[move]['name']} ({_effect_of(move)}) is not ported")
         self.current_move = move
         self.result_flags = 0
         # Per-action state (HandleAction_UseMove, gSpecialStatuses, gHitMarker
@@ -1903,7 +1907,7 @@ class Battle:
             bm.status1 = 0
             self._emit_status(battler)
             self._clear_last_moves(battler)
-            self.say(f"{self.name_with_prefix(battler)} fainted!")
+            self.say(f"{self.name_with_prefix(battler)} fainted!\\p")
 
     def _fainted_mon_actions(self):
         """battle_util.c HandleFaintedMonActions: experience for each fainted
@@ -1952,7 +1956,7 @@ class Battle:
                 self.outcome = "ran"
                 self.say(self._flee_text())
                 return False
-            self.say("Can't escape!")
+            self.say("Can't escape!\\p")
             self.prompt = "send_out"
             answer = yield choices
             self.prompt = None
@@ -1984,7 +1988,7 @@ class Battle:
                 gained = gained * 150 // 100
             if gained > 0x7FFF:
                 raise Refused("experience above 32767 (s16 in Task_GiveExpToMon)")
-            self.say(f"{mon.name} gained {gained} EXP. Points!")
+            self.say(f"{mon.name} gained {gained} EXP. Points!\\p")
             mon_gain_evs(mon, foe.species)
             yield from self._give_exp(index, gained)
 
@@ -2186,8 +2190,8 @@ class TrainerBattle(Battle):
     nothing). Double battles and the first (Oak's lab) battle are not ported.
     `trainer_class` is the TRAINER_CLASS_* suffix (money), `class_name` the
     displayed class. `shift=True` is the SHIFT battle style (the game's
-    default): after the trainer's mon faints the real game may ask the SHIFT
-    question, which is refused (its text typing is not ported)."""
+    default): after the trainer's mon faints the game may ask the SHIFT
+    question (see `_replace_fainted`)."""
 
     trainer = True
 
@@ -2567,9 +2571,7 @@ class TrainerBattle(Battle):
     def _replace_fainted(self, battler: int):
         """BattleScript_HandleFaintedMon in a trainer battle: the player picks
         a mon (no "Use next POKéMON?"); the trainer's AI picks its next mon,
-        and in SHIFT style the player may switch first. The SHIFT question is
-        refused: its text types in the real game, which the simulator does not
-        model, so the box would be answered too early."""
+        and in SHIFT style the player may switch first."""
         if battler == 0:
             self.prompt = "send_out"
             answer = yield [f"switch:{i}" for i in self._switch_targets()]
@@ -2581,7 +2583,18 @@ class TrainerBattle(Battle):
         if self.shift and not self.player_fainted and self._switch_targets():
             # The SHIFT block: jumpifword HITMARKER_PLAYER_FAINTED,
             # jumpifbyte sBATTLE_STYLE, jumpifcantswitch all passed.
-            raise Refused("SHIFT question: battle text typing not ported")
+            # printstring STRINGID_ENEMYABOUTTOSWITCHPKMN (two pages, \p),
+            # then yesnobox: YES opens the party screen (the game layer),
+            # whose pick switches the player's mon first; NO keeps it.
+            self.say(f"{self._trainer_title()} is\n"
+                     f"about to use {self.enemy_party[index].name}."
+                     f"\\pWill {self.player_name} change\nPOKéMON?")
+            self.prompt = "shift"
+            answer = yield ["keep"] + [f"switch:{i}"
+                                       for i in self._switch_targets()]
+            self.prompt = None
+            if answer != "keep":
+                self._handle_switch(int(answer.partition(":")[2]))
         self._send_out(1, index)
         self._reset_player_fainted()
         return True

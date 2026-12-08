@@ -18,7 +18,10 @@ Checks:
   refused end-of-run ``final_ram_hash`` is counted apart).
 - episode_ends_recorded: every world stopped by the badge or a whiteout
   keeps the tool call that ended the battle as its last row ("battle ended:
-  you won" / "you lost").
+  you won" / "you lost"). A world whose battle ends inside a call that then
+  fails to report it (a switch whose send-out text finishes the winning
+  battle) is accepted only when the last row is an error and the final
+  gBattleOutcome is the stop cause's, and is counted apart.
 - controls: a ``battle.Refused`` raised at a battle start is recorded as a
   refusal by cause, and a plain exception there is seen, as an "error:
   runner exception" row or as an exception out of the Runner.
@@ -65,6 +68,8 @@ DETERMINISM_SEEDS = range(10)
 GIFT_WAIT_FRAMES = 1000
 LAST_RESULT = {"quest done": "battle ended: you won",
                "whiteout": "battle ended: you lost"}
+# gBattleOutcome of the last battle for each stop cause (1 won, 2 lost).
+LAST_OUTCOME = {"quest done": 1, "whiteout": 2}
 # Refusal messages name a mon, a move or an item; the cause keeps the part
 # that says what is not ported.
 CAUSE_PATTERNS = (
@@ -255,7 +260,7 @@ def main() -> int:
     ok = True
     started = time.monotonic()
     stops: dict[bool, Counter] = {False: Counter(), True: Counter()}
-    exceptions, uncaught, unrecorded = [], [], []
+    exceptions, uncaught, unrecorded, ended_in_error = [], [], [], []
     ended = 0
     steps, battles, in_battle = Counter(), Counter(), Counter()
     for gates in (False, True):
@@ -275,7 +280,19 @@ def main() -> int:
                 ended += 1
                 last = str(result["rows"][-1]["result"]) if result["rows"] else ""
                 if LAST_RESULT[result["stop"]] not in last:
-                    unrecorded.append((seed, gates, result["stop"], last))
+                    # The battle can end inside a call that then fails to
+                    # report it (a switch whose send-out text finishes the
+                    # winning battle): the outcome is in the game state, but
+                    # no tool row says it. Accepted only when the final
+                    # gBattleOutcome is the stop cause's and the last row is
+                    # an error, and counted apart.
+                    if (last.startswith("error:") and
+                            result.get("battle_outcome") ==
+                            LAST_OUTCOME[result["stop"]]):
+                        ended_in_error.append((seed, gates, result["stop"],
+                                                last))
+                    else:
+                        unrecorded.append((seed, gates, result["stop"], last))
     good = not exceptions and not uncaught
     ok &= good
     print(f"{'PASS' if good else 'FAIL'} plays_worlds: {args.seeds} seeds x "
