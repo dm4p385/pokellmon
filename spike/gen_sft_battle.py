@@ -30,6 +30,10 @@ battle. Output (git-ignored): states/sft/battle/scenarios/<seed>.jsonl (one
 line per decision, then one "battle" line; written to .tmp and renamed when
 the battle ends, so an interrupted battle is replayed).
 
+Study runs (docs/battle-key-potion-study.md) set SFT_BATTLE_KEY_DIR to a
+separate folder and SFT_BATTLE_KEY_VARIANT to one of KEY_VARIANTS; unset, the
+default key set and the v2 valuation are unchanged.
+
 IMPORTANT: battle executor turns may only become training data once the I2
 check (battle screens and text match the real game) passes. Until then this
 script exists to be built and tested on a small run only.
@@ -57,6 +61,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import functools
 import json
+import os
 import random
 import sys
 import time
@@ -92,7 +97,11 @@ TRAIN_ALL = OUT / "train_all.jsonl"
 TRAIN_ALL_META = OUT / "train_all_meta.jsonl"
 # The teacher-free key mode's own set (never mixed with the DeepSeek one).
 KEY_OUT = OUT / "key"
-KEY_SCENARIOS = KEY_OUT / "scenarios"
+# Study overrides (docs/battle-key-potion-study.md): a separate output folder
+# and a valuation variant, so a study run never touches the default key set.
+KEY_DIR = (Path(os.environ["SFT_BATTLE_KEY_DIR"])
+           if os.environ.get("SFT_BATTLE_KEY_DIR") else KEY_OUT)
+KEY_SCENARIOS = KEY_DIR / "scenarios"
 # Prompts keyed per battle. A battle's early turns are the varied ones (full
 # HP, fresh PP); later turns repeat the same menu, so four cover a battle and
 # keep the DeepSeek cost per scenario bounded.
@@ -395,6 +404,14 @@ def is_kept(record: dict) -> bool:
 KEY_DRAWS = 100   # from the variance study (docs/battle-key-v2.md)
 KEY_TOLERANCE = 0.25   # fought-HP fraction, among actions with as many wins
 KEY_MAX_DECISIONS = 8  # keyed decisions per battle in play-key
+# The potion study's variants (docs/battle-key-potion-study.md), chosen with
+# SFT_BATTLE_KEY_VARIANT; the default is the v2 key above, unchanged.
+# cost: a used item costs ITEM_COST of fought-HP fraction.
+# gate: an item may only be best when it wins by more than the margin.
+# heal: the HP an item restored is not counted.
+KEY_VARIANTS = ("v2", "cost", "gate", "heal")
+KEY_VARIANT = os.environ.get("SFT_BATTLE_KEY_VARIANT") or "v2"
+ITEM_COST = 0.5
 
 
 def key_offsets(draws: int = KEY_DRAWS) -> tuple[int, ...]:
@@ -409,11 +426,23 @@ def key_margin(draws: int = KEY_DRAWS) -> int:
     return max(1, round((draws / 2) ** 0.5))
 
 
+def item_heal(battle, action: str) -> tuple[int, int]:
+    """(party index, HP an item action restores), from the bag menu's own
+    numbers (``Battle._use_item``); (0, 0) for a non-item action."""
+    if not action.startswith("item:"):
+        return 0, 0
+    name, _, index = action.partition(":")[2].partition(":")
+    target = int(index) if index else battle.active_index[0]
+    amount = sim.HP_ITEMS[name]
+    missing = battle.party[target].stats["max_hp"] - battle.party[target].hp
+    return target, missing if amount == 255 else min(amount, missing)
+
+
 def draw_outcome(scenario: dict, prefix: list[str], action: str,
                  offset: int) -> dict:
     """Force ``action`` after ``prefix`` and ``offset`` idle draws, finish
     with the rule, and return the outcome, the HP fraction of the mons that
-    fought and the turns taken; or an error."""
+    fought, the fraction an item restored and the turns taken; or an error."""
     battle = build_battle(scenario)
     try:
         for choice in prefix:
@@ -421,6 +450,7 @@ def draw_outcome(scenario: dict, prefix: list[str], action: str,
         for _ in range(offset):
             battle.rng.next()
         fought = {battle.active_index[0]}
+        target, healed = item_heal(battle, action)
         battle.act(action)
         turns = 1
         while battle.outcome is None:
@@ -437,19 +467,25 @@ def draw_outcome(scenario: dict, prefix: list[str], action: str,
     hp = sum(battle.party[index].hp for index in fought)
     max_hp = sum(battle.party[index].stats["max_hp"] for index in fought)
     return {"outcome": battle.outcome,
-            "fought_hp": hp / max_hp if max_hp else 0.0, "turns": turns}
+            "fought_hp": hp / max_hp if max_hp else 0.0,
+            "healed": (healed / max_hp if max_hp and target in fought
+                       else 0.0), "turns": turns}
 
 
-def score_draws(taken: list[dict]) -> dict:
+def score_draws(taken: list[dict], variant: str = "v2") -> dict:
     """One action's N draws: wins first, then the fought-HP fraction on won
-    draws, then the turns a win took, then losses (a run is not a loss)."""
+    draws, then the turns a win took, then losses (a run is not a loss).
+    ``heal`` removes the HP an item restored from that fraction."""
     won = [d for d in taken if d["outcome"] in ("won", "caught")]
+    hp = ((sum(d["fought_hp"] for d in won) / len(won)) if won else 0.0)
+    if variant == "heal" and won:
+        hp = (sum(max(0.0, d["fought_hp"] - d["healed"]) for d in won)
+              / len(won))
     return {"draws": len(taken), "wins": len(won),
             "losses": sum(d["outcome"] == "lost" for d in taken),
             "runs": sum(d["outcome"] not in ("won", "caught", "lost")
                         for d in taken),
-            "hp": ((sum(d["fought_hp"] for d in won) / len(won))
-                   if won else 0.0),
+            "hp": hp,
             "turns": (sum(d["turns"] for d in won) / len(won)) if won else 0.0}
 
 
@@ -471,10 +507,15 @@ def clearly_worse(stats: dict, best: dict, margin: int) -> bool:
 
 
 def key_state_v2(scenario: dict, prefix: list[str],
-                 draws: int = KEY_DRAWS) -> dict:
+                 draws: int = KEY_DRAWS,
+                 variant: str = KEY_VARIANT) -> dict:
     """Every legal action scored over ``draws`` draws, ranked by ``rank_of``,
     with the actions the key cannot separate from the best (``acceptable``).
-    A draw the simulator cannot finish marks the state unsupported."""
+    A draw the simulator cannot finish marks the state unsupported.
+    ``variant`` changes the valuation only (docs/battle-key-potion-study.md).
+    """
+    if variant not in KEY_VARIANTS:
+        return {"unsupported": f"unknown variant {variant}"}
     battle = build_battle(scenario)
     try:
         for choice in prefix:
@@ -491,16 +532,24 @@ def key_state_v2(scenario: dict, prefix: list[str],
         if broken is not None:
             return {"unsupported": f"{action_id(action)}: {broken}"}
         name = action_id(action)
-        scores[name] = score_draws(taken)
+        scores[name] = score_draws(taken, variant)
+        if variant == "cost" and name.startswith("item:"):
+            scores[name]["hp"] = max(0.0, scores[name]["hp"] - ITEM_COST)
         positions[name] = position
     ranked = sorted(scores, key=lambda a: rank_of(scores[a], positions[a]),
                     reverse=True)
     best = ranked[0]
     margin = key_margin(draws)
+    if variant == "gate" and best.startswith("item:"):
+        others = [a for a in ranked if not a.startswith("item:")]
+        if others and (scores[best]["wins"] - scores[others[0]]["wins"]
+                       <= margin):
+            best = others[0]
     acceptable = [a for a in ranked
                   if not clearly_worse(scores[a], scores[best], margin)]
-    return {"draws": draws, "scores": scores, "rank": ranked, "best": best,
-            "margin": margin, "acceptable": sorted(acceptable),
+    return {"draws": draws, "variant": variant, "scores": scores,
+            "rank": ranked, "best": best, "margin": margin,
+            "acceptable": sorted(acceptable),
             "informative": len(acceptable) < len(ranked)}
 
 
@@ -1012,7 +1061,7 @@ def play_key_seed(seed: int, draws: int = KEY_DRAWS,
 
 
 def _play_key_job(seed: int) -> dict:
-    log_path = KEY_OUT / "logs" / f"{seed}.log"
+    log_path = KEY_DIR / "logs" / f"{seed}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w") as log_file:
         def log(line: str) -> None:
@@ -1270,8 +1319,9 @@ def report_key(workers: int = 1, draws: int = KEY_DRAWS) -> None:
     seeds = sorted(b["seed"] for b in battles)
     informative = sum(b.get("informative") or 0 for b in battles)
     keyed = sum(b.get("keyed") or 0 for b in battles)
-    print(f"KEY SET: {len(decisions)} written decisions from "
-          f"{len(battles)} battles (informative {informative}/{keyed} keyed)")
+    print(f"KEY SET ({KEY_VARIANT}, {KEY_DIR.name}): {len(decisions)} written "
+          f"decisions from {len(battles)} battles "
+          f"(informative {informative}/{keyed} keyed)")
     print("stop causes:", dict(Counter(
         b["stop"].split(" [")[0][:60] for b in battles).most_common()))
     print("action mix (labels):", dict(Counter(
