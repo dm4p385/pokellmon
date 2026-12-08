@@ -21,7 +21,10 @@ Checks:
   you won" / "you lost"). A world whose battle ends inside a call that then
   fails to report it (a switch whose send-out text finishes the winning
   battle) is accepted only when the last row is an error and the final
-  gBattleOutcome is the stop cause's, and is counted apart.
+  gBattleOutcome is the stop cause's, and is counted apart. A whiteout from
+  the field poison script is applied inside an ordinary successful call, and
+  the next input ends the episode, so that call being the last row is
+  accepted too, counted apart.
 - controls: a ``battle.Refused`` raised at a battle start is recorded as a
   refusal by cause, and a plain exception there is seen, as an "error:
   runner exception" row or as an exception out of the Runner.
@@ -260,7 +263,8 @@ def main() -> int:
     ok = True
     started = time.monotonic()
     stops: dict[bool, Counter] = {False: Counter(), True: Counter()}
-    exceptions, uncaught, unrecorded, ended_in_error = [], [], [], []
+    exceptions, uncaught, unrecorded = [], [], []
+    ended_in_error, ended_in_field = [], []
     ended = 0
     steps, battles, in_battle = Counter(), Counter(), Counter()
     for gates in (False, True):
@@ -291,6 +295,11 @@ def main() -> int:
                             LAST_OUTCOME[result["stop"]]):
                         ended_in_error.append((seed, gates, result["stop"],
                                                 last))
+                    elif result.get("field_whiteout") and last.startswith("ok:"):
+                        # The field poison script applies the whiteout inside
+                        # an ordinary call; the next input ends the episode,
+                        # so that call is the last row (counted apart).
+                        ended_in_field.append((seed, gates, last))
                     else:
                         unrecorded.append((seed, gates, result["stop"], last))
     good = not exceptions and not uncaught
@@ -324,6 +333,8 @@ def main() -> int:
     print(f"{'PASS' if good else 'FAIL'} episode_ends_recorded: {ended} worlds "
           f"ended by the badge or a whiteout, {len(unrecorded)} without the "
           "battle's last tool call as their last row"
+          f"; {len(ended_in_field)} field-poison whiteouts whose applying call "
+          "is the last row"
           + (f"; {unrecorded[:2]}" if unrecorded else ""))
 
     caught = controls()
