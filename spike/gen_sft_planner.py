@@ -61,7 +61,9 @@ from pokellmon.sim.runner import (ScriptedExecutor, SimRunner,  # noqa: E402
 from pokellmon.sim.worldgen import generate_world, register, unregister  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "states" / "sft" / "planner"
+# SFT_PLANNER_OUT and SFT_TEACHER (an eval_decisions arm) allow a dry run
+# with another teacher without touching the main data.
+OUT = Path(os.environ.get("SFT_PLANNER_OUT", ROOT / "states" / "sft" / "planner"))
 WORLDS = OUT / "worlds"
 # The main training set is the informative examples (the key separates the
 # labels, as eval v2 requires of its states); train_all.jsonl adds the
@@ -100,7 +102,7 @@ NAME_RESAMPLES = 3
 # the world stops: each such step presses nothing, and the runner's "no
 # target" trigger asks the planner again.
 NO_TARGET_STEPS = 3
-DEEPSEEK, DEEPSEEK_THINKING = ARMS["deepseek"]  # as eval v2's DeepSeek arm
+DEEPSEEK, DEEPSEEK_THINKING = ARMS[os.environ.get("SFT_TEACHER", "deepseek")]
 
 
 class ProviderFailed(BaseException):

@@ -32,6 +32,7 @@ DECISIONS = OUT / "decisions.jsonl"
 SERVING = ROOT / "scratch" / "serving"
 OPENCODE_DIR = Path(os.environ.get("EVAL_OPENCODE_DIR", "/tmp/pokellmon_oc"))
 DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
+SUBQ = "opencode-go/subq-savant-1.4-free"  # free on OpenCode Go
 DEEPSEEK_TIMEOUT = 300
 RUNS = ["v027_seed1", "v028_seed1", "v029_seed1_ABORTED", "v029_seed1",
         "v030_seed1_STOPPED", "v030_seed1"]
@@ -262,6 +263,7 @@ def qwen(prompt: str, role: str, thinking: bool) -> str:
 AGENT_CONFIG = {
     "$schema": "https://opencode.ai/config.json",
     "instructions": [],
+    "small_model": "opencode-go/deepseek-v4.1-flash",
     "agent": {"player": {"mode": "primary",
                          "description": "Answers one game prompt, no tools",
                          "prompt": "Follow the user's message exactly.",
@@ -271,15 +273,26 @@ AGENT_CONFIG = {
 
 
 def deepseek(prompt: str, role: str, thinking: bool) -> str:
+    return opencode_reply(prompt, DEEPSEEK)
+
+
+def subq(prompt: str, role: str, thinking: bool) -> str:
+    return opencode_reply(prompt, SUBQ)
+
+
+def opencode_reply(prompt: str, model: str) -> str:
     # An empty folder: opencode would read AGENTS.md or CLAUDE.md from the
     # project and hand the model our notes.
     OPENCODE_DIR.mkdir(parents=True, exist_ok=True)
-    (OPENCODE_DIR / "opencode.json").write_text(json.dumps(AGENT_CONFIG))
+    # The small model (titles, summaries) is the same model, so a free arm
+    # never spends on another one.
+    (OPENCODE_DIR / "opencode.json").write_text(
+        json.dumps(AGENT_CONFIG | {"small_model": model}))
     # Own process group: on a timeout, killing only the opencode launcher left
     # its child holding the pipe open, and communicate() waited forever.
     proc = subprocess.Popen(
         ["opencode", "run", "--standalone", "--archived", "--agent", "player",
-         "-m", DEEPSEEK, "--format", "json", prompt],
+         "-m", model, "--format", "json", prompt],
         cwd=OPENCODE_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, start_new_session=True)
     try:
@@ -302,7 +315,7 @@ def deepseek(prompt: str, role: str, thinking: bool) -> str:
 
 
 ARMS = {"qwen": (qwen, False), "qwen_think": (qwen, True),
-        "deepseek": (deepseek, True)}
+        "deepseek": (deepseek, True), "subq": (subq, True)}
 
 
 def run(arm: str, variant: str, samples: int, workers: int) -> None:
