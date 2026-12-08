@@ -166,3 +166,70 @@ transfer to the real game.
 2026-12-09: eval v2 and battle eval v2 are superseded for the reasons above.
 Their recorded numbers are kept unchanged in `STATUS.md` and the result
 files; they are not to be quoted as skill measures.
+
+## Amendment 1 (2026-12-09, before any 9B arm is scored on v3)
+
+Agreed with the user after reviewing E2 and E3. SubQ arms already scored are
+rescored or rerun under these rules; no threshold above changes.
+
+### Battles
+
+- **Solver key.** Battle key v2's continuation (`rule_battle` after one
+  forced action) cannot value two-step plans (status then a non-strongest
+  move, set up twice, switch to absorb) and favours early potions, because
+  only the forced action can heal. The best action and every action's value
+  now come from a **battle solver**: depth-limited search over the player's
+  own choices in the simulator, averaged over paired RNG draws, with leaf
+  playouts by the best of a fixed portfolio (greedy damage; heal at a third
+  of HP or less when a potion is left; status first then attack; set up then
+  attack). The E1 wrong-action test is unchanged, applied to the solver's
+  draws. The solver is accepted only when it (a) beats `rule_battle` and the
+  heal rule on whole held-out battles with a CI-separated win rate, and (b)
+  finds the expected line on a pre-written set of test battles (sleep then
+  attack against a stronger foe, a stat drop against a physical attacker,
+  paralysis against a faster foe, switching to a type advantage, no potion
+  that does not change the winner).
+- **Potion gate.** An item is never best, and never makes another action
+  wrong, through the HP tie-break: only through the wins test.
+- **Wasted items** are reported per arm: the share of replies that use an
+  item where a non-item action has at least the same win rate.
+- **E1** is rekeyed in the simulator from the real snapshots (the
+  `sim_battle_screen_check` construction, 97/97 states match the emulator),
+  since the solver runs in the simulator only. States the simulator refuses
+  are dropped and counted.
+- **E2** is rekeyed with the solver on the same 449 states (same prompts);
+  stored replies are rescored, no new calls.
+- **E5. Whole battles.** The arm plays every decision of held-out battles
+  (seeds 910000-910499). Metrics with paired CIs: win rate, fought-HP left,
+  items used per win, turns. Calibration arms: random, `rule_battle`, the
+  heal rule, the solver (ceiling). A **strategy split**: scenarios where the
+  solver wins at least 30 points more often than `rule_battle` (200 draws),
+  reported on its own.
+
+### Planner and executor
+
+- The model stays the executor in live runs (user, 2026-12-09). Planner
+  evals keep a scripted executor to isolate planning, and a full-agent
+  variant measures what the live game measures.
+- **E3** changes: **100 worlds** (900000-900099); the battle player is the
+  solver once accepted (`rule_battle` until then, named in every file);
+  episodes continue after a battle whiteout once that port is accepted (the
+  setting is named in every file); the explorer baseline leaves through an
+  unexplored exit when the map has nothing left, then picks at random;
+  refusals are reported per arm, and arms are also compared on the worlds
+  where neither was refused. Yes/no choices the scripted executor answers
+  are counted per arm.
+- **E3-full**: the same worlds (first 40), the model is planner and
+  executor, as in live runs. Same metrics, plus executor invalid-call and
+  off-target rates.
+- **E7. Executor decisions** (simulator, held-out worlds 900100-900199):
+  executor prompts sampled along scripted episodes; a reply is correct when
+  the harness accepts it and it makes progress on the current target (the
+  target is reached, or the walking distance to it on seen tiles drops, or
+  the dialogue/menu advances as the screen asks). Calibration: random valid
+  call, the scripted executor.
+- **E6. FireRed episodes** (real game, emulator): about 5 save states along
+  the early route, 4 RNG offsets each, plain and masked; the model plans for
+  40 decisions with the scripted executor and `rule_battle`; metric:
+  checkpoints reached (`docs/milestones.md`) with CIs. Live milestone runs
+  stay the end-to-end demonstration.
