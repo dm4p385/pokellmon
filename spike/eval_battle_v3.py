@@ -628,11 +628,11 @@ def arm_replies(arm: str, points: list[dict]) -> dict[str, list[str]]:
             by_id[row["id"]].append(row["reply"])
     stored = v2_replies(arm)
     for point in points:
-        if by_id[point["id"]] or not point.get("v2_id"):
+        if by_id.get(point["id"]) or not point.get("v2_id"):
             continue
         if point["v2_id"] in stored:
             by_id[point["id"]] = [row["reply"] for row in stored[point["v2_id"]]]
-    return by_id
+    return dict(by_id)
 
 
 def report() -> None:
