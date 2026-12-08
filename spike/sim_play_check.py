@@ -78,10 +78,10 @@ CAUSE_PATTERNS = (
 
 def cause_of(stop: str, last_situation: str = "") -> str:
     """The stop cause without the mon, map or tile it names. A scripted
-    policy that runs dry at the party screen met the harness's real dead
-    end: TOOL_SETS["party_menu"] is empty."""
+    policy that runs dry at the party screen stopped there (the harness
+    offers switch and close_menu on it)."""
     if stop == "stopped: policy exhausted" and last_situation == "party_menu":
-        return "dead end: the party screen offers the harness no tool"
+        return "stopped: policy exhausted at the party screen"
     if not stop.startswith("refused: "):
         return stop
     message = stop.removeprefix("refused: ")

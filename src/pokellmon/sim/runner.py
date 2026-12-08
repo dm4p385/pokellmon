@@ -263,6 +263,16 @@ class ScriptedExecutor(LLMPolicy):
             return ToolCall("type_name", [NICKNAME])
         if situation in ("battle_menu", "battle_moves"):
             return rule_battle(self, obs) or ToolCall("fight", [1])
+        if situation == "party_menu" and self.runner is not None:
+            game = getattr(self.runner.emu, "sim_game", None)
+            screen = getattr(game, "screen", None) if game is not None else None
+            if screen is not None and screen.action == "send_out":
+                # A faint forces a send-out: choose the first able mon after
+                # the active one (the screen lists the active mon first).
+                state = read_state(self.runner.emu)
+                for slot, mon in enumerate(state["party"], 1):
+                    if slot > 1 and mon["hp"] > 0:
+                        return ToolCall("switch", [slot])
         for tool in MENU_TOOLS:
             if tool in obs.tools:
                 return ToolCall(tool, [])

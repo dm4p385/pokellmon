@@ -137,6 +137,11 @@ class Observation:
                    history: list[str] | None = None,
                    loop_line: str = "", trail: str = "") -> "Observation":
         situation = state["situation"]
+        # The party screen's tools are for the in-battle screen; the field
+        # party menu (opened from the start menu) keeps none.
+        tools = TOOLS.get(situation, [])
+        if situation == "party_menu" and not state["in_battle"]:
+            tools = []
         party = []
         for mon in state["party"]:
             moves = " | ".join(
@@ -206,7 +211,7 @@ class Observation:
             subgoals=subgoals or [],
             plan=plan or [],
             situation=situation,
-            tools=TOOLS.get(situation, []),
+            tools=tools,
             location=location,
             position=(state["x"], state["y"]),
             party=party,

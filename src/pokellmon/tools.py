@@ -64,13 +64,31 @@ class Tools:
         return (left["species"], left["level"], left["max_hp"]) == (
             right["species"], right["level"], right["max_hp"])
 
-    def _settle_battle(self) -> dict:
-        """Advance battle text until the next menu, choice, or free movement."""
+    @staticmethod
+    def _active_party_index(party: list[dict], player: dict | None) -> int:
+        """The party index of the battler on screen, or 0 if it is unknown."""
+        if player:
+            for index, mon in enumerate(party):
+                if (mon["species"], mon["level"], mon["hp"], mon["max_hp"]) == (
+                        player["species"], player["level"], player["hp"],
+                        player["max_hp"]):
+                    return index
+        return 0
+
+    def _settle_battle(self, *, halt_party: bool = False) -> dict:
+        """Advance battle text until the next menu, choice, or free movement.
+
+        ``halt_party``: stop at the party screen instead of pressing A on it.
+        A faint opens the forced send-out screen, which needs ``switch``; the
+        A that an item's result screen needs would move its cursor instead.
+        """
         for _ in range(40):
             state = self._state()
             if state["situation"] in ("battle_menu", "battle_moves", "choice", "free"):
                 return state
             if state["situation"] == "party_menu":
+                if halt_party:
+                    return state
                 # After an item is used, the party screen shows the result and
                 # needs another A to return to the battle text.
                 self._tap("a", 90)
@@ -125,7 +143,12 @@ class Tools:
             self._tap("down")
         self._tap("a", 90)
 
-        settled = self._settle_battle()
+        settled = self._settle_battle(halt_party=True)
+        if settled["situation"] == "party_menu":
+            # The move finished and the lead fainted: the game waits on the
+            # forced send-out screen, which switch(slot) answers.
+            return (f"ok: {move['name']} was not used; a party member "
+                    "fainted; choose the next one with switch(slot)")
         after_moves = self._battle_moves(settled)
         if not after_moves:
             # The move can end the battle. Level-ups change level and max HP,
@@ -168,35 +191,20 @@ class Tools:
         settled = self._settle_battle()
         return f"ok: selected RUN; situation {settled['situation']}"
 
-    def switch(self, party_slot: int) -> str:
-        state = self._state()
-        if state["situation"] != "battle_menu":
-            return "error: switch is only legal in the battle action menu"
-        party = state["party"]
-        if not 1 <= party_slot <= len(party):
-            return f"error: party slot {party_slot} is not available"
-        target = party[party_slot - 1]
-        if target["hp"] <= 0:
-            return f"error: party slot {party_slot} has fainted"
-        battle = state["battle"]
-        player = battle.get("player") if battle else None
-        active = 0
-        if player:
-            for index, mon in enumerate(party):
-                if (mon["species"], mon["level"], mon["hp"], mon["max_hp"]) == (
-                        player["species"], player["level"], player["hp"], player["max_hp"]):
-                    active = index
-                    break
-        if party_slot - 1 == active:
-            return "error: target is already active"
-        self._reset_action_cursor()
-        self._tap("down")  # POKeMON is bottom-left
-        self._tap("a", 120)
+    def _choose_party_slot(self, target: dict) -> str:
+        """Choose ``target`` on an open battle party screen.
+
+        The screen's boxes are the party list in battle order (the active
+        mon first) and the cursor starts on the first box. A opens the
+        selected mon's menu: SEND OUT when a mon must be sent out after a
+        faint, SHIFT when the screen was opened from the battle menu. SHIFT
+        then asks where to move it, so the settle presses A once more.
+        """
+        # The screen reads as party_menu a few frames before it takes input.
+        self.emu.step(30)
         screen = self._state()
         if screen["callback2"] != CB2_PARTY_MENU:
             return "error: the party screen did not open"
-        # The battle party screen puts the active Pokémon in the summary panel
-        # (cursor position 0) and the bench in save order below it.
         display = screen["party"]
         position = next(
             (i for i, mon in enumerate(display) if self._same_mon(mon, target)),
@@ -207,14 +215,37 @@ class Tools:
         for _ in range(position):
             self._tap("down")
         self._tap("a", 120)
-        # The selected Pokémon opens a SHIFT / SUMMARY / CANCEL menu; SHIFT is
-        # the first entry.
         self._tap("a", 120)
         settled = self._settle_battle()
         after_player = settled["battle"]["player"] if settled.get("battle") else None
         if after_player and after_player["species"] == target["species"]:
             return f"ok: switched to {target['name']}"
         return "error: switch did not take effect"
+
+    def switch(self, party_slot: int) -> str:
+        state = self._state()
+        if state["situation"] not in ("battle_menu", "party_menu"):
+            return ("error: switch is only legal in the battle action menu "
+                    "or the battle party screen")
+        if state["situation"] == "party_menu" and not state["in_battle"]:
+            return ("error: switch is only legal in battle, not the field "
+                    "party menu")
+        party = state["party"]
+        if not 1 <= party_slot <= len(party):
+            return f"error: party slot {party_slot} is not available"
+        target = party[party_slot - 1]
+        if target["hp"] <= 0:
+            return f"error: party slot {party_slot} has fainted"
+        battle = state["battle"]
+        player = battle.get("player") if battle else None
+        if party_slot - 1 == self._active_party_index(party, player):
+            return "error: target is already active"
+        if state["situation"] == "party_menu":
+            return self._choose_party_slot(target)
+        self._reset_action_cursor()
+        self._tap("down")  # POKeMON is bottom-left
+        self._tap("a", 120)
+        return self._choose_party_slot(target)
 
     def use_item(self, item: int | str, target: str | int = "active") -> str:
         state = self._state()
@@ -301,11 +332,23 @@ class Tools:
                                       "party_menu"):
             return (f"error: close_menu is only for menus, not "
                     f"{state['situation']}")
+        if state["situation"] == "party_menu":
+            # A voluntary party screen closes on B; the forced send-out
+            # screen after a faint refuses it. The wait covers the screen's
+            # close animation before the next read.
+            for wait in (120, 200, 200):
+                self._tap("b", wait)
+                state = self._state()
+                if state["situation"] != "party_menu":
+                    return (f"ok: closed the menu; situation "
+                            f"{state['situation']}")
+            return ("error: the party screen cannot be closed here; choose "
+                    "a Pokémon with switch(slot)")
         # A PC menu needs several backs (submenu, main menu, closing text).
         for _ in range(6):
             self._tap("b", 60)
         state = self._state()
-        if state["situation"] in ("free", "dialogue", "battle"):
+        if state["situation"] in ("free", "dialogue", "battle", "battle_menu"):
             return f"ok: closed the menu; situation {state['situation']}"
         return (f"error: the menu did not close (situation "
                 f"{state['situation']})")

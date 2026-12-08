@@ -143,7 +143,7 @@ TOOL_SETS = {
     "intro_menu": ["pick"],
     "naming": ["type_name"],
     "menu": ["close_menu"],
-    "party_menu": [],
+    "party_menu": ["switch", "close_menu"],
     "bag_menu": [],
 }
 
