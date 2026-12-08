@@ -44,6 +44,10 @@ STATUS1_BURN = 1 << 4
 STATUS1_FREEZE = 1 << 5
 STATUS1_PARALYSIS = 1 << 6
 STATUS1_TOXIC_POISON = 1 << 7
+STATUS1_TOXIC_COUNTER = 0xF << 8
+STATUS1_PSN_ANY = STATUS1_POISON | STATUS1_TOXIC_POISON
+STATUS1_ANY = (STATUS1_SLEEP | STATUS1_POISON | STATUS1_BURN | STATUS1_FREEZE
+               | STATUS1_PARALYSIS | STATUS1_TOXIC_POISON)
 
 # pokemon.c:1442 gStatStageRatios.
 STAT_STAGE_RATIOS = (
@@ -185,16 +189,25 @@ def recalculate_stats(mon: Mon) -> None:
 
 @dataclass
 class BattleMon:
-    """gBattleMons[battler]: a copy of the party mon plus battle-only fields."""
+    """gBattleMons[battler]: a copy of the party mon plus battle-only fields.
+    `status1` is the battle copy of the status (CopyPlayerPartyMonToBattleData
+    reads the party's); the party mon's `status` changes only where the game
+    emits REQUEST_STATUS_BATTLE (Battle._emit_status), so the toxic counter,
+    which DoBattlerEndTurnEffects raises without an emit, stays in battle."""
     mon: Mon
     side: int                       # 0 player, 1 opponent
     stages: list[int] = field(default_factory=lambda: [DEFAULT_STAT_STAGE] * 8)
     status2: int = 0
     ability_override: int | None = None  # gBattleMons[].ability when it differs from the species'
+    status1: int | None = None      # None: taken from the party mon
     # Battle bookkeeping (gHitMarker faint bits, gBattleStruct->givenExpMons).
     fainted_shown: bool = False
     exp_given: bool = False
     faint_handled: bool = False
+
+    def __post_init__(self) -> None:
+        if self.status1 is None:
+            self.status1 = self.mon.status
 
     @property
     def types(self) -> tuple[int, int]:
@@ -256,9 +269,9 @@ def base_damage(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bo
         sp_attack = (150 * sp_attack // 100) & 0xFFFF
     if attacker.ability == ABILITY["MINUS"] and ABILITY["PLUS"] in field_abilities:
         sp_attack = (150 * sp_attack // 100) & 0xFFFF
-    if attacker.ability == ABILITY["GUTS"] and a.status:
+    if attacker.ability == ABILITY["GUTS"] and attacker.status1:
         attack = (150 * attack // 100) & 0xFFFF
-    if defender.ability == ABILITY["MARVEL_SCALE"] and d.status:
+    if defender.ability == ABILITY["MARVEL_SCALE"] and defender.status1:
         defense = (150 * defense // 100) & 0xFFFF
     third = a.stats["max_hp"] // 3
     for boost_type, ability in (("GRASS", "OVERGROW"), ("FIRE", "BLAZE"),
@@ -282,7 +295,7 @@ def base_damage(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bo
             helper = apply_stat_mod(defense, defender.stages[STAT_DEF])
         damage = damage // helper
         damage //= 50
-        if a.status & STATUS1_BURN and attacker.ability != ABILITY["GUTS"]:
+        if attacker.status1 & STATUS1_BURN and attacker.ability != ABILITY["GUTS"]:
             damage //= 2
         if side_status:
             raise Refused("Reflect is not ported")
@@ -439,10 +452,22 @@ STATUS2_FLINCHED = 1 << 3
 STATUS2_DEFENSE_CURL = 1 << 30
 
 # include/constants/battle.h MOVE_EFFECT_*.
+(MOVE_EFFECT_SLEEP, MOVE_EFFECT_POISON, MOVE_EFFECT_BURN, MOVE_EFFECT_FREEZE,
+ MOVE_EFFECT_PARALYSIS, MOVE_EFFECT_TOXIC) = range(1, 7)
+PRIMARY_STATUS_MOVE_EFFECT = MOVE_EFFECT_TOXIC
+MOVE_EFFECT_CONFUSION = 7
+MOVE_EFFECT_FLINCH = 8
+# battle_script_commands.c sStatusFlagsForMoveEffects (the status1 entries).
+STATUS1_FOR_MOVE_EFFECT = {
+    MOVE_EFFECT_SLEEP: STATUS1_SLEEP, MOVE_EFFECT_POISON: STATUS1_POISON,
+    MOVE_EFFECT_BURN: STATUS1_BURN, MOVE_EFFECT_FREEZE: STATUS1_FREEZE,
+    MOVE_EFFECT_PARALYSIS: STATUS1_PARALYSIS, MOVE_EFFECT_TOXIC: STATUS1_TOXIC_POISON,
+}
 MOVE_EFFECT_RECOIL_25 = 14
 MOVE_EFFECT_ATK_PLUS_1 = 15
 MOVE_EFFECT_ATK_MINUS_1 = 22
 MOVE_EFFECT_AFFECTS_USER = 1 << 6
+FLAG_MAKES_CONTACT = 1 << 0  # include/constants/battle_move_effects.h gBattleMoves flags
 MOVE_EFFECT_CERTAIN = 1 << 7
 STAT_FROM_MOVE_EFFECT = {MOVE_EFFECT_ATK_PLUS_1 + i: (STAT_ATK + i, 1) for i in range(7)}
 STAT_FROM_MOVE_EFFECT.update({MOVE_EFFECT_ATK_MINUS_1 + i: (STAT_ATK + i, -1) for i in range(7)})
@@ -486,12 +511,31 @@ PORTED_EFFECTS: dict[str, tuple] = {
     "EFFECT_DEFENSE_DOWN_2": ("stat", STAT_DEF, -2),
     "EFFECT_SPEED_DOWN_2": ("stat", STAT_SPEED, -2),
     "EFFECT_SPECIAL_DEFENSE_DOWN_2": ("stat", STAT_SPDEF, -2),
+    # A5: status. BattleScript_Effect{Poison,Burn,Freeze,Paralyze}Hit are
+    # EffectHit with `setmoveeffect`; ("status", byte) are BattleScript_Effect
+    # {Sleep,Poison,Toxic,Paralyze} (Battle._effect_status).
+    "EFFECT_POISON_HIT": ("hit", MOVE_EFFECT_POISON),
+    "EFFECT_BURN_HIT": ("hit", MOVE_EFFECT_BURN),
+    "EFFECT_FREEZE_HIT": ("hit", MOVE_EFFECT_FREEZE),
+    "EFFECT_PARALYZE_HIT": ("hit", MOVE_EFFECT_PARALYSIS),
+    "EFFECT_SLEEP": ("status", MOVE_EFFECT_SLEEP),
+    "EFFECT_POISON": ("status", MOVE_EFFECT_POISON),
+    "EFFECT_TOXIC": ("status", MOVE_EFFECT_TOXIC),
+    "EFFECT_PARALYZE": ("status", MOVE_EFFECT_PARALYSIS),
+    # A5: volatile effects. BattleScript_EffectFlinchMinimizeHit doubles the
+    # damage only against a Minimized target (Minimize is not ported, so it
+    # is BattleScript_EffectFlinchHit).
+    "EFFECT_FLINCH_HIT": ("hit", MOVE_EFFECT_FLINCH),
+    "EFFECT_FLINCH_MINIMIZE_HIT": ("hit", MOVE_EFFECT_FLINCH),
+    "EFFECT_FOCUS_ENERGY": ("focus_energy",),
+    "EFFECT_ABSORB": ("absorb",),
 }
 
 # Abilities whose battle effects are ported, or which cannot act given what is
-# ported (weather, status, items, contact effects, OHKO moves, recoil moves
-# other than Struggle, flinching and confusion cannot arise). Anything else is
-# refused when a battle is built.
+# ported (weather, items, OHKO moves, recoil moves other than
+# Struggle and confusion cannot arise; status, flinching and the status contact
+# abilities are ported, A5).
+# Anything else is refused when a battle is built.
 PORTED_ABILITIES = frozenset(ABILITY[name] for name in (
     "NONE", "KEEN_EYE", "HYPER_CUTTER", "CLEAR_BODY", "WHITE_SMOKE", "SHIELD_DUST",
     "RUN_AWAY", "OVERGROW", "BLAZE", "TORRENT", "SWARM", "THICK_FAT", "HUGE_POWER",
@@ -502,6 +546,10 @@ PORTED_ABILITIES = frozenset(ABILITY[name] for name in (
     "ILLUMINATE", "GUTS", "MARVEL_SCALE", "SHED_SKIN", "NATURAL_CURE", "LIQUID_OOZE",
     "RAIN_DISH", "STENCH", "AIR_LOCK", "CLOUD_NINE", "PLUS", "MINUS", "SYNCHRONIZE",
     "SERENE_GRACE", "PICKUP",
+    "STATIC", "POISON_POINT", "FLAME_BODY", "EFFECT_SPORE",  # A5: _on_damage_effect
+    # A5: Lightning Rod only redirects in a double battle (battle_main.c
+    # HandleAction_UseMove, battle_util.c GetMoveTarget): inert in singles.
+    "LIGHTNING_ROD",
 ))
 # Pickup acts after a won wild battle for the player's party (Cmd_pickup draws
 # Random()); not ported, so a player mon with it is refused.
@@ -513,6 +561,17 @@ HP_ITEMS = {"POTION": 20, "SUPER POTION": 50, "HYPER POTION": 200, "MAX POTION":
 ITEM_ID = {name: key for key, name in ITEMS.items()}
 
 STAT_NAMES = ("HP", "ATTACK", "DEFENSE", "SPEED", "SP. ATK", "SP. DEF", "accuracy", "evasiveness")
+
+
+# src/data/text/abilities.h gAbilityNames where it is not the constant's name
+# with spaces.
+_ABILITY_TEXT = {ABILITY["NONE"]: "-------", ABILITY["COMPOUND_EYES"]: "COMPOUNDEYES",
+                 ABILITY["LIGHTNING_ROD"]: "LIGHTNINGROD"}
+
+
+def _ability_text(ability: int) -> str:
+    """gAbilityNames[ability] (B_*_ABILITY in battle text)."""
+    return _ABILITY_TEXT.get(ability, ABILITY_NAMES[ability].replace("_", " "))
 
 
 def _effect_of(move: int) -> str:
@@ -576,8 +635,14 @@ def species_allowed(species: int, max_level: int, *, player: bool = False) -> bo
     a gift) also levels up and evolves: no Pickup (PLAYER_REFUSED_ABILITIES),
     no evolution by `max_level` (evolution_target: a friendship method is
     refused at any level) and at most four distinct level-up moves by
-    `max_level` (a fifth opens the forget-a-move prompt, which is refused)."""
+    `max_level` (a fifth opens the forget-a-move prompt, which is refused).
+    A name the ported charmap cannot write (NIDORAN♂, NIDORAN♀) is refused
+    when a battle shows it (`_game_text`), so such a species is not generated."""
     if not species_supported(species, max_level, player=player):
+        return False
+    try:
+        _game_text(SPECIES[species]["name"])
+    except Refused:
         return False
     if any(SPECIES[species]["held_items"]):
         return False
@@ -722,8 +787,6 @@ def check_supported(mon: Mon, *, player: bool) -> None:
         raise Refused(f"{mon.name}: held-out species")
     if mon.held_item:
         raise Refused(f"{mon.name}: held items are not ported")
-    if mon.status:
-        raise Refused(f"{mon.name}: status conditions are not ported")
     if not mon.is_player_ot and player:
         raise Refused(f"{mon.name}: traded mons (obedience, boosted exp) are not ported")
     allowed = PORTED_ABILITIES - (PLAYER_REFUSED_ABILITIES if player else frozenset())
@@ -765,6 +828,9 @@ class Battle:
             check_supported(mon, player=True)
         for mon in enemy_party:
             check_supported(mon, player=False)
+        if resume and any(mon.status & STATUS1_TOXIC_POISON for mon in (player[0], enemy_party[0])):
+            # gBattleMons[].status1 holds the toxic counter, the party copy does not.
+            raise Refused("resuming a battle with a badly poisoned battler is not ported")
         self.party = player
         self.enemy_party = enemy_party
         self.bag = bag
@@ -791,6 +857,8 @@ class Battle:
         self.last_hit_by = [0xFF, 0xFF]
         self.current_move = 0
         self.result_flags = 0
+        self.turn_order = [0, 1]  # gBattlerByTurnOrder
+        self.action_number = 0    # gCurrentTurnActionNumber
         self._choices: list[str] = []
         self._answer: str | None = None
         self._gen = self._run(resume)
@@ -828,7 +896,8 @@ class Battle:
                                   "pp_ups": (mon.pp_bonuses >> (2 * slot)) & 0x3})
             result[key] = {"species": mon.species, "name": info["name"], "types": info["types"],
                            "level": mon.level, "hp": mon.hp, "max_hp": mon.stats["max_hp"],
-                           "status": mon.status, "status_label": status_label(mon.status),
+                           "status": self.active[side].status1,
+                           "status_label": status_label(self.active[side].status1),
                            "moves": moves}
         return result
 
@@ -885,11 +954,57 @@ class Battle:
         self.rng.next()  # gRandomTurnNumber
 
     def _battle_turn_passed(self):
-        """BattleTurnPassed: end-of-turn effects (none are ported, none can
-        arise), fainted-mon actions, then gRandomTurnNumber = Random()."""
+        """BattleTurnPassed: end-of-turn effects while no outcome is set,
+        fainted-mon actions (experience is given even after an outcome),
+        then gRandomTurnNumber = Random()."""
+        if self.outcome is None:
+            for bm in self.active:  # HandleEndTurn_ContinueBattle
+                bm.status2 &= ~STATUS2_FLINCHED
+            self._end_turn_effects()
         yield from self._fainted_mon_actions()
         if self.outcome is None:
             self.rng.next()  # gRandomTurnNumber
+
+    def _end_turn_effects(self) -> None:
+        """battle_util.c DoBattlerEndTurnEffects for each battler in
+        gBattlerByTurnOrder, in tracker order: ENDTURN_ABILITIES (Shed Skin:
+        Random() % 3 == 0 cures any status; Rain Dish needs rain, none is
+        ported), ENDTURN_POISON (maxHP / 8), ENDTURN_BAD_POISON (maxHP / 16
+        times the counter, which rises first and stops at 15), ENDTURN_BURN
+        (maxHP / 8); each at least 1. A damage script ends in tryfaintmon
+        and checkteamslost; an outcome stops the rest (BattleTurnPassed
+        checks gBattleOutcome before re-entering). Every other tracker has
+        no source ported (FieldEndTurnEffects likewise: no weather, screens
+        or Safeguard)."""
+        for battler in self.turn_order:
+            bm = self.active[battler]
+            name = self.name_with_prefix(battler)
+            if (bm.ability == ABILITY["SHED_SKIN"] and bm.mon.hp != 0 and bm.status1 & STATUS1_ANY
+                    and self.rng.next() % 3 == 0):
+                text = ""  # the last match wins, as in the source
+                for bits, word in ((STATUS1_PSN_ANY, "poison"), (STATUS1_SLEEP, "sleep"),
+                                   (STATUS1_PARALYSIS, "paralysis"), (STATUS1_BURN, "burn"),
+                                   (STATUS1_FREEZE, "ice")):
+                    if bm.status1 & bits:
+                        text = word
+                bm.status1 = 0
+                self._emit_status(battler)
+                self.say(f"{name}'s {_ability_text(bm.ability)} cured its {text} problem!")
+            for bits, divisor, message in ((STATUS1_POISON, 8, "is hurt by poison!"),
+                                           (STATUS1_TOXIC_POISON, 16, "is hurt by poison!"),
+                                           (STATUS1_BURN, 8, "is hurt by its burn!")):
+                if not bm.status1 & bits or bm.mon.hp == 0:
+                    continue
+                dmg = max(1, bm.mon.stats["max_hp"] // divisor)
+                if bits == STATUS1_TOXIC_POISON:
+                    if bm.status1 & STATUS1_TOXIC_COUNTER != STATUS1_TOXIC_COUNTER:
+                        bm.status1 += 1 << 8
+                    dmg *= (bm.status1 & STATUS1_TOXIC_COUNTER) >> 8
+                self.say(f"{name} {message}")
+                bm.mon.hp = max(0, bm.mon.hp - dmg)  # Cmd_datahpupdate
+                self._try_faint(battler)
+                if self._check_teams_lost():
+                    return
 
     def _action_choices(self) -> list[str]:
         mon = self.active[0].mon
@@ -950,10 +1065,12 @@ class Battle:
         elif kind == "fight":
             if self._strikes_first(0, 1, self._move_of(0, actions[0][1]), self._move_of(1, actions[1][1])):
                 order = [1, 0]
+        self.turn_order = order  # gBattlerByTurnOrder
         cancelled = False
-        for battler in order:
+        for number, battler in enumerate(order):
             if self.outcome is not None or cancelled:
                 break
+            self.action_number = number  # gCurrentTurnActionNumber
             action, arg = actions[battler]
             if action == "run":
                 self._handle_run()
@@ -976,12 +1093,15 @@ class Battle:
 
     def _speed(self, battler: int) -> int:
         """GetWhoStrikesFirst's speed: stage ratio, Thunder Badge x1.1 on the
-        player's side (FLAG_BADGE03_GET), no weather, items or paralysis."""
+        player's side (FLAG_BADGE03_GET), then paralysis /4 (u32, after the
+        badge); no weather or items."""
         bm = self.active[battler]
         num, den = STAT_STAGE_RATIOS[bm.stages[STAT_SPEED]]
         speed = bm.mon.stats["spe"] * num // den
         if battler == 0 and 3 in self.badges:
             speed = speed * 110 // 100
+        if bm.status1 & STATUS1_PARALYSIS:
+            speed //= 4
         return speed
 
     def _strikes_first(self, b1: int, b2: int, move1: int | None, move2: int | None) -> int:
@@ -1022,7 +1142,7 @@ class Battle:
         if self._try_run():
             self.outcome = "ran"
             if self.active[0].ability == ABILITY["RUN_AWAY"]:
-                self.say(f"{self.name_with_prefix(0)} fled using its {ABILITY_NAMES[ABILITY['RUN_AWAY']].replace('_', ' ')}!")
+                self.say(f"{self.name_with_prefix(0)} fled using its {_ability_text(ABILITY['RUN_AWAY'])}!")
             else:
                 self.say("Got away safely!")
         else:
@@ -1054,7 +1174,16 @@ class Battle:
         scale = self._hp_scale_on_switchout()
         self.say((f"{name}, that's enough! Come back!", f"{name}, come back!",
                   f"{name}, OK! Come back!", f"{name}, good! Come back!")[scale])
+        self._switch_out_abilities(0)
         self._send_out(0, index)
+
+    def _switch_out_abilities(self, battler: int) -> None:
+        """Cmd_switchoutabilities: Natural Cure clears status1 and emits it
+        to the party mon leaving."""
+        bm = self.active[battler]
+        if bm.ability == ABILITY["NATURAL_CURE"]:
+            bm.status1 = 0
+            self._emit_status(battler)
 
     def _hp_scale_on_switchout(self) -> int:
         """Cmd_hpthresholds2 for the player's battler (hpOnSwitchout is read as u8)."""
@@ -1110,28 +1239,183 @@ class Battle:
         kind = PORTED_EFFECTS[_effect_of(move)]
         self.current_move = move
         self.result_flags = 0
+        # Per-action state (HandleAction_UseMove, gSpecialStatuses, gHitMarker
+        # bits cleared by HandleAction_ActionFinished).
+        self.obeys = False
+        self.special_dmg = [0, 0]
+        self.physical_dmg = [0, 0]
+        self.sync_pending = False
+        self.sync_effect = 0
         if MOVES[move]["target"] == "MOVE_TARGET_USER":
             target = attacker
+        if self._atk_canceller(attacker, move):
+            pass  # the canceller's script ends in BattleScript_MoveEnd
         # Cmd_attackcanceler: no PP (a wild mon can choose an empty move).
-        if slot is not None and a.mon.pp[slot] == 0:
+        elif slot is not None and a.mon.pp[slot] == 0:
             self.say(f"{self.name_with_prefix(attacker)} used {MOVES[move]['name']}!")
             self.say("But there was no PP left for the move!")
             self.result_flags |= MOVE_RESULT_MISSED
-        elif kind[0] == "hit":
-            self._effect_hit(attacker, 1 - attacker, move, slot, kind[1])
-        elif kind[2] > 0:
-            self._effect_stat_up(attacker, move, slot, kind[1], kind[2])
         else:
-            self._effect_stat_down(attacker, 1 - attacker, move, slot, kind[1], -kind[2])
+            self.obeys = True  # HITMARKER_OBEYS (traded mons are refused)
+            if kind[0] == "hit":
+                self._effect_hit(attacker, 1 - attacker, move, slot, kind[1])
+            elif kind[0] == "status":
+                self._effect_status(attacker, 1 - attacker, move, slot, kind[1])
+            elif kind[0] == "focus_energy":
+                self._effect_focus_energy(attacker, move, slot)
+            elif kind[0] == "absorb":
+                self._effect_absorb(attacker, 1 - attacker, move, slot)
+            elif kind[2] > 0:
+                self._effect_stat_up(attacker, move, slot, kind[1], kind[2])
+            else:
+                self._effect_stat_down(attacker, 1 - attacker, move, slot, kind[1], -kind[2])
         self._move_end(attacker, target, move)
 
     def _move_end(self, attacker: int, target: int, move: int) -> None:
-        """Cmd_moveend MOVEEND_UPDATE_LAST_MOVES (the attacker obeys; the
-        target's HITMARKER_FAINTED stops gLastHitBy)."""
-        self.last_moves[attacker] = move
+        """Cmd_moveend (moveendall) for the cases that can act: MOVEEND_DEFROST,
+        MOVEEND_SYNCHRONIZE_TARGET, MOVEEND_IMMUNITY_ABILITIES,
+        MOVEEND_SYNCHRONIZE_ATTACKER, then MOVEEND_UPDATE_LAST_MOVES
+        (HITMARKER_OBEYS: an attacker stopped before it obeyed records
+        MOVE_UNAVAILABLE; the target's HITMARKER_FAINTED stops gLastHitBy).
+        MOVEEND_ON_DAMAGE_ABILITIES comes between the two Synchronize steps
+        and the immunity cures. Rage, items and the rest cannot act."""
+        t = self.active[target]
+        if (t.status1 & STATUS1_FREEZE and t.mon.hp != 0 and attacker != target
+                and self.special_dmg[target] and not self.result_flags & MOVE_RESULT_NO_EFFECT
+                and MOVES[move]["type_id"] == TYPE_IDS["FIRE"]):
+            t.status1 &= ~STATUS1_FREEZE
+            self._emit_status(target)
+            self.say(f"{self.name_with_prefix(target)} was defrosted!")  # BattleScript_DefrostedViaFireMove
+        self._synchronize(target, attacker, target, affects_user=True)
+        effect = self._on_damage_effect(attacker, target, move)
+        if effect:  # BattleScript_ApplySecondaryEffect: seteffectsecondary
+            self._set_move_effect(attacker, target, effect, 0, by_ability=True)
+        while self._immunity_abilities():
+            pass  # MOVEEND_IMMUNITY_ABILITIES runs again until no battler is cured
+        self._synchronize(attacker, attacker, target, affects_user=False)
+        self.last_moves[attacker] = move if self.obeys else MOVE_UNAVAILABLE
         if not self.active[target].fainted_shown:
             self.last_hit_by[target] = attacker
-        self.last_landed[target] = MOVE_UNAVAILABLE if self.result_flags & MOVE_RESULT_NO_EFFECT else move
+        if self.obeys and not self.result_flags & MOVE_RESULT_NO_EFFECT:
+            self.last_landed[target] = move
+        else:
+            self.last_landed[target] = MOVE_UNAVAILABLE
+
+    def _on_damage_effect(self, attacker: int, target: int, move: int) -> int:
+        """AbilityBattleEffects ABILITYEFFECT_ON_DAMAGE for the target's
+        Static, Poison Point, Flame Body and Effect Spore: with the move not
+        NO_EFFECT, the attacker alive (no confusion self-hit is ported), the
+        target damaged this action (TARGET_TURN_DAMAGED) and a contact move,
+        Random() % 3 == 0 (Effect Spore: Random() % 10 == 0, then Random() & 3
+        until non-zero, 3 (burn) becoming 5 (paralysis)). Returns the move
+        effect byte for the attacker (MOVE_EFFECT_AFFECTS_USER), 0 for none;
+        the status is set by seteffectsecondary (SetMoveEffect, neither
+        primary nor certain, HITMARKER_STATUS_ABILITY_EFFECT). Rough Skin,
+        Color Change and Cute Charm are refused (not in PORTED_ABILITIES)."""
+        ability = self.active[target].ability
+        chance = {ABILITY["STATIC"]: 3, ABILITY["POISON_POINT"]: 3, ABILITY["FLAME_BODY"]: 3,
+                  ABILITY["EFFECT_SPORE"]: 10}.get(ability)
+        if (chance is None or self.result_flags & MOVE_RESULT_NO_EFFECT
+                or self.active[attacker].mon.hp == 0
+                or not (self.physical_dmg[target] or self.special_dmg[target])
+                or not MOVES[move]["flags"] & FLAG_MAKES_CONTACT
+                or self.rng.next() % chance != 0):
+            return 0
+        if ability == ABILITY["EFFECT_SPORE"]:
+            effect = 0
+            while effect == 0:
+                effect = self.rng.next() & 3
+            if effect == MOVE_EFFECT_BURN:
+                effect += 2
+        else:
+            effect = {ABILITY["STATIC"]: MOVE_EFFECT_PARALYSIS, ABILITY["POISON_POINT"]: MOVE_EFFECT_POISON,
+                      ABILITY["FLAME_BODY"]: MOVE_EFFECT_BURN}[ability]
+        return effect | MOVE_EFFECT_AFFECTS_USER
+
+    def _synchronize(self, holder: int, attacker: int, target: int, *, affects_user: bool) -> None:
+        """AbilityBattleEffects ABILITYEFFECT_SYNCHRONIZE (holder = target,
+        the effect goes to the attacker: MOVE_EFFECT_AFFECTS_USER) and
+        ABILITYEFFECT_ATK_SYNCHRONIZE (holder = attacker, the effect goes to
+        the target), then BattleScript_SynchronizeActivates: seteffectprimary
+        with HITMARKER_STATUS_ABILITY_EFFECT. Toxic is passed on as poison."""
+        if self.active[holder].ability != ABILITY["SYNCHRONIZE"] or not self.sync_pending:
+            return
+        self.sync_pending = False
+        effect = self.sync_effect
+        if effect == MOVE_EFFECT_TOXIC:
+            effect = MOVE_EFFECT_POISON
+        if affects_user:
+            effect |= MOVE_EFFECT_AFFECTS_USER
+        self._set_move_effect(attacker, target, effect, 0, primary=True, by_ability=True)
+
+    def _immunity_abilities(self) -> bool:
+        """AbilityBattleEffects ABILITYEFFECT_IMMUNITY: a battler whose ability
+        forbids its status loses it (BattleScript_AbilityCuredStatus): the
+        first battler found per call; Cmd_moveend calls it again until it
+        cures nobody. B_BUFF1 holds a Japanese
+        status name that TryGetStatusString shows as gText_Poison etc."""
+        cures = (("IMMUNITY", STATUS1_PSN_ANY | STATUS1_TOXIC_COUNTER, "poison"),
+                 ("LIMBER", STATUS1_PARALYSIS, "paralysis"),
+                 ("INSOMNIA", STATUS1_SLEEP, "sleep"), ("VITAL_SPIRIT", STATUS1_SLEEP, "sleep"),
+                 ("WATER_VEIL", STATUS1_BURN, "burn"), ("MAGMA_ARMOR", STATUS1_FREEZE, "ice"))
+        for battler in (0, 1):
+            bm = self.active[battler]
+            for ability, bits, text in cures:
+                if bm.ability == ABILITY[ability] and bm.status1 & bits:
+                    bm.status1 = 0
+                    self._emit_status(battler)
+                    self.say(f"{self.name_with_prefix(battler)}'s {_ability_text(bm.ability)} "
+                             f"cured its {text} problem!")
+                    return True
+        return False
+
+    def _emit_status(self, battler: int) -> None:
+        """BtlController_EmitSetMonData(REQUEST_STATUS_BATTLE): the battle
+        copy of status1 reaches the party mon."""
+        self.active[battler].mon.status = self.active[battler].status1
+
+    # -- Cmd_attackcanceler: AtkCanceller_UnableToUseMove (battle_util.c) -------
+
+    def _atk_canceller(self, attacker: int, move: int) -> bool:
+        """AtkCanceller_UnableToUseMove for the cases that can arise, in its
+        order: asleep (the counter drops, by 2 with Early Bird; waking up
+        lets the move go on), frozen (Random() % 5: thaws on 0), paralysed
+        (Random() % 4 == 0: can't move). Returns True when the move ends
+        here. effect == 2 emits the status to the party. A flinch
+        (CANCELLER_FLINCH) clears itself and stops the move. Truant, recharge,
+        Disable, Taunt, Imprison, confusion, infatuation, Bide and
+        thaw-by-move cannot arise (their sources are not ported)."""
+        bm = self.active[attacker]
+        name = self.name_with_prefix(attacker)
+        if bm.status1 & STATUS1_SLEEP:  # no Uproar
+            to_sub = 2 if bm.ability == ABILITY["EARLY_BIRD"] else 1
+            if bm.status1 & STATUS1_SLEEP < to_sub:
+                bm.status1 &= ~STATUS1_SLEEP
+            else:
+                bm.status1 -= to_sub
+            self._emit_status(attacker)
+            if bm.status1 & STATUS1_SLEEP:  # no Snore or Sleep Talk is ported
+                self.say(f"{name} is fast asleep.")
+                return True
+            self.say(f"{name} woke up!")
+        if bm.status1 & STATUS1_FREEZE:
+            if self.rng.next() % 5:
+                if MOVES[move]["effect"] == "EFFECT_THAW_HIT":
+                    raise Refused("a frozen mon's thawing move is not ported")
+                self._emit_status(attacker)
+                self.say(f"{name} is frozen solid!")
+                return True
+            bm.status1 &= ~STATUS1_FREEZE
+            self._emit_status(attacker)
+            self.say(f"{name} was defrosted!")
+        if bm.status2 & STATUS2_FLINCHED:  # CANCELLER_FLINCH (no Truant, no recharge)
+            bm.status2 &= ~STATUS2_FLINCHED
+            self.say(f"{name} flinched!")
+            return True
+        if bm.status1 & STATUS1_PARALYSIS and self.rng.next() % 4 == 0:
+            self.say(f"{name} is paralyzed! It can't move!")
+            return True
+        return False
 
     def _clear_last_moves(self, battler: int) -> None:
         """SwitchInClearSetData / FaintClearSetData."""
@@ -1194,6 +1478,10 @@ class Battle:
         if not flags & MOVE_RESULT_NO_EFFECT:
             hp_dealt = min(d.mon.hp, stages["final"])
             d.mon.hp -= hp_dealt
+            if not is_type_physical(MOVES[move]["type_id"]):
+                self.special_dmg[target] = hp_dealt  # Cmd_datahpupdate: gSpecialStatuses
+            else:
+                self.physical_dmg[target] = hp_dealt
         if crit and not flags & MOVE_RESULT_NO_EFFECT:
             self.say("A critical hit!")
         result = self._result_message(flags, target)
@@ -1202,41 +1490,130 @@ class Battle:
         self._set_effect_with_chance(attacker, target, move, move_effect, flags, hp_dealt)
         self._try_faint(target)
 
-    def _result_message(self, flags: int, target: int) -> str:
-        """Cmd_resultmessage (the cases reachable here)."""
-        if flags & MOVE_RESULT_DOESNT_AFFECT_FOE:
-            return f"It doesn't affect {self.name_with_prefix(target)}…"
-        if flags == MOVE_RESULT_SUPER_EFFECTIVE:
+    def _effect_absorb(self, attacker: int, target: int, move: int, slot: int | None) -> None:
+        """BattleScript_EffectAbsorb (Absorb, Mega Drain, Giga Drain, Leech
+        Life): BattleScript_EffectHit up to resultmessage, with no
+        seteffectwithchance (no secondary draw); then negativedamage
+        (-(gHpDealt / 2), or -1 if that is 0); jumpifability BS_TARGET
+        LIQUID_OOZE (records the ability, then DMG_CHANGE_SIGN); datahpupdate
+        BS_ATTACKER (skipped with MOVE_RESULT_NO_EFFECT; a heal stops at max
+        HP); the message unless the move had no effect; tryfaintmon the
+        attacker, then the target."""
+        a, d = self.active[attacker], self.active[target]
+        if not self._accuracy_hits(attacker, target, move):
+            self._attack_string(attacker, move, slot)
+            self.say(f"{self.name_with_prefix(attacker)}'s attack missed!")
+            self.result_flags |= MOVE_RESULT_MISSED
+            return
+        self._attack_string(attacker, move, slot)
+        crit = self._crit(attacker, target, move)
+        roll = self.rng.next() % 16
+        stages = damage_stages(a, d, move, crit=crit, roll=roll,
+                               badges=self.badges if attacker == 0 else frozenset())
+        flags = stages["flags"]
+        self.result_flags |= flags
+        hp_dealt = 0
+        if not flags & MOVE_RESULT_NO_EFFECT:
+            hp_dealt = min(d.mon.hp, stages["final"])
+            d.mon.hp -= hp_dealt
+            if not is_type_physical(MOVES[move]["type_id"]):
+                self.special_dmg[target] = hp_dealt
+            else:
+                self.physical_dmg[target] = hp_dealt  # Leech Life (Bug) is physical
+        if crit and not flags & MOVE_RESULT_NO_EFFECT:
+            self.say("A critical hit!")
+        result = self._result_message(flags, target)
+        if result:
+            self.say(result)
+        drain = -(hp_dealt // 2) or -1
+        ooze = d.ability == ABILITY["LIQUID_OOZE"]
+        if ooze:
+            self._record_ability(target)
+            drain = -drain
+        if not flags & MOVE_RESULT_NO_EFFECT:
+            if drain < 0:
+                a.mon.hp = min(a.mon.stats["max_hp"], a.mon.hp - drain)
+            else:
+                lost = min(a.mon.hp, drain)
+                a.mon.hp -= lost
+                if not is_type_physical(MOVES[move]["type_id"]):
+                    self.special_dmg[attacker] = lost
+                else:
+                    self.physical_dmg[attacker] = lost
+            self.say("It sucked up the LIQUID OOZE!" if ooze
+                     else f"{self.name_with_prefix(target)} had its energy drained!")
+        self._try_faint(attacker)
+        self._try_faint(target)
+
+    def _result_message(self, flags: int, target: int, attacker: int | None = None) -> str:
+        """Cmd_resultmessage for the flags that can arise (MISS_TYPE is
+        always B_MSG_MISSED: no doubles, no Levitate)."""
+        if flags & MOVE_RESULT_MISSED and not flags & MOVE_RESULT_DOESNT_AFFECT_FOE:
+            return f"{self.name_with_prefix(1 - target if attacker is None else attacker)}'s attack missed!"
+        rest = flags & ~MOVE_RESULT_MISSED & 0xFF
+        if rest == MOVE_RESULT_SUPER_EFFECTIVE:
             return "It's super effective!"
-        if flags == MOVE_RESULT_NOT_VERY_EFFECTIVE:
+        if rest == MOVE_RESULT_NOT_VERY_EFFECTIVE:
             return "It's not very effective…"
+        if rest & MOVE_RESULT_DOESNT_AFFECT_FOE:
+            return f"It doesn't affect {self.name_with_prefix(target)}…"
+        if rest & MOVE_RESULT_FAILED:
+            return "But it failed!"
         return ""
 
     def _set_effect_with_chance(self, attacker: int, target: int, move: int, move_effect: int,
                                 flags: int, hp_dealt: int) -> None:
         """Cmd_seteffectwithchance: Random() % 100 <= chance is drawn first for
-        every move without MOVE_EFFECT_CERTAIN, even with no effect byte."""
+        every move without MOVE_EFFECT_CERTAIN, even with no effect byte; a
+        chance of 100 or more (Serene Grace included) calls SetMoveEffect
+        with MOVE_EFFECT_CERTAIN."""
         chance = MOVES[move]["secondary_chance"]
         if self.active[attacker].ability == ABILITY["SERENE_GRACE"]:
             chance *= 2
         if move_effect & MOVE_EFFECT_CERTAIN and not flags & MOVE_RESULT_NO_EFFECT:
-            self._set_move_effect(attacker, target, move_effect & ~MOVE_EFFECT_CERTAIN, hp_dealt)
+            self._set_move_effect(attacker, target, move_effect & ~MOVE_EFFECT_CERTAIN, hp_dealt,
+                                  certain=True)
         elif self.rng.next() % 100 <= chance and move_effect and not flags & MOVE_RESULT_NO_EFFECT:
-            self._set_move_effect(attacker, target, move_effect, hp_dealt)
+            self._set_move_effect(attacker, target, move_effect, hp_dealt, certain=chance >= 100)
 
-    def _set_move_effect(self, attacker: int, target: int, move_effect: int, hp_dealt: int) -> None:
-        """battle_script_commands.c SetMoveEffect (secondary, the ported bytes).
-        Its `certain` argument (a 100% chance, Serene Grace included) never
-        reaches the stat changes: they call ChangeStatBuffs(value, stat,
-        affectsUser, 0), so Clear Body, White Smoke, Keen Eye and Hyper
-        Cutter always block a secondary drop."""
+    def _set_move_effect(self, attacker: int, target: int, move_effect: int, hp_dealt: int, *,
+                         primary: bool = False, certain: bool = False,
+                         by_ability: bool = False) -> None:
+        """battle_script_commands.c SetMoveEffect for the ported bytes.
+        `primary` is seteffectprimary, `certain` MOVE_EFFECT_CERTAIN and
+        `by_ability` HITMARKER_STATUS_ABILITY_EFFECT (Synchronize, contact
+        abilities). `certain` never reaches the stat changes: they call
+        ChangeStatBuffs(value, stat, affectsUser, 0), so Clear Body, White
+        Smoke, Keen Eye and Hyper Cutter always block a secondary drop. No
+        Safeguard, Substitute or Uproar (not ported)."""
         affects_user = bool(move_effect & MOVE_EFFECT_AFFECTS_USER)
         effect = move_effect & ~MOVE_EFFECT_AFFECTS_USER
         battler = attacker if affects_user else target
+        scripting = target if affects_user else attacker  # gBattleScripting.battler
         bm = self.active[battler]
-        if bm.ability == ABILITY["SHIELD_DUST"] and effect <= 9:
+        if bm.ability == ABILITY["SHIELD_DUST"] and not by_ability and not primary and effect <= 9:
             return
         if bm.mon.hp == 0:
+            return
+        if effect <= PRIMARY_STATUS_MOVE_EFFECT:
+            self._set_status1(battler, scripting, attacker, target, effect,
+                              primary=primary, certain=certain, by_ability=by_ability)
+            return
+        if effect == MOVE_EFFECT_FLINCH:
+            # status2 branch: already flinched does nothing; Inner Focus
+            # prints only for a primary or certain effect; a battler flinches
+            # only if it acts later this turn (GetBattlerTurnOrderNum >
+            # gCurrentTurnActionNumber).
+            if bm.status2 & STATUS2_FLINCHED:
+                return
+            if bm.ability == ABILITY["INNER_FOCUS"]:
+                if primary or certain:
+                    self._record_ability(battler)
+                    self.say(f"{self.name_with_prefix(battler)}'s {_ability_text(bm.ability)} "
+                             "prevents flinching!")
+                return
+            if self.turn_order.index(battler) > self.action_number:
+                bm.status2 |= STATUS2_FLINCHED
             return
         if effect == MOVE_EFFECT_RECOIL_25:
             # BattleScript_MoveEffectRecoil: Struggle ignores Rock Head.
@@ -1250,6 +1627,93 @@ class Battle:
                                           certain=False, allow_ptr=False)
         if message is not None:
             self.say(message)
+
+    def _set_status1(self, battler: int, scripting: int, attacker: int, target: int, effect: int,
+                     *, primary: bool, certain: bool, by_ability: bool) -> None:
+        """SetMoveEffect's status1 branch (MOVE_EFFECT_SLEEP..TOXIC): type and
+        ability immunities (Immunity, Water Veil and Limber print only for a
+        primary or certain effect; a Poison/Steel or Fire type prints only
+        for an ability's effect), then the status (sleep: 2-5 turns from
+        (Random() & 3) + 2), its message and the emit; poison, toxic,
+        paralysis and burn arm Synchronize (HITMARKER_SYNCHRONISE_EFFECT)."""
+        bm = self.active[battler]
+        name = self.name_with_prefix(battler)
+        loud = primary or certain
+        changed = False
+        fire, poison, steel, ice = (TYPE_IDS[t] for t in ("FIRE", "POISON", "STEEL", "ICE"))
+
+        def prevented(kind: str, ability: int | None) -> None:
+            """BattleScript_{PSN,BRN,PRLZ}Prevention."""
+            if ability is not None and not by_ability:
+                self._record_ability(battler)
+                self.say({"psn": f"{name}'s {_ability_text(ability)} prevents poisoning!",
+                          "brn": f"{name}'s {_ability_text(ability)} prevents burns!",
+                          "prlz": f"{name}'s {_ability_text(ability)} prevents paralysis!"}[kind])
+            elif ability is not None:  # B_MSG_ABILITY_PREVENTS_ABILITY_STATUS
+                self._record_ability(battler)
+                self.say(f"{self.name_with_prefix(attacker)}'s {_ability_text(self.active[attacker].ability)} "
+                         f"prevents {self.name_with_prefix(target)}'s "
+                         f"{_ability_text(self.active[target].ability)} from working!")
+            else:  # B_MSG_STATUS_HAD_NO_EFFECT
+                self.say(f"{self.name_with_prefix(scripting)}'s "
+                         f"{_ability_text(self.active[scripting].ability)} had no effect on {name}!")
+
+        if effect == MOVE_EFFECT_SLEEP:
+            if not bm.status1 and bm.ability not in (ABILITY["VITAL_SPIRIT"], ABILITY["INSOMNIA"]):
+                changed = True
+        elif effect in (MOVE_EFFECT_POISON, MOVE_EFFECT_TOXIC):
+            typed = bm.has_type(poison) or bm.has_type(steel)
+            if bm.ability == ABILITY["IMMUNITY"] and loud:
+                prevented("psn", bm.ability)
+                return
+            if typed and by_ability and loud:
+                prevented("psn", None)
+                return
+            if effect == MOVE_EFFECT_POISON:
+                changed = not typed and not bm.status1 and bm.ability != ABILITY["IMMUNITY"]
+            elif not bm.status1:
+                if not typed:
+                    changed = bm.ability != ABILITY["IMMUNITY"]
+                else:
+                    self.result_flags |= MOVE_RESULT_DOESNT_AFFECT_FOE
+        elif effect == MOVE_EFFECT_BURN:
+            if bm.ability == ABILITY["WATER_VEIL"] and loud:
+                prevented("brn", bm.ability)
+                return
+            if bm.has_type(fire) and by_ability and loud:
+                prevented("brn", None)
+                return
+            changed = (not bm.has_type(fire) and bm.ability != ABILITY["WATER_VEIL"]
+                       and not bm.status1)
+        elif effect == MOVE_EFFECT_FREEZE:  # no sun
+            changed = (not bm.has_type(ice) and not bm.status1
+                       and bm.ability != ABILITY["MAGMA_ARMOR"])
+        elif effect == MOVE_EFFECT_PARALYSIS:
+            if bm.ability == ABILITY["LIMBER"]:
+                if loud:
+                    prevented("prlz", bm.ability)
+                return
+            changed = not bm.status1
+        if not changed:
+            return
+        if effect == MOVE_EFFECT_SLEEP:
+            bm.status1 |= (self.rng.next() & 3) + 2
+        else:
+            bm.status1 |= STATUS1_FOR_MOVE_EFFECT[effect]
+        self._emit_status(battler)
+        by = f"{self.name_with_prefix(scripting)}'s {_ability_text(self.active[scripting].ability)}"
+        self.say({
+            MOVE_EFFECT_SLEEP: f"{by} made {name} sleep!" if by_ability else f"{name} fell asleep!",
+            MOVE_EFFECT_POISON: f"{by} poisoned {name}!" if by_ability else f"{name} was poisoned!",
+            MOVE_EFFECT_BURN: f"{by} burned {name}!" if by_ability else f"{name} was burned!",
+            MOVE_EFFECT_FREEZE: f"{by} froze {name} solid!" if by_ability else f"{name} was frozen solid!",
+            MOVE_EFFECT_PARALYSIS: (f"{by} paralyzed {name}! It may be unable to move!" if by_ability
+                                    else f"{name} is paralyzed! It may be unable to move!"),
+            MOVE_EFFECT_TOXIC: f"{name} is badly poisoned!",
+        }[effect])
+        if effect in (MOVE_EFFECT_POISON, MOVE_EFFECT_TOXIC, MOVE_EFFECT_PARALYSIS, MOVE_EFFECT_BURN):
+            self.sync_effect = effect
+            self.sync_pending = True
 
     def _change_stat_buffs(self, battler: int, attacker: int, target: int, stat: int,
                            change: int, *, certain: bool, allow_ptr: bool) -> str | None:
@@ -1265,7 +1729,7 @@ class Battle:
             if bm.ability in (ABILITY["CLEAR_BODY"], ABILITY["WHITE_SMOKE"]) and not certain:
                 if allow_ptr:
                     self._record_ability(battler)
-                    return (f"{name}'s {ABILITY_NAMES[bm.ability].replace('_', ' ')}"
+                    return (f"{name}'s {_ability_text(bm.ability)}"
                             " prevents stat loss!")
                 return None
             if bm.ability == ABILITY["KEEN_EYE"] and not certain and stat == STAT_ACC:
@@ -1292,6 +1756,88 @@ class Battle:
             return f"{name}'s {STAT_NAMES[stat]} won't go higher!"
         bm.stages[stat] = min(MAX_STAT_STAGE, bm.stages[stat] + change)
         return f"{name}'s {STAT_NAMES[stat]} {'sharply ' if change == 2 else ''}rose!"
+
+    def _effect_status(self, attacker: int, target: int, move: int, slot: int | None,
+                       effect: int) -> None:
+        """data/battle_scripts_1.s BattleScript_EffectSleep, EffectPoison,
+        EffectToxic and EffectParalyze, each in its own order: attackstring
+        and ppreduce, the ability, status and type tests (so whether the
+        accuracy is drawn depends on the target), accuracycheck (a miss jumps
+        to BattleScript_ButItFailed, which prints the miss), then
+        setmoveeffect and seteffectprimary (and resultmessage, except for
+        sleep). No Substitute or Safeguard (not ported)."""
+        d = self.active[target]
+        name = self.name_with_prefix(target)
+        self._attack_string(attacker, move, slot)
+
+        def status(bits: int) -> bool:
+            return bool(d.status1 & bits) and d.mon.hp != 0  # Cmd_jumpifstatus
+
+        def fail(flag: int = MOVE_RESULT_FAILED) -> None:
+            """BattleScript_ButItFailed / BattleScript_NotAffected."""
+            self.result_flags |= flag
+            self.say(self._result_message(self.result_flags, target, attacker))
+
+        typed = d.has_type(TYPE_IDS["POISON"]) or d.has_type(TYPE_IDS["STEEL"])
+        if effect == MOVE_EFFECT_SLEEP:
+            if status(STATUS1_SLEEP):
+                self.say(f"{name} is already asleep!")
+                return
+            if d.ability in (ABILITY["INSOMNIA"], ABILITY["VITAL_SPIRIT"]):
+                self._record_ability(target)
+                self.say(f"{name} stayed awake using its {_ability_text(d.ability)}!")
+                return
+            if status(STATUS1_ANY):
+                return fail()
+        elif effect in (MOVE_EFFECT_POISON, MOVE_EFFECT_TOXIC):
+            if d.ability == ABILITY["IMMUNITY"]:  # BattleScript_ImmunityProtected
+                self._record_ability(target)
+                self.say(f"{name}'s {_ability_text(d.ability)} prevents poisoning!")
+                return
+            if status(STATUS1_POISON) or status(STATUS1_TOXIC_POISON):
+                self.say(f"{name} is already poisoned.")
+                return
+            if effect == MOVE_EFFECT_TOXIC and status(STATUS1_ANY):
+                return fail()
+            if typed:
+                return fail(MOVE_RESULT_DOESNT_AFFECT_FOE)
+            if status(STATUS1_ANY):
+                return fail()
+        else:  # paralysis
+            if d.ability == ABILITY["LIMBER"]:  # BattleScript_LimberProtected
+                self._record_ability(target)
+                self.say(f"{name}'s {_ability_text(d.ability)} prevents paralysis!")
+                return
+            _, flags = type_calc(0, self.active[attacker], d, move)
+            self.result_flags |= flags
+            if self.result_flags & MOVE_RESULT_NO_EFFECT:
+                return fail()
+            if status(STATUS1_PARALYSIS):
+                self.say(f"{name} is already paralyzed!")
+                return
+            if status(STATUS1_ANY):
+                return fail()
+        if not self._accuracy_hits(attacker, target, move):
+            self.result_flags |= MOVE_RESULT_MISSED
+            return fail()
+        self._set_move_effect(attacker, target, effect, 0, primary=True)
+        if effect != MOVE_EFFECT_SLEEP:
+            result = self._result_message(self.result_flags, target, attacker)
+            if result:
+                self.say(result)
+
+    def _effect_focus_energy(self, attacker: int, move: int, slot: int | None) -> None:
+        """BattleScript_EffectFocusEnergy: attackstring, ppreduce, already
+        pumped -> BattleScript_ButItFailed, else setfocusenergy (no accuracy
+        check)."""
+        bm = self.active[attacker]
+        self._attack_string(attacker, move, slot)
+        if bm.status2 & STATUS2_FOCUS_ENERGY:
+            self.result_flags |= MOVE_RESULT_FAILED
+            self.say("But it failed!")
+            return
+        bm.status2 |= STATUS2_FOCUS_ENERGY
+        self.say(f"{self.name_with_prefix(attacker)} is getting pumped!")
 
     def _effect_stat_up(self, attacker: int, move: int, slot: int | None, stat: int,
                         change: int) -> None:
@@ -1320,10 +1866,13 @@ class Battle:
     # -- fainting, experience, replacement ------------------------------------------
 
     def _try_faint(self, battler: int) -> None:
-        """Cmd_tryfaintmon -> BattleScript_FaintTarget / FaintAttacker."""
+        """Cmd_tryfaintmon -> BattleScript_FaintTarget / FaintAttacker
+        (cleareffectsonfaint: status1 = 0, emitted)."""
         bm = self.active[battler]
         if bm.mon.hp == 0 and not bm.fainted_shown:
             bm.fainted_shown = True
+            bm.status1 = 0
+            self._emit_status(battler)
             self._clear_last_moves(battler)
             self.say(f"{self.name_with_prefix(battler)} fainted!")
 
@@ -1739,7 +2288,7 @@ class TrainerBattle(Battle):
                 jump = {"if_hp_less_than": value < args[1], "if_hp_more_than": value > args[1],
                         "if_hp_equal": value == args[1], "if_hp_not_equal": value != args[1]}[op]
             elif op in ("if_status", "if_not_status"):
-                jump = bool(battler(args[0]).mon.status & args[1]) == (op == "if_status")
+                jump = bool(battler(args[0]).status1 & args[1]) == (op == "if_status")
             elif op in ("if_status2", "if_not_status2"):
                 jump = bool(battler(args[0]).status2 & args[1]) == (op == "if_status2")
             elif op in ("if_status3", "if_not_status3"):
@@ -1796,6 +2345,14 @@ class TrainerBattle(Battle):
                 else:
                     faints = t.mon.hp <= self._ai_damage(considered, self.ai_simulated_rng[slot])
                     jump = faints == (op == "if_can_faint")
+            elif op == "if_has_move_with_effect":
+                # Cmd_if_has_move_with_effect: AI_TARGET always jumps (BUGFIX
+                # off: the loop's result is never looked at).
+                jump = args[0] != AI_USER or any(
+                    m and MOVES[m]["effect"] == args[1] for m in a.mon.moves)
+            elif op in ("if_user_has_no_attacking_moves", "if_user_has_attacking_move"):
+                attacking = any(m and MOVES[m]["power"] != 0 for m in a.mon.moves)
+                jump = attacking == (op == "if_user_has_attacking_move")
             elif op == "get_move_power_from_result":
                 result = MOVES[result]["power"] if result in MOVES else 0
             elif op == "get_move_type_from_result":
@@ -1858,8 +2415,9 @@ class TrainerBattle(Battle):
 
     def _ai_should_switch(self) -> int | None:
         """ShouldSwitch for a single battle. Wrapping, Ingrain, Shadow Tag,
-        Arena Trap, Magnet Pull, Perish Song, Wonder Guard, the absorbing
-        abilities and sleep (Natural Cure) cannot arise from what is ported."""
+        Arena Trap, Magnet Pull, Perish Song and Wonder Guard cannot arise
+        from what is ported; the absorbing abilities and a sleeping Natural
+        Cure holder (ShouldSwitchIfNaturalCure) are refused."""
         available = [i for i, mon in enumerate(self.enemy_party)
                      if mon.hp and i != self.active_index[1]]
         if not available:
@@ -1872,6 +2430,13 @@ class TrainerBattle(Battle):
                 if absorbing is not None and any(self.enemy_party[i].ability == absorbing
                                                  for i in available):
                     raise Refused("absorbing abilities are not ported")
+        bm = self.active[1]
+        if (bm.status1 & STATUS1_SLEEP and bm.ability == ABILITY["NATURAL_CURE"]
+                and bm.mon.hp >= bm.mon.stats["max_hp"] // 2):
+            # ShouldSwitchIfNaturalCure: its draws, switch target
+            # (GetMostSuitableMonToSwitchInto for a live battler) and the
+            # gBattleMoves[0xFFFF] read are not ported.
+            raise Refused("the AI's Natural Cure switch is not ported")
         if self._ai_has_super_effective(no_rng=False) or self._ai_stats_raised():
             return None
         for flags, modulo in ((MOVE_RESULT_DOESNT_AFFECT_FOE, 2), (MOVE_RESULT_NOT_VERY_EFFECTIVE, 3)):
@@ -1982,6 +2547,7 @@ class TrainerBattle(Battle):
     def _handle_enemy_switch(self, index: int) -> None:
         """BattleScript_ActionSwitch for the opponent (no Pursuit)."""
         self.say(f"{self._trainer_title()} withdrew {self.active[1].mon.name}!")
+        self._switch_out_abilities(1)
         self._send_out(1, index)
 
     def _finish(self) -> None:

@@ -916,7 +916,14 @@ class SimGame:
     def _step_done(self) -> None:
         """The player reached a tile centre after a step (pret
         ProcessPlayerFieldInput with checkStandardWildEncounter): a
-        walk-into signpost first, then the wild encounter check."""
+        walk-into signpost first, then the wild encounter check. A step
+        with a poisoned party mon is refused: TryStartStepCountScript's
+        UpdatePoisonStepCounter (field_poison.c DoPoisonFieldEffect, 1 HP
+        every 5 steps and EventScript_FieldPoison on a faint) runs before
+        both and is not ported."""
+        from .battle import STATUS1_PSN_ANY
+        if self.mons and any(mon.status & STATUS1_PSN_ANY for mon in self.mons):
+            raise SimUnsupported("overworld poison (field_poison.c) is not ported")
         self._walk_into_sign()
         self._wild_step()
 
