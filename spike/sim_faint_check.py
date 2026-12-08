@@ -15,15 +15,15 @@ Checks:
   a seed whose battle goes another way, seen as a different call result,
   is a divergence, not a mismatch). Every seed that follows the real
   flow must agree at every call on the situation, battle communication,
-  callback2, the text (compared where the real text is fully typed; mid-
-  typing reads are the generic battle-text typing gap of I2), its ready,
-  page, valid and source fields, the party's names and HP, the battle's two
-  mons, the outcome and the call's result. The enemy's HP is compared
-  exactly at 0 and otherwise as "alive" (damage rolls are battle.py's, proved
-  by sim_battle_check). A case passes when at least one seed follows the
-  real flow and none mismatches; a case that reaches the SHIFT question
-  passes when every seed refuses it (the question's battle text typing is
-  not ported).
+  callback2, the text (compared where the real text is fully typed; while it
+  types, only the page's frame-by-frame progress is modelled, not compared),
+  its ready, page, valid and source fields, the party's names and HP, the
+  battle's two mons, the outcome and the call's result. The enemy's HP is
+  compared exactly at 0 and otherwise as "alive" (damage rolls are battle.py's,
+  proved by sim_battle_check). A case passes when at least one seed follows
+  the real flow and none mismatches. Only the recorded call list is compared:
+  the oracle continuation the check used to append is ordinary random play
+  whose call count differs by seed, so it can never match exactly.
 - unit: sim-only cases (no emulator): both mons fainting in one turn asks
   no SHIFT question (HITMARKER_PLAYER_FAINTED), and the party screen
   refuses TrySwitchInPokemon's egg, already-selected, ability-prevented and
@@ -32,9 +32,8 @@ Checks:
   (the yes/no boxes, the forced party screen, the action menu), real
   against simulator, compared at every read. A sequence passes when one
   simulator seed agrees at every read up to the end or a refusal. Battle
-  text is compared only where it is settled, and a sequence stops at the
-  first answer that leaves the box (battle text types over ~70 frames there:
-  I2's idealisation).
+  text is compared only where it is settled; a sequence stops at the first
+  answer that leaves the box, whose text then types over the next frames.
 - sweep (entry_sweep): the opening A, a D-pad press and two As, the D-pad
   press at every second frame from 30 to 98 after the opening A.
 - controls: three red controls (the box opens on NO, the party shown in the
@@ -296,14 +295,12 @@ CASES = {
     "trainer_shift_six": ("trainer(enemy_hp=1, bench=5)",
                           ["fight(1)", "wait", "switch(5)"]),
 }
-# Cases whose real flow reaches the SHIFT question, which the simulator
-# refuses (its battle text typing is not ported): every seed must refuse
-# with this message. The question is asked whenever the trainer's mon faints
-# while the player's is alive, another can fight and the style is SHIFT.
-EXPECT_REFUSED = {name: "SHIFT question" for name in (
-    "trainer_shift_fight", "trainer_shift_switch", "trainer_shift_unsettled",
-    "trainer_shift_no", "trainer_shift_six")}
-EXTRA_CALLS = 4
+# Only the recorded call list is compared. After it the check would play on
+# with the oracle (fight/advance), but that continuation is ordinary random
+# play: its call count differs by seed (a faint, a miss or a crit changes the
+# number of calls), so it can never be compared exactly and adds no coverage
+# the wild cases do not already have.
+EXTRA_CALLS = 0
 SETTLE_FRAMES = 180
 
 
@@ -347,14 +344,15 @@ def drive(tools, read, calls: list[str], extra: int = EXTRA_CALLS):
     return rows
 
 
-def sim_rollout(real: Real, setup: str, calls: list[str], seed: int):
+def sim_rollout(real: Real, setup: str, calls: list[str], seed: int,
+                extra: int = EXTRA_CALLS):
     game, world = real.game(seed)
     try:
         if "slow()" in setup:
             for mon in game.battle.enemy_party:
                 mon.stats["spe"] = SLOW
         emu = SimEmu(game)
-        return drive(Tools(emu), sim_read_state, calls)
+        return drive(Tools(emu), sim_read_state, calls, extra=extra)
     finally:
         unregister(world)
 
@@ -453,7 +451,7 @@ def both_faint_case() -> tuple[bool, str]:
     """Both mons faint in one turn (Struggle kills the foe, its recoil the
     user): BattleScript_HandleFaintedMon asks no SHIFT question
     (HITMARKER_PLAYER_FAINTED stays set until the replacements). Control:
-    clearing the marker first asks it (now refused)."""
+    clearing the marker first asks it."""
     battle = _trainer_battle(struggle=True)
     battle.active[0].mon.hp = 1
     battle.active[1].mon.hp = 1
@@ -472,13 +470,10 @@ def both_faint_case() -> tuple[bool, str]:
     control.active[1].mon.hp = 1
     control.act("fight:struggle")
     control.player_fainted = False  # as if the faint had not been tracked
-    try:
-        control.act(control.choices()[0])
-    except sim.Refused as exc:
-        if "SHIFT question" in str(exc):
-            return True, "no SHIFT question after both fainted; the control asks it"
-        return False, f"the control refused for another reason: {exc}"
-    return False, "the control did not ask the SHIFT question"
+    control.act(control.choices()[0])
+    if "keep" not in control.choices():
+        return False, "the control did not ask the SHIFT question"
+    return True, "no SHIFT question after both fainted; the control asks it"
 
 
 def run_text_case() -> tuple[bool, str]:
@@ -488,7 +483,8 @@ def run_text_case() -> tuple[bool, str]:
     rng = Rng(11)
     growl = next(m for m, v in sim.MOVES.items() if v["name"] == "GROWL")
     tackle = next(m for m, v in sim.MOVES.items() if v["name"] == "TACKLE")
-    expected = {"RUN_AWAY": "ŒÙ RATTATA fled\nusing RUN AWAY!", "GUTS": sim.GOT_AWAY}
+    expected = {"RUN_AWAY": "ŒÙ RATTATA fled\nusing RUN AWAY!\\p",
+                "GUTS": sim.GOT_AWAY}
     for ability_name, speed in (("RUN_AWAY", 1), ("GUTS", 999)):
         player = [sim.create_mon(by("RATTATA"), 6, rng) for _ in range(2)]
         enemy = [sim.create_mon(by("RATTATA"), 6, rng)]
@@ -746,15 +742,16 @@ SWEEP = [[("a", gap), ("down", 40), ("a", 40), ("a", 100)]
 
 
 def broken_cursor():
-    """The yes/no box opens on NO."""
-    original = SimGame._lines_changed
+    """The yes/no box opens on NO (each key press on it sees the cursor on
+    NO, wherever the box was opened)."""
+    original = SimGame._battle_press
 
-    def lines_changed(self, now):
-        original(self, now)
+    def battle_press(self, key, frames=2):
         if self.battle_ui == "yesno":
             self.yesno_cursor = 1
-    SimGame._lines_changed = lines_changed
-    return lambda: setattr(SimGame, "_lines_changed", original)
+        return original(self, key, frames)
+    SimGame._battle_press = battle_press
+    return lambda: setattr(SimGame, "_battle_press", original)
 
 
 def broken_order():
@@ -798,11 +795,7 @@ CONTROLS = {"yes/no cursor starts on NO": broken_cursor,
 def failing(summary: dict) -> list[str]:
     bad = []
     for name, row in summary.items():
-        if name in EXPECT_REFUSED:
-            refused = row["refused"]
-            if not refused or any(EXPECT_REFUSED[name] not in r for r in refused):
-                bad.append(name)
-        elif row["mismatches"] or row["followed"] == 0:
+        if row["mismatches"] or row["followed"] == 0:
             bad.append(name)
     return bad
 
@@ -845,15 +838,6 @@ def main() -> int:
         only = tuple(args.case.split(",")) if args.case else ()
         summary = run_cases(real, args.seeds, only)
         for name, row in summary.items():
-            if name in EXPECT_REFUSED:
-                wanted = EXPECT_REFUSED[name]
-                ok = (len(row["refused"]) == args.seeds
-                      and all(wanted in refused for refused in row["refused"]))
-                failed |= not ok
-                print(f"{'PASS' if ok else 'FAIL'} {name}: {row['calls']} calls, "
-                      f"{len(row['refused'])}/{args.seeds} seeds refused "
-                      f"({wanted!r} expected)")
-                continue
             ok = row["followed"] > 0 and not row["mismatches"]
             failed |= not ok
             print(f"{'PASS' if ok else 'FAIL'} {name}: {row['calls']} calls, "

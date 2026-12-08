@@ -537,6 +537,10 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
         return {"stop": stop, "snapshot_in_battle": snapshot_in_battle,
                 "steps": sim.harness.step,
                 "battles": game.battles,
+                # gBattleOutcome: the last battle's result (1 won, 2 lost,
+                # 4 ran), kept after it; a world stopped by the badge or a
+                # whiteout ended in one.
+                "battle_outcome": game.battle_outcome,
                 "final_situation": ("party_menu" if game.battle is not None
                                     and game.battle_ui == "party" else ""),
                 "flags": sorted(game.quest_flags), "rows": rows,
