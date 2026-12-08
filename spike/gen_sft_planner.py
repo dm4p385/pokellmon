@@ -222,11 +222,14 @@ def world_setting(seed: int) -> bool:
 
 def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
               out_dir: Path = WORLDS, log=print,
-              key_decisions: bool = True, teacher_class: type = Teacher) -> dict:
+              key_decisions: bool = True, teacher_class: type = Teacher,
+              game_kwargs: dict | None = None) -> dict:
     """Play one world; write its decisions and summary to out_dir/seed.jsonl.
 
     ``teacher_class`` lets an eval swap the planner's reply source (it must
     subclass ``Teacher``); the default is the training path's own.
+    ``game_kwargs`` are extra ``SimGame`` options (an eval's simulator
+    settings); the training path passes none.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     final = out_dir / f"{seed}.jsonl"
@@ -238,7 +241,7 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
     started = time.monotonic()
     counts = Counter()
     try:
-        game = SimGame(world, Rng(world.seed))
+        game = SimGame(world, Rng(world.seed), **(game_kwargs or {}))
         teacher = teacher_class(game, call)
         sim = SimRunner(game, policy=teacher, config=sim_config(MAX_STEPS))
         sim.start()
