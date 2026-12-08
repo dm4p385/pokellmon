@@ -1,0 +1,882 @@
+"""Battle SFT data from standalone battle scenarios (design section 6).
+
+A battle is played in the simulator alone, not inside a world: a sampled
+matchup (player party, enemy party, bag, wild or trainer) is started in a
+``SimGame``, the harness renders each battle prompt exactly as it does in a
+run (``SimRunner``), and DeepSeek (``eval_decisions.deepseek``, the eval v2
+arm, user-approved for training data) answers it. Every decision is valued
+with the battle answer key of ``docs/eval-battle-v2.md``: each legal action
+is forced, the battle is finished with the harness's scripted rule
+(``oracle.rule_battle``), over three RNG draws, and an action is acceptable
+within ``TOLERANCE`` of the best. Only acceptable replies are kept; states
+where every action is acceptable are uninformative and go to the full set
+only.
+
+    play SEED_RANGE [WORKERS]   e.g. play 1000-1019 4
+    report                      kept rate, informative share, action mix
+    export                      chat JSONL: train.jsonl (informative, the
+                                main set) and train_all.jsonl (the rest too)
+
+A scenario is one battle; up to ``MAX_DECISIONS`` prompts are keyed per
+battle. Output (git-ignored): states/sft/battle/scenarios/<seed>.jsonl (one
+line per decision, then one "battle" line; written to .tmp and renamed when
+the battle ends, so an interrupted battle is replayed).
+
+IMPORTANT: battle executor turns may only become training data once the I2
+check (battle screens and text match the real game) passes. Until then this
+script exists to be built and tested on a small run only.
+
+What is shared with eval v2 rather than copied: ``TOLERANCE`` and the value
+of one draw (``value``) are imported from ``spike/eval_battle_v2.py``, the
+draw offsets from ``spike/lookahead.py``, and the reply rule is the live
+executor's own ``validate_tool_call``. Where the simulator cannot do what
+the emulator did:
+
+- The forced action is given to the simulator's own ``Battle.act`` instead
+  of button presses: the simulator models the battle logic, not button
+  timing. A choice the battle does not offer is never forced.
+- An offset of N idle frames is N draws from ``Random()`` (``sim_key.py``,
+  the simulator has no per-frame RNG).
+- The finish calls ``oracle.rule_battle`` with the four fields it reads
+  (situation, party, enemy, tools), rendered as ``Observation.from_state``
+  renders them, because a bare battle has no harness Observation.
+- Items are in the key (the battle menu offers them) but the simulator's
+  battle BAG screen is not ported, so when the teacher picks an item the
+  battle continues with the rule's action instead; the example is kept.
+"""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import functools
+import json
+import random
+import sys
+import time
+import traceback
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from eval_battle_v2 import TOLERANCE, value  # noqa: E402
+from eval_decisions import ARMS, strip_thinking  # noqa: E402
+from lookahead import OFFSETS  # noqa: E402
+
+from pokellmon import runner as _harness_runner  # noqa: E402
+from pokellmon.data import ITEMS  # noqa: E402
+from pokellmon.oracle import rule_battle  # noqa: E402
+from pokellmon.output import validate_tool_call  # noqa: E402
+from pokellmon.prompts import TOOL_SETS  # noqa: E402
+from pokellmon.sim import battle as sim  # noqa: E402
+from pokellmon.sim.game import (POCKETS, SimEpisodeEnd, SimGame,  # noqa: E402
+                                SimUnsupported)
+from pokellmon.sim.rng import Rng  # noqa: E402
+from pokellmon.sim.runner import BridgePolicy, SimRunner, sim_config  # noqa: E402
+from pokellmon.sim.worldgen import (ENEMY_SPECIES, PLAYER_SPECIES,  # noqa: E402
+                                    generate_world, register, unregister)
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "states" / "sft" / "battle"
+SCENARIOS = OUT / "scenarios"
+TRAIN = OUT / "train.jsonl"
+TRAIN_META = OUT / "train_meta.jsonl"
+TRAIN_ALL = OUT / "train_all.jsonl"
+TRAIN_ALL_META = OUT / "train_all_meta.jsonl"
+# Prompts keyed per battle. A battle's early turns are the varied ones (full
+# HP, fresh PP); later turns repeat the same menu, so four cover a battle and
+# keep the DeepSeek cost per scenario bounded.
+MAX_DECISIONS = 4
+# Harness turns per battle before it is abandoned (a stuck menu, not a long
+# battle: decisions stop at MAX_DECISIONS anyway).
+MAX_TURNS = 60
+# Battle turns the finish may take before a draw counts as unfinished
+# (eval v2 rule 6: 150 steps).
+MAX_FINISH_TURNS = 150
+PROVIDER_ATTEMPTS = 6
+PROVIDER_BACKOFF = (5, 15, 30, 60, 120)
+# A reply with a real place or person name is sampled again (the planner's
+# rule); after this many it is kept out of the data.
+NAME_RESAMPLES = 3
+DEEPSEEK, DEEPSEEK_THINKING = ARMS["deepseek"]  # as eval v2's DeepSeek arm
+BATTLE_TOOLS = ("fight", "switch", "use_item", "run")
+# Status conditions the scenarios start mons in (all handled by the ported
+# end-turn and move effects; sleep/freeze need counters no scenario sets).
+START_STATUSES = {"poison": sim.STATUS1_POISON, "burn": sim.STATUS1_BURN,
+                  "paralysis": sim.STATUS1_PARALYSIS}
+# Invented trainer names (checked against pret's trainers.h): never a real
+# character's, so no real name reaches a prompt.
+TRAINER_NAMES = ("VELA", "ODA", "KITO", "MERA")
+TRAINER_CLASS_NAME = "TRAINER"
+
+# Every Runner() runs `git rev-parse` (its manifest's harness_commit): asked
+# once per process, as sim_key.py does.
+_harness_runner._git_commit = functools.cache(_harness_runner._git_commit)
+
+
+class ProviderFailed(BaseException):
+    """DeepSeek gave no answer after PROVIDER_ATTEMPTS: the battle stops; a
+    provider error is never scored or kept."""
+
+
+# -- scenarios -------------------------------------------------------------
+
+def mon_spec(mon) -> dict:
+    """A ``battle.Mon`` as JSON, enough to rebuild it exactly."""
+    return {"species": mon.species, "level": mon.level,
+            "personality": mon.personality, "ivs": list(mon.ivs),
+            "evs": list(mon.evs), "moves": list(mon.moves),
+            "pp": list(mon.pp), "hp": mon.hp, "status": mon.status,
+            "is_player_ot": mon.is_player_ot}
+
+
+def mon_from(spec: dict):
+    """The ``Mon`` a spec describes (stats from its species, level, IVs,
+    EVs and personality; exp for its level, as CreateMon sets it)."""
+    ivs, evs = tuple(spec["ivs"]), tuple(spec["evs"])
+    stats = sim.calc_stats(spec["species"], spec["level"], ivs, evs,
+                           spec["personality"])
+    return sim.Mon(species=spec["species"], level=spec["level"],
+                   personality=spec["personality"], ivs=ivs, evs=evs,
+                   moves=list(spec["moves"]), pp=list(spec["pp"]),
+                   hp=min(spec["hp"], stats["max_hp"]),
+                   stats=stats, status=spec.get("status", 0),
+                   exp=sim.exp_for_level(spec["species"], spec["level"]),
+                   is_player_ot=spec.get("is_player_ot", True))
+
+
+def _weaken(rng: random.Random, mon, *, full=False) -> None:
+    """Sample the starting HP fraction, PP and status of a mon."""
+    fraction = 1.0 if full else rng.choice((1.0, 1.0, 0.75, 0.5, 0.25))
+    mon.hp = max(1, int(mon.stats["max_hp"] * fraction))
+    for slot in range(len(mon.pp)):
+        if rng.random() < 0.25:
+            mon.pp[slot] = rng.randint(0, max(0, mon.pp[slot] - 1))
+    if not any(mon.pp):
+        mon.pp[0] = 1
+    if rng.random() < 0.25:
+        mon.status = START_STATUSES[rng.choice(sorted(START_STATUSES))]
+
+
+def make_scenario(seed: int) -> dict:
+    """One battle scenario, reproducible from ``seed`` alone.
+
+    Species come from worldgen's pools (every one allowed at level 8 and none
+    held out), levels stay at or below ``WORLD_MAX_LEVEL``, and the mons are
+    created by the simulator's own CreateMon (``create_mon`` / ``make_wild``)
+    so moves, IVs and abilities are what the game would give them.
+    """
+    rng = random.Random(f"battle-sft:{seed}")
+    create = Rng((seed * 2654435761 + 1) & 0xFFFFFFFF)
+    battle_seed = (seed * 1103515245 + 24691) & 0xFFFFFFFF
+    trainer = rng.random() < 0.5
+    player = []
+    for _ in range(rng.choice((1, 2, 2, 3))):
+        mon = sim.create_mon(rng.choice(PLAYER_SPECIES), rng.randint(3, 8),
+                             create)
+        _weaken(rng, mon)
+        player.append(mon_spec(mon))
+    enemy = []
+    if trainer:
+        for _ in range(rng.choice((1, 2, 2, 3))):
+            mon = sim.create_mon(rng.choice(ENEMY_SPECIES), rng.randint(3, 8),
+                                 create, trainer=True)
+            _weaken(rng, mon)
+            enemy.append(mon_spec(mon))
+    else:
+        mon = sim.make_wild(rng.choice(ENEMY_SPECIES), rng.randint(2, 7),
+                            create)
+        _weaken(rng, mon)
+        enemy.append(mon_spec(mon))
+    bag = {}
+    if rng.random() < 0.7:
+        bag[next(k for k, name in ITEMS.items() if name == "POTION")] = \
+            rng.randint(1, 2)
+    if rng.random() < 0.3:
+        bag[next(k for k, name in ITEMS.items() if name == "SUPER POTION")] = 1
+    return {"seed": seed, "trainer": trainer, "player": player,
+            "enemy": enemy, "bag": bag, "battle_seed": battle_seed,
+            "trainer_name": rng.choice(TRAINER_NAMES)}
+
+
+def build_battle(scenario: dict):
+    """The battle the scenario describes, fresh (mons and RNG new)."""
+    rng = Rng(scenario["battle_seed"])
+    player = [mon_from(spec) for spec in scenario["player"]]
+    enemy = [mon_from(spec) for spec in scenario["enemy"]]
+    bag = {int(item): count for item, count in scenario["bag"].items()}
+    if scenario["trainer"]:
+        return sim.TrainerBattle(
+            player, enemy, 1, bag, rng, trainer_class="YOUNGSTER",
+            trainer_name=scenario["trainer_name"],
+            class_name=TRAINER_CLASS_NAME, items=(), shift=False)
+    return sim.WildBattle(player, enemy[0], bag, rng)
+
+
+# -- the answer key (docs/eval-battle-v2.md) --------------------------------
+
+def action_id(choice: str) -> str:
+    """The key's action name for a Battle choice, in eval v2's spelling:
+    ``fight:1`` (1-based), ``switch:2``, ``item:POTION[:2]``, ``run``."""
+    kind, _, rest = choice.partition(":")
+    if kind in ("fight", "switch"):
+        return f"{kind}:{rest}" if rest == "struggle" \
+            else f"{kind}:{int(rest) + 1}"
+    if kind == "item":
+        name, _, target = rest.partition(":")
+        return f"item:{name}" + (f":{int(target) + 1}" if target else "")
+    return choice
+
+
+def teacher_action(reply: str, situation: str,
+                    active_index: int) -> str | None:
+    """The action id of a reply under the live executor's own rule (eval v2's
+    ``action_of``, keeping the item's target as the key names it)."""
+    call, error = validate_tool_call(
+        strip_thinking(reply), situation=situation,
+        offered=TOOL_SETS[situation])
+    if error is not None or call.name not in BATTLE_TOOLS:
+        return None
+    if call.name == "run":
+        return "run"
+    if call.name == "use_item":
+        target = call.args[1] if len(call.args) > 1 else "active"
+        index = (active_index if target == "active"
+                 else int(target) - 1 if isinstance(target, int) else None)
+        name = str(call.args[0]).upper()
+        return f"item:{name}" + ("" if index == active_index
+                                 else f":{index}")
+    return f"{call.name}:{call.args[0]}"
+
+
+class _RuleView:
+    """The fields ``oracle.rule_battle`` reads, rendered as
+    ``Observation.from_state`` renders them from a battle state."""
+    situation = "battle_menu"
+    tools = TOOL_SETS["battle_menu"]
+
+    def __init__(self, battle) -> None:
+        self.party = []
+        for mon in battle.party:
+            moves = " | ".join(
+                f"{sim.MOVES[move]['name']} {mon.pp[slot]}/"
+                f"{sim.max_pp(mon, slot)}"
+                for slot, move in enumerate(mon.moves))
+            self.party.append(
+                f"{mon.nickname or sim.SPECIES[mon.species]['name']} "
+                f"Lv{mon.level} HP {mon.hp}/{mon.stats['max_hp']}"
+                + (f" | {moves}" if moves else ""))
+        foe = battle.active[1].mon
+        percent = 100 * foe.hp // max(1, foe.stats["max_hp"])
+        self.enemy = f"Enemy: {foe.name} Lv{foe.level} HP {percent}%"
+
+
+def rule_choice(battle) -> str | None:
+    """The scripted rule's next choice: ``oracle.rule_battle``'s move at a
+    menu, the first able mon at a send-out, keep at a SHIFT question, run if
+    only that is left. None when the battle waits on nothing."""
+    choices = battle.choices()
+    if not choices:
+        return None
+    if battle.prompt == "next":
+        targets = [c for c in choices if c.startswith("switch:")]
+        return targets[0] if targets else ("run" if "run" in choices
+                                           else choices[0])
+    if battle.prompt == "send_out":
+        targets = [c for c in choices if c.startswith("switch:")]
+        return targets[0] if targets else choices[0]
+    if battle.prompt == "shift":
+        return "keep" if "keep" in choices else choices[0]
+    fights = [c for c in choices if c.startswith("fight:")]
+    if fights:
+        call = rule_battle(None, _RuleView(battle))
+        wanted = f"fight:{call.args[0] - 1}" if call is not None else ""
+        return wanted if wanted in fights else fights[0]
+    if "run" in choices:
+        return "run"
+    return choices[0]
+
+
+def one_draw(scenario: dict, prefix: list[str], action: str,
+             offset: int) -> dict:
+    """Force ``action`` after ``prefix`` and ``offset`` idle draws, finish the
+    battle with the rule, and return the outcome with the party's HP left."""
+    battle = build_battle(scenario)
+    try:
+        for choice in prefix:
+            battle.act(choice)
+        for _ in range(offset):
+            battle.rng.next()  # an idle frame's Random() draw
+        battle.act(action)
+        turns = 0
+        while battle.outcome is None:
+            turns += 1
+            if turns > MAX_FINISH_TURNS:
+                return {"error": "unfinished after "
+                                 f"{MAX_FINISH_TURNS} turns"}
+            choice = rule_choice(battle)
+            if choice is None:
+                return {"error": "unfinished: the battle waits on nothing"}
+            battle.act(choice)
+    except (sim.Refused, ValueError, IndexError, SimUnsupported) as exc:
+        return {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+    return {"outcome": battle.outcome,
+            "hp": sum(mon.hp for mon in battle.party),
+            "max_hp": sum(mon.stats["max_hp"] for mon in battle.party)}
+
+
+def key_state(scenario: dict, prefix: list[str]) -> dict:
+    """Every legal action's value: the mean of eval v2's value over the three
+    draws. A draw the simulator cannot finish marks the whole state
+    unsupported (the best value would be unknown)."""
+    battle = build_battle(scenario)
+    try:
+        for choice in prefix:
+            battle.act(choice)
+        actions = list(battle.choices())
+    except (sim.Refused, ValueError) as exc:
+        return {"unsupported": f"replay: {type(exc).__name__}: "
+                               f"{str(exc)[:120]}"}
+    values, draws = {}, {}
+    for action in actions:
+        taken = [one_draw(scenario, prefix, action, offset)
+                 for offset in OFFSETS]
+        broken = next((d["error"] for d in taken if "error" in d), None)
+        if broken is not None:
+            return {"unsupported": f"{action_id(action)}: {broken}"}
+        values[action_id(action)] = sum(value(d) for d in taken) / len(taken)
+        draws[action_id(action)] = [
+            {"outcome": d["outcome"], "hp": d["hp"],
+             "value": round(value(d), 3)} for d in taken]
+    return {"values": values, "draws": draws,
+            "acceptable": acceptable(values)}
+
+
+def acceptable(values: dict) -> list[str]:
+    """eval v2 rule 5: within TOLERANCE of the best action's value."""
+    if not values:
+        return []
+    best = max(values.values())
+    return sorted(action for action, v in values.items()
+                  if v >= best - TOLERANCE)
+
+
+def is_informative(record: dict) -> bool:
+    """The key separates the actions (eval v2's drop rule: not every one
+    acceptable)."""
+    values = (record.get("key") or {}).get("values") or {}
+    return bool(values) and len(record["acceptable"]) < len(values)
+
+
+def is_kept(record: dict) -> bool:
+    """A valid reply, a keyed state with every draw finishable and at least
+    two actions, and the reply's action acceptable."""
+    values = (record.get("key") or {}).get("values") or {}
+    return bool(record.get("valid") and record.get("action") in
+                record.get("acceptable", []) and len(values) >= 2)
+
+
+# -- playing a battle through the harness -----------------------------------
+
+class ChoiceLog:
+    """Records every choice given to a battle (the game layer's calls to
+    ``Battle.act``), so a battle can be replayed exactly."""
+
+    def __init__(self, battle) -> None:
+        self.battle = battle
+        self.choices: list[str] = []
+        self._act = battle.act
+
+    def __enter__(self) -> "ChoiceLog":
+        self.battle.act = self.act
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.battle.act = self._act
+
+    def act(self, choice: str):
+        self.choices.append(choice)
+        return self._act(choice)
+
+
+def new_game(scenario: dict, world) -> SimGame:
+    """The scenario's battle started in a SimGame on ``world``."""
+    game = SimGame(world, Rng(scenario["battle_seed"]))
+    game.mons = [mon_from(spec) for spec in scenario["player"]]
+    game._sync_party()
+    game.bag = {pocket: [] for pocket in POCKETS}
+    game.bag["items"] = [{"item": int(item), "name": ITEMS[int(item)],
+                         "quantity": count}
+                        for item, count in scenario["bag"].items()]
+    bag = {int(item): count for item, count in scenario["bag"].items()}
+    rng = Rng(scenario["battle_seed"])
+    if scenario["trainer"]:
+        enemy = [mon_from(spec) for spec in scenario["enemy"]]
+        game.begin_battle(lambda _bag: sim.TrainerBattle(
+            game.mons, enemy, 1, bag, rng, trainer_class="YOUNGSTER",
+            trainer_name=scenario["trainer_name"],
+            class_name=TRAINER_CLASS_NAME, items=(), shift=False,
+            **game.battle_kwargs()))
+    else:
+        enemy = mon_from(scenario["enemy"][0])
+        game.begin_battle(lambda _bag: sim.WildBattle(
+            game.mons, enemy, bag, rng, **game.battle_kwargs()))
+    return game
+
+
+def open_runner(scenario: dict, world) -> tuple[SimRunner, SimGame]:
+    """A SimRunner on the scenario's battle, at its first prompt."""
+    game = new_game(scenario, world)
+    sim_runner = SimRunner(game, policy=BridgePolicy(),
+                           config=sim_config(MAX_TURNS))
+    sim_runner.start()
+    # Mid-run: the battle is already under way, so the start and no-target
+    # planner triggers must not fire (a standalone battle has no target).
+    sim_runner.harness.started = True
+    sim_runner.harness.no_target_fired = True
+    return sim_runner, game
+
+
+def replay_prompt(scenario: dict, replies: list[str]) -> str:
+    """The prompt the harness renders after ``replies`` (the check's
+    re-render: byte-identical to what play saw)."""
+    world = generate_world(scenario["seed"])
+    register(world)
+    try:
+        sim_runner, _ = open_runner(scenario, world)
+        try:
+            turn = sim_runner.next_turn()
+            for reply in replies:
+                if turn["kind"] != "executor":
+                    raise RuntimeError(f"turn {turn['kind']} before a reply")
+                sim_runner._reply(reply)
+                turn = sim_runner.next_turn()
+            if turn["kind"] != "executor":
+                raise RuntimeError(f"turn {turn['kind']} at the decision")
+            return turn["prompt"]
+        finally:
+            sim_runner.close()
+    finally:
+        unregister(world)
+
+
+def scripted_reply(game: SimGame, situation: str) -> str:
+    """The reply for a turn that is not keyed: the scripted executor's own
+    conduct (battle rule, advance text, no to questions, first able mon)."""
+    battle = game.battle
+    if situation in ("battle_menu", "battle_moves") and battle is not None:
+        if battle.prompt is None:
+            call = rule_battle(None, _RuleView(battle))
+            slot = call.args[0] if call is not None else 1
+            if not 1 <= slot <= len(battle.active[0].mon.moves) or \
+                    battle.active[0].mon.pp[slot - 1] == 0:
+                slot = next((i + 1 for i, pp in
+                             enumerate(battle.active[0].mon.pp) if pp), 1)
+            return f"fight({slot})"
+        targets = [c for c in battle.choices() if c.startswith("switch:")]
+        if targets:
+            return "fight(1)"  # the A on the yes/no box answers YES
+        if "run" in battle.choices():
+            return "run()"
+        return "fight(1)"
+    if situation == "party_menu":
+        order = game.battle_order or list(range(len(game.mons)))
+        for position, index in enumerate(order, 1):
+            if position > 1 and game.mons[index].hp > 0:
+                return f"switch({position})"
+        return "switch(1)"
+    if situation == "choice":
+        return "choose(no)"
+    return "advance()"
+
+
+def normal_decision(game: SimGame, situation: str) -> bool:
+    """A turn the key covers: the action menu (or move list) of a battle,
+    not a yes/no box or a party screen."""
+    battle = game.battle
+    return (battle is not None and battle.outcome is None
+            and situation in ("battle_menu", "battle_moves")
+            and battle.prompt is None
+            and any(c.startswith("fight") for c in battle.choices()))
+
+
+def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
+              out_dir: Path = SCENARIOS, log=print) -> dict:
+    """Play one battle scenario; write its decisions and summary."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"{seed}.jsonl"
+    partial = out_dir / f"{seed}.jsonl.tmp"
+    scenario = make_scenario(seed)
+    world = generate_world(seed)
+    register(world)
+    started = time.monotonic()
+    counts = Counter()
+    handle = partial.open("w")
+    sim_runner = None
+    try:
+        sim_runner, game = open_runner(scenario, world)
+        with ChoiceLog(game.battle) as log_choices:
+            replies: list[str] = []
+            stop = ""
+            provider_errors: list[str] = []
+            resamples = 0
+            stuck = 0
+            while True:
+                turn = sim_runner.next_turn()
+                if turn["kind"] != "executor":
+                    stop = f"runner {turn['kind']}"
+                    break
+                if sim_runner.harness.step > MAX_TURNS:
+                    stop = "turn cap"
+                    break
+                if stuck > 4:
+                    stop = "stuck (no battle choice for 5 turns)"
+                    break
+                situation = game.state()["situation"]
+                consumed = len(log_choices.choices)
+                decisions = counts["decisions"]
+                if normal_decision(game, situation) and \
+                        decisions < max_decisions:
+                    record = decision(scenario, decisions, turn["prompt"],
+                                      situation, game, replies,
+                                      log_choices.choices, call)
+                    provider_errors += record.pop("provider_errors", [])
+                    resamples += record.pop("resamples", 0)
+                    handle.write(json.dumps(record) + "\n")
+                    handle.flush()
+                    counts["decisions"] += 1
+                    log(f"seed {seed} decision {decisions}: "
+                        f"{record['action']} kept={record['kept']} "
+                        f"informative={record['informative']}")
+                    # Only a valid fight or run reply is fed: the teacher's
+                    # action steers the battle when the harness can carry it
+                    # out; items (no BAG screen) and switches (a party turn)
+                    # continue with the rule instead.
+                    feed = (record["raw"]
+                            if record["valid"]
+                            and (record["action"] or "").split(":")[0]
+                            in ("fight", "run") else scripted_reply(
+                                game, situation))
+                    if len(log_choices.choices) != consumed:
+                        raise RuntimeError("the teacher's reply ran a turn "
+                                           "before it was fed")
+                else:
+                    feed = scripted_reply(game, situation)
+                sim_runner.apply_executor_reply(feed)
+                replies.append(feed)
+                stuck = stuck + 1 if len(log_choices.choices) == consumed \
+                    else 0
+                if game.battle is None:
+                    stop = f"battle over ({game.battle_outcome})"
+                    break
+                if counts["decisions"] >= max_decisions:
+                    stop = "decision cap"
+                    break
+        summary = {"kind": "battle", "seed": seed, "scenario": scenario,
+                   "stop": stop, "decisions": counts["decisions"],
+                   "provider_errors": provider_errors,
+                   "name_resamples": resamples,
+                   "seconds": round(time.monotonic() - started, 1)}
+        handle.write(json.dumps(summary) + "\n")
+        handle.close()
+        handle = None
+        if stop.startswith("provider"):
+            partial.rename(out_dir / f"{seed}.provider_failed.jsonl")
+        else:
+            partial.rename(final)
+        return summary
+    except ProviderFailed as exc:
+        handle.write(json.dumps({"kind": "battle", "seed": seed,
+                                 "scenario": scenario,
+                                 "stop": f"provider error: {exc}",
+                                 "decisions": counts["decisions"]}) + "\n")
+        handle.close()
+        handle = None
+        partial.rename(out_dir / f"{seed}.provider_failed.jsonl")
+        return {"seed": seed, "stop": f"provider error: {exc}",
+                "decisions": counts["decisions"]}
+    except (SimUnsupported, SimEpisodeEnd, sim.Refused) as exc:
+        handle.write(json.dumps({"kind": "battle", "seed": seed,
+                                 "scenario": scenario,
+                                 "stop": f"refused: {exc}",
+                                 "decisions": counts["decisions"]}) + "\n")
+        handle.close()
+        handle = None
+        partial.rename(final)
+        return {"seed": seed, "stop": f"refused: {exc}",
+                "decisions": counts["decisions"]}
+    finally:
+        if sim_runner is not None:
+            sim_runner.close()
+        if handle is not None:
+            handle.close()
+            partial.rename(out_dir / f"{seed}.abandoned.jsonl")
+        unregister(world)
+
+
+def decision(scenario: dict, index: int, prompt: str, situation: str,
+             game: SimGame, replies: list[str], choices: list[str],
+             call) -> dict:
+    """One keyed battle decision: the harness prompt, the teacher's reply,
+    the key of every legal action and the reply's value under it."""
+    key = key_state(scenario, choices)
+    live = [action_id(choice) for choice in game.battle.choices()]
+    if "values" in key and set(key["values"]) != set(live):
+        raise RuntimeError(f"key replay actions {sorted(key['values'])} != "
+                           f"live {sorted(live)}")
+    record = {"kind": "decision", "seed": scenario["seed"], "index": index,
+              "trainer": scenario["trainer"], "situation": situation,
+              "prompt": prompt, "replies_before": list(replies),
+              "choices_before": list(choices),
+              "actions": live, "key": key}
+    if "values" in key:
+        record["acceptable"] = acceptable(key["values"])
+    else:
+        record["acceptable"] = []
+    raw, errors, resamples, hits = ask_teacher(prompt, call)
+    action = (teacher_action(raw, situation, game.battle.active_index[0])
+              if raw else None)
+    record.update(
+        raw=raw, action=action, active_index=game.battle.active_index[0],
+        valid=action is not None and action in live,
+        name_hits=hits, resamples=resamples, provider_errors=errors)
+    record["informative"] = is_informative(record)
+    record["kept"] = is_kept(record)
+    return record
+
+
+def ask_teacher(prompt: str, call) -> tuple[str, list[str], int, list[str]]:
+    """DeepSeek's reply: provider errors and empty replies retried, a reply
+    with a real name sampled again up to NAME_RESAMPLES times. Returns the
+    reply, the provider errors seen, the resamples and the name hits."""
+    from sft_data_check import Scanner
+    scanner = Scanner()
+    errors: list[str] = []
+    hits: list[str] = []
+    resamples = 0
+    for sample in range(NAME_RESAMPLES + 1):
+        text = _ask(prompt, call, errors)
+        hits = scanner.names(text) + scanner.species(text)
+        if not hits:
+            return text, errors, resamples, []
+        if sample < NAME_RESAMPLES:
+            resamples += 1
+    return text, errors, resamples, hits
+
+
+def _ask(prompt: str, call, errors: list[str]) -> str:
+    for attempt in range(PROVIDER_ATTEMPTS):
+        try:
+            text = call(prompt, "executor", DEEPSEEK_THINKING)
+        except Exception as exc:  # noqa: BLE001 - a provider error
+            errors.append(str(exc)[:200])
+        else:
+            if text.strip():
+                return text
+            errors.append("empty reply")
+        if attempt < len(PROVIDER_BACKOFF):
+            time.sleep(PROVIDER_BACKOFF[attempt])
+    raise ProviderFailed(errors[-1])
+
+
+# -- play command ----------------------------------------------------------
+
+def _play_job(seed: int) -> dict:
+    log_path = OUT / "logs" / f"{seed}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w") as log_file:
+        def log(line: str) -> None:
+            log_file.write(line + "\n")
+            log_file.flush()
+        try:
+            return play_seed(seed, log=log)
+        except Exception:  # noqa: BLE001 - one battle's bug, recorded
+            log(traceback.format_exc())
+            return {"seed": seed, "stop": "error (see log)"}
+
+
+def play(seeds: list[int], workers: int) -> None:
+    SCENARIOS.mkdir(parents=True, exist_ok=True)
+    todo = [seed for seed in seeds if not (SCENARIOS / f"{seed}.jsonl").exists()]
+    print(f"{len(seeds) - len(todo)} done, {len(todo)} to play, "
+          f"{workers} workers", flush=True)
+    with cf.ProcessPoolExecutor(workers) as pool:
+        futures = {pool.submit(_play_job, seed): seed for seed in todo}
+        for future in cf.as_completed(futures):
+            result = future.result()
+            print(f"seed {futures[future]}: {result.get('stop')} "
+                  f"decisions {result.get('decisions')} "
+                  f"{result.get('seconds')} s", flush=True)
+
+
+# -- report and export -----------------------------------------------------
+
+def load(folder: Path | None = None) -> tuple[list[dict], list[dict]]:
+    folder = SCENARIOS if folder is None else folder
+    decisions, battles = [], []
+    for path in sorted(folder.glob("*.jsonl")):
+        if ".provider_failed." in path.name or ".abandoned." in path.name:
+            continue
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            if row["kind"] == "decision":
+                if (row.get("key") or {}).get("values"):
+                    row["acceptable"] = acceptable(row["key"]["values"])
+                row["informative"] = is_informative(row)
+                row["kept"] = is_kept(row)
+                decisions.append(row)
+            else:
+                battles.append(row)
+    return decisions, battles
+
+
+def prompt_body(prompt: str) -> str:
+    """The prompt without its executor system block (which always ends with
+    the fixed harness text before the GOAL block). The block names
+    "Pokemon FireRed" by design; the scanner checks everything after it."""
+    head, marker, tail = prompt.partition("== GOAL ==")
+    return marker + tail if marker else prompt
+
+
+def select(decisions: list[dict], dropped: Counter | None = None) -> list[dict]:
+    """Kept decisions, no real names, prompts deduplicated."""
+    from sft_data_check import Scanner, contamination
+    scanner = Scanner()
+    dropped = dropped if dropped is not None else Counter()
+    seen, chosen = set(), []
+    for record in sorted(decisions, key=lambda r: (r["seed"], r["index"])):
+        if not record["kept"]:
+            continue
+        if record["prompt"] in seen:
+            dropped["duplicate prompt"] += 1
+            continue
+        hits = contamination(scanner, prompt_body(record["prompt"]),
+                             record["raw"])
+        if hits:
+            dropped["real names"] += 1
+            for hit in set(hits):
+                dropped[f"  {hit}"] += 1
+            continue
+        seen.add(record["prompt"])
+        chosen.append(record)
+    return chosen
+
+
+# Characters per prompt token, as the planner's estimate (no tokenizer is
+# installed here either).
+CHARS_PER_TOKEN = 3.0
+
+
+def approx_tokens(chars: int) -> int:
+    return round(chars / CHARS_PER_TOKEN)
+
+
+def report() -> None:
+    decisions, battles = load()
+    dropped = Counter()
+    chosen = select(decisions, dropped)
+    main = [d for d in chosen if d["informative"]]
+    print(f"TRAINING SET: {len(main)} informative examples ({TRAIN.name}); "
+          f"full set {len(chosen)} incl. uninformative ({TRAIN_ALL.name}); "
+          f"from {len(decisions)} decisions in {len(battles)} battles")
+    print("stop causes:", dict(Counter(
+        b["stop"].split(" [")[0][:60] for b in battles).most_common()))
+    errors = sum(len(b.get("provider_errors") or []) for b in battles)
+    failed = list(SCENARIOS.glob("*.provider_failed.jsonl"))
+    print(f"provider errors retried {errors}; battles abandoned on provider "
+          f"errors {len(failed)}")
+    per_battle = Counter(d["seed"] for d in decisions)
+    if per_battle:
+        counts = sorted(per_battle.values())
+        print(f"decisions per battle: min {counts[0]} median "
+              f"{counts[len(counts) // 2]} max {counts[-1]}")
+    unsupported = Counter(
+        ((d.get("key") or {}).get("unsupported") or "").split(":")[0]
+        for d in decisions if "unsupported" in (d.get("key") or {}))
+    print("unsupported states:", dict(unsupported.most_common(8)))
+    total = len(decisions)
+    kept = sum(d["kept"] for d in decisions)
+    informative = sum(d["informative"] for d in decisions)
+    kept_pct = f"{kept / total:.0%}" if total else "0%"
+    print(f"kept {kept}/{total} ({kept_pct}); informative {informative}/{total}"
+          f"; kept and informative "
+          f"{sum(d['kept'] and d['informative'] for d in decisions)}")
+    valid = [d for d in decisions if d["valid"]]
+    print(f"valid replies {len(valid)}/{total}; action mix (valid):",
+          dict(Counter((d["action"] or "").split(":")[0] for d in valid)
+               .most_common()))
+    kept_rows = [d for d in decisions if d["kept"]]
+    print("action mix (kept):",
+          dict(Counter((d["action"] or "").split(":")[0] for d in kept_rows)
+               .most_common()))
+    if valid:
+        print("  acceptable among valid:",
+              f"{sum(d['action'] in d['acceptable'] for d in valid)}"
+              f"/{len(valid)}")
+        print("  moves chosen:", dict(Counter(
+            d["action"] for d in valid if d["action"].startswith("fight"))
+            .most_common(8)))
+    print(f"full set: {len(chosen)} examples; dropped from kept: "
+          f"{ {k: v for k, v in dropped.items() if not k.startswith(' ')} }")
+    hits = [(k.strip(), v) for k, v in dropped.most_common() if k.startswith(" ")]
+    if hits:
+        print("  real-name hits in dropped examples:", hits[:10])
+    if chosen:
+        lengths = sorted(len(d["prompt"]) for d in chosen)
+        replies = sorted(len(d["raw"]) for d in chosen)
+        print(f"  prompt chars min {lengths[0]} median "
+              f"{lengths[len(lengths) // 2]} max {lengths[-1]} (~tokens "
+              f"{approx_tokens(lengths[0])}/"
+              f"{approx_tokens(lengths[len(lengths) // 2])}/"
+              f"{approx_tokens(lengths[-1])}, estimated)")
+        print(f"  reply chars median {replies[len(replies) // 2]}; total "
+              f"~tokens {approx_tokens(sum(lengths) + sum(replies))} "
+              "(estimated)")
+        print("  settings:", dict(Counter(
+            "trainer" if d["trainer"] else "wild" for d in chosen)))
+
+
+def export() -> None:
+    decisions, _ = load()
+    chosen = select(decisions)
+    main = [d for d in chosen if d["informative"]]
+
+    def write(path: Path, rows: list[dict], meta_path: Path) -> None:
+        with path.open("w") as train, meta_path.open("w") as meta:
+            for d in rows:
+                # LLMPolicy._chat sends the whole prompt (system block
+                # included) as one user message; the example is what
+                # deployment sends.
+                train.write(json.dumps({"messages": [
+                    {"role": "user", "content": d["prompt"]},
+                    {"role": "assistant", "content": d["raw"]}]}) + "\n")
+                meta.write(json.dumps({
+                    "seed": d["seed"], "index": d["index"],
+                    "trainer": d["trainer"], "situation": d["situation"],
+                    "action": d["action"], "acceptable": d["acceptable"],
+                    "values": d["key"]["values"],
+                    "informative": d["informative"]}) + "\n")
+
+    write(TRAIN, main, TRAIN_META)
+    write(TRAIN_ALL, chosen, TRAIN_ALL_META)
+    print(f"wrote {len(main)} informative examples to {TRAIN.name} (+ "
+          f"{TRAIN_META.name}) and the full set of {len(chosen)} to "
+          f"{TRAIN_ALL.name} (+ {TRAIN_ALL_META.name})")
+
+
+def parse_seeds(text: str) -> list[int]:
+    seeds = []
+    for part in text.split(","):
+        low, _, high = part.partition("-")
+        seeds += list(range(int(low), int(high or low) + 1))
+    return seeds
+
+
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else "report"
+    if command == "play":
+        play(parse_seeds(sys.argv[2]),
+             int(sys.argv[3]) if len(sys.argv) > 3 else 4)
+    elif command == "export":
+        export()
+    else:
+        report()
