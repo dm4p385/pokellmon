@@ -543,6 +543,11 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
                 "battle_outcome": game.battle_outcome,
                 "final_situation": ("party_menu" if game.battle is not None
                                     and game.battle_ui == "party" else ""),
+                # A whiteout that came from the field poison script: it is
+                # applied during an ordinary tool call (the next input ends
+                # the episode), so the last row is that call.
+                "field_whiteout": (game.episode_end == "whiteout"
+                                   and game.whiteout_applied),
                 "flags": sorted(game.quest_flags), "rows": rows,
                 "runner_exceptions": [row["result"] for row in rows
                                       if str(row.get("result", "")).startswith(

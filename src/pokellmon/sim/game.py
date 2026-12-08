@@ -148,6 +148,27 @@ ABILITY_ILLUMINATE = 35
 # money held.
 WHITEOUT_MONEY_MULTIPLIERS = (2, 4, 6, 9, 12, 16, 20, 25, 30)
 
+# Overworld poison (pret field_control_avatar.c UpdatePoisonStepCounter,
+# field_poison.c DoPoisonFieldEffect): VAR_POISON_STEP_COUNTER counts steps
+# mod 5; on the wrap every poisoned party mon loses 1 HP (a mon at 0 or 1 HP
+# faints) and the mosaic effect plays. A faint starts
+# EventScript_FieldPoison; a whole party down, EventScript_FieldWhiteOut.
+POISON_STEP_PERIOD = 5
+# The message pages, measured per frame on mGBA (sim_poison_check): a page
+# after a \p shows its first character 4 frames after the A press; a new
+# msgbox 3 frames, or 5 when the script converts the money first; an empty
+# page is ready 4 frames after it opens.
+FIELD_PAGE_FIRST = 4
+FIELD_MSG_FIRST = 3
+FIELD_MONEY_MSG_FIRST = 5
+# The whiteout text's last page is followed by a fade to black and
+# CB2_WhiteOut's 120-frame wait before DoWhiteOut (the warp, heal, money
+# loss). The warp's frame is not modelled: after the page waits for A the box
+# hides and shows the same page again while the script runs its fades, so the
+# warp depends on the press schedule (measured: 923 in one recording, 1277
+# and 1390 with other press patterns). The sim ends the episode when the last
+# page is done and applies DoWhiteOut's result (see SimGame._whiteout_apply).
+
 
 @dataclass
 class WildEncounterData:
@@ -367,6 +388,39 @@ class Page:
     # after this many printed ones starts the third line, so the game waits
     # for an A/B press (down arrow) and then scrolls SCROLL_FRAMES.
     scroll_after: int | None = None
+    # A page that is shown with no text at all (the empty page after a \p in
+    # "{nick} fainted…\p$"): _show does not skip it, and it is ready as soon
+    # as its printer reaches the terminator.
+    blank: bool = False
+    # Script commands that run when this page is acknowledged (a field script
+    # name, run by SimGame._field_script; a string keeps snapshots picklable).
+    script: str | None = None
+    # A press after this page is ready does nothing (the whiteout page, whose
+    # box stays up while the screen fades).
+    sticky: bool = False
+    # The last whiteout page: once its printer is done, the warp follows
+    # FIELD_WHITEOUT_WAIT frames later.
+    whiteout: bool = False
+
+    def shown(self, count: int) -> str:
+        """The page as the harness reads it after ``count`` game characters
+        (read_state decodes the raw message: fullwidth marks normalised)."""
+        from ..text import PUNCTUATION
+        return self.text[:count].translate(PUNCTUATION).strip()
+
+    def done_frame(self) -> int:
+        """The frame the printer finishes with no A/B taps (exact_typing),
+        computed from the same rule as printer() without stepping frames."""
+        if not self.exact_typing:
+            return self.started + TEXT_START_FRAMES + len(self.text) * \
+                TEXT_FRAMES_PER_CHAR
+        frame = self.started + (GAME_TEXT_START_FRAMES + TEXT_FRAMES_PER_CHAR
+                                if self.first_frames is None
+                                else self.first_frames)
+        for char in self.text[:-1]:
+            frame += GAME_NEWLINE_FRAMES if char == "\n" \
+                else TEXT_FRAMES_PER_CHAR
+        return frame if not self.text else frame + TEXT_FRAMES_PER_CHAR
 
     def printer(self, now: int) -> tuple[int, int | None]:
         """By the measured rule: the characters shown at frame ``now`` and
@@ -758,6 +812,12 @@ class SimGame:
         # Maps whose ON_TRANSITION script runs ``setrespawn`` (a world's
         # Pokemon Centers): map key -> respawn point.
         self.respawns = dict(getattr(world, "respawns", None) or {})
+        # Overworld poison (pret field_poison.c): the step counter (its var
+        # mod 5), the fainted mons still to announce, and the whiteout the
+        # last whiteout page schedules.
+        self.poison_steps = getattr(world, "poison_steps", 0)
+        self.poison_queue: list[int] = []
+        self.whiteout_applied = False
         text = getattr(world, "text", None)
         if text is not None:  # a snapshot taken with a box open
             self.page = text["page"]
@@ -910,8 +970,8 @@ class SimGame:
         text = None
         if page is not None:
             # A page still typing shows its typed part (read_state strips it).
-            text = (page.text if ready
-                    else page.text[:self.typed()].strip()) or None
+            text = (page.shown(len(page.text)) if ready
+                    else page.shown(self.typed())) or None
         source = "field" if page is not None else None
         if text and source == "field":
             # read_state: field text read while facing a sign is the sign's.
@@ -1128,8 +1188,10 @@ class SimGame:
             # place first, and the turn ends on a tile centre: the signpost
             # and wild encounter checks run there too (FieldGetPlayerInput
             # sets checkStandardWildEncounter at T_TILE_CENTER; measured on
-            # the emulator: two encounter checks for a reversing step).
-            self._step_done()
+            # the emulator: two encounter checks for a reversing step). A
+            # turn is no step: the step-count script (poison) does not run
+            # (tookStep needs runningState MOVING).
+            self._step_done(stepped=False)
             if self.page is not None or self.wild_mon is not None \
                     or self.battle is not None:
                 return
@@ -1172,28 +1234,156 @@ class SimGame:
             return
         self._step_done()
 
-    def _step_done(self) -> None:
+    def _step_done(self, stepped: bool = True) -> None:
         """The player reached a tile centre after a step (pret
-        ProcessPlayerFieldInput with checkStandardWildEncounter): a
-        walk-into signpost first, then the wild encounter check.
+        ProcessPlayerFieldInput with checkStandardWildEncounter): on a step
+        the step-count script first (poison), then a walk-into signpost,
+        then the wild encounter check.
 
-        A step with a poisoned party mon is refused: TryStartStepCountScript's
-        UpdatePoisonStepCounter (field_poison.c DoPoisonFieldEffect, 1 HP
-        every 5 steps and EventScript_FieldPoison on a faint) is not ported.
-        The step counter could be carried exactly (a SimGame field is in
-        snapshot), but the faint script's frame timing cannot be made exact
-        (no recording of a field-poison faint exists) and the whiteout text
-        and its blackout wait are unported: see the ledger."""
-        from .battle import STATUS1_PSN_ANY
-        poisoned = (any(mon.status & STATUS1_PSN_ANY for mon in self.mons)
-                    if self.mons is not None else
-                    any(mon["status"] & STATUS1_PSN_ANY for mon in self.party))
-        if poisoned:
-            raise SimUnsupported(
-                "overworld poison (field_poison.c): the faint script "
-                "EventScript_FieldPoison and the whiteout text are not ported")
+        ``stepped`` is False on a turn (tookStep needs runningState MOVING,
+        so the step-count script does not run): the poison counter only
+        counts real steps. A warp is handled before this and a ledge jump
+        counts (see _jump)."""
+        if stepped and self._poison_step():
+            return  # EventScript_FieldPoison took over: no sign or encounter
         self._walk_into_sign()
         self._wild_step()
+
+    # -- overworld poison (pret src/field_poison.c) ---------------------------
+
+    def _party_structs(self) -> list:
+        """The party as the game's mons: the battle.Mon records, or the
+        party dicts of a FireRed fixture."""
+        return self.mons if self.mons is not None else self.party
+
+    def _mon_present(self, mon) -> bool:
+        """IsMonValidSpecies / MON_DATA_SANITY_HAS_SPECIES: a real mon, not
+        an egg or an empty slot."""
+        if self.mons is not None:
+            return True
+        return mon.get("name") not in (None, "EGG")
+
+    def _mon_hp(self, mon) -> int:
+        return mon.hp if self.mons is not None else mon["hp"]
+
+    def _mon_status(self, mon) -> int:
+        return mon.status if self.mons is not None else mon["status"]
+
+    def _mon_name(self, mon) -> str:
+        """The nickname the faint text uses (GetMonData MON_DATA_NICKNAME,
+        StringGet_Nickname)."""
+        if self.mons is not None:
+            return mon.nickname or SPECIES[mon.species]["name"]
+        return mon.get("nickname") or mon.get("name") or "?"
+
+    def _set_mon(self, mon, *, hp: int | None = None,
+                 status: int | None = None) -> None:
+        """SetMonData for HP or status, kept in the party read_state shows."""
+        if self.mons is not None:
+            if hp is not None:
+                mon.hp = hp
+            if status is not None:
+                mon.status = status
+            self._sync_party()
+        else:
+            if hp is not None:
+                mon["hp"] = hp
+            if status is not None:
+                mon["status"] = status
+                mon["status_label"] = _state.status_label(status)
+
+    @staticmethod
+    def _is_poisoned(status: int) -> bool:
+        """GetAilmentFromStatus == AILMENT_PSN (poison or bad poison)."""
+        from .battle import STATUS1_PSN_ANY
+        return bool(status & STATUS1_PSN_ANY)
+
+    def _poison_field_effect(self) -> tuple[int, int]:
+        """DoPoisonFieldEffect: every party mon with a species whose ailment
+        is poison loses 1 HP (0 or 1 HP: it faints). Returns (fainted,
+        poisoned); the mosaic effect (fldeff_poison.c) is visual only."""
+        fainted = poisoned = 0
+        for mon in self._party_structs():
+            if not self._mon_present(mon) or \
+                    not self._is_poisoned(self._mon_status(mon)):
+                continue
+            hp = self._mon_hp(mon)
+            hp = hp - 1 if hp else 0
+            if hp == 0:
+                fainted += 1
+            self._set_mon(mon, hp=hp)
+            poisoned += 1
+        return fainted, poisoned
+
+    def _poison_step(self) -> bool:
+        """UpdatePoisonStepCounter: the counter runs on every step (no secret
+        base in a world); on its wrap the field effect, and if that fainted a
+        mon EventScript_FieldPoison starts (True, so the step's sign and wild
+        encounter checks do not run).
+
+        The mosaic effect is not modelled (no harness field changes)."""
+        self.poison_steps = (self.poison_steps + 1) % POISON_STEP_PERIOD
+        if self.poison_steps:
+            return False
+        fainted, _poisoned = self._poison_field_effect()
+        if not fainted:
+            return False
+        self.poison_queue = [
+            index for index, mon in enumerate(self._party_structs())
+            if self._mon_present(mon) and self._mon_hp(mon) == 0
+            and self._is_poisoned(self._mon_status(mon))]
+        self._show(self._faint_pages(FIELD_PAGE_FIRST))
+        return True
+
+    def _faint_pages(self, first_frames: int) -> list[Page]:
+        """The next "{nick} fainted…" box: FaintFromFieldPoison clears the
+        mon's status and names it, then the two pages (the second empty,
+        which its own A dismisses)."""
+        index = self.poison_queue.pop(0)
+        mon = self._party_structs()[index]
+        self._set_mon(mon, status=0)
+        return [
+            Page(text=f"{self._mon_name(mon)} fainted…", page=1,
+                 exact_typing=True, first_frames=first_frames),
+            Page(text="", page=2, blank=True, exact_typing=True,
+                 first_frames=FIELD_PAGE_FIRST, script="poison_next"),
+        ]
+
+    def _whiteout_pages(self) -> list[Page]:
+        """white_out.inc EventScript_FieldWhiteOut: checkmoney picks the text
+        (Text_WhitedOutLostMoney with the money loss in STR_VAR_1, else
+        Text_WhitedOut); its last page then holds through the fade and the
+        warp."""
+        player = self.player_name
+        if self.money >= 1:
+            texts = [f"{player} is out of usable\nPOKéMON!",
+                     f"{player} panicked and lost ¥{self._whiteout_money()}…",
+                     "… … … …",
+                     f"{player} whited out!"]
+        else:
+            texts = [f"{player} is out of usable\nPOKéMON!",
+                     f"{player} whited out!"]
+        pages = [
+            Page(text=text, page=number + 1, exact_typing=True,
+                 first_frames=(FIELD_MONEY_MSG_FIRST if number == 0
+                               else FIELD_PAGE_FIRST))
+            for number, text in enumerate(texts)]
+        pages[-1].whiteout = True
+        pages[-1].sticky = True
+        return pages
+
+    def _field_script(self, name: str) -> list[Page]:
+        """The script commands after a page (Page.script), as the pages they
+        put up: Task_TryFieldPoisonWhiteOut's next fainted mon, then
+        EventScript_FieldWhiteOut when the whole party is down."""
+        if name != "poison_next":
+            raise SimUnsupported(f"the field script {name} is not ported")
+        if self.poison_queue:
+            return self._faint_pages(FIELD_MSG_FIRST)
+        if all(not self._mon_present(mon) or self._mon_hp(mon) == 0
+               for mon in self._party_structs()):
+            return self._whiteout_pages()
+        return []
 
     def _ability_effect(self) -> int:
         """GetAbilityEncounterRateModType: 1 for a lead with STENCH, 2 for
@@ -1296,18 +1486,16 @@ class SimGame:
         self.on_wild_encounter(self, self.wild_mon, slot)
         return True
 
-    def whiteout(self) -> int:
-        """pret overworld.c DoWhiteOut after a lost battle: lose money
-        (ComputeWhiteOutMoneyLoss), heal the party (HealPlayerParty), warp
-        to the respawn point facing north (CB2_WhiteOut). Returns the money
-        lost. The "scurried back home" text and the healer's script that
-        follow are scripted cutscenes and not ported."""
-        if self.respawn is None:
-            raise SimUnsupported("no respawn point is known")
+    def _whiteout_money(self) -> int:
+        """ComputeWhiteOutMoneyLoss: the party's highest level * 4 * the
+        badge multiplier, capped at the money held."""
         top = max([mon["level"] for mon in self.party] + [1])
-        lost = min(self.money, top * 4 * WHITEOUT_MONEY_MULTIPLIERS[
+        return min(self.money, top * 4 * WHITEOUT_MONEY_MULTIPLIERS[
             sum(map(bool, self.badges))])
-        self.money -= lost
+
+    def _restore_party(self) -> None:
+        """HealPlayerParty: full HP and PP, no status, in the party records
+        and in read_state's party."""
         if self.mons is not None:
             self._heal_party()
         for mon in self.party:
@@ -1316,19 +1504,48 @@ class SimGame:
             mon["status_label"] = _state.status_label(0)
             for move in mon["moves"]:
                 move["pp"] = move["max_pp"]
+
+    def _warp_respawn(self) -> None:
+        """Warp to the respawn point (CB2_WhiteOut -> DoWhiteOut ->
+        Overworld_SetWhiteoutRespawnPoint, WarpIntoMap)."""
+        if self.respawn is None:
+            raise SimUnsupported("no respawn point is known")
+        key, x, y = self.respawn
+        self.key, self.x, self.y = tuple(key), x, y
+        self._load_map()
+
+    def _whiteout_apply(self) -> None:
+        """DoWhiteOut at the warp frame of a field whiteout: money, heal,
+        warp. The box and facing stay until the box clears
+        (FIELD_WHITEOUT_CLEAR)."""
+        self.money -= self._whiteout_money()
+        self._restore_party()
+        self._warp_respawn()
+        self.episode_end = "whiteout"
+
+    def whiteout(self) -> int:
+        """pret overworld.c DoWhiteOut after a lost battle: lose money
+        (ComputeWhiteOutMoneyLoss), heal the party (HealPlayerParty), warp
+        to the respawn point facing north (CB2_WhiteOut). Returns the money
+        lost. The "scurried back home" text and the healer's script that
+        follow are scripted cutscenes and not ported."""
+        lost = self._whiteout_money()
+        self.money -= lost
+        self._restore_party()
         self.page, self.pages = None, []
         self.wild_mon = None
         self.pending_warp = None
-        key, x, y = self.respawn
-        self.key, self.x, self.y = tuple(key), x, y
+        self._warp_respawn()
         self.facing = "up"
-        self._load_map()
         return lost
 
     def _jump(self, direction: str) -> None:
         """A ledge facing the way the player walks: a two-tile jump
         (ShouldJumpLedge, PlayerJumpLedge; the landing tile is not
-        checked). The camera moves a tile at a time."""
+        checked). The camera moves a tile at a time. The jump still counts a
+        step for the poison counter: DoForcedMovement sets runningState
+        MOVING and the jump ends at a tile centre (the forced flag's state
+        at that frame is not measured, so this is pret-read, not compared)."""
         dx, dy = DIRECTIONS[direction]
         before = (self.x, self.y)
         for _ in range(2):
@@ -1357,12 +1574,26 @@ class SimGame:
             self._warp(warp)
         if self.battle is not None:
             self._battle_text_update(self.frames)
+        self._whiteout_progress()
         page = self.page
         done = page.printer(self.frames)[1] if page is not None \
             and page.fanfare else None
         if done is not None and self.frames >= done + page.fanfare:
             self._apply(page)
             self._show(self.pages, done + page.fanfare)
+
+    def _whiteout_progress(self) -> None:
+        """The field whiteout: once the last whiteout page is done,
+        DoWhiteOut's result (money, heal, respawn) is applied and the
+        episode ends at the next input. The fade and CB2_WhiteOut's
+        120-frame wait before the warp are not modelled (their frame is not
+        exact, see the constants)."""
+        page = self.page
+        if self.whiteout_applied or page is None or not page.whiteout:
+            return
+        if page.printer(self.frames)[1] is not None:
+            self.whiteout_applied = True
+            self._whiteout_apply()
 
     def press(self, key: str, frames: int = 2) -> None:
         """A button tap."""
@@ -1400,6 +1631,8 @@ class SimGame:
             # A while a page types only speeds it up for the press; through
             # a fanfare or before the yes/no box shows it does nothing.
             return
+        if page.sticky:
+            return  # the whiteout page: its box waits for the warp
         if page.choice:
             if key == "b" and not page.no_on_b:
                 return
@@ -1410,6 +1643,8 @@ class SimGame:
             return
         delay = page.next_delay
         self._apply(page)
+        if page.script:
+            self.pages = self._field_script(page.script) + self.pages
         self._show(self.pages, self.frames + delay if delay else None)
 
     def box_open(self) -> bool:
@@ -1428,7 +1663,7 @@ class SimGame:
 
     def _show(self, pages: list[Page], started: int | None = None) -> None:
         pages = list(pages)
-        while pages and not pages[0].text:
+        while pages and not pages[0].text and not pages[0].blank:
             self._apply(pages.pop(0))
         self.page = pages[0] if pages else None
         self.pages = pages[1:]
@@ -1670,10 +1905,13 @@ class SimGame:
     def begin_battle(self, make) -> None:
         """Start a battle: ``make(bag)`` builds it (the bag as {item id:
         quantity}). gBattleOutcome is cleared at the start (battle_main.c
-        BattleStartClearSetData). A refusal ends the episode."""
+        BattleStartClearSetData), and the poison step counter with it
+        (battle_setup.c Task_BattleStart -> ClearPoisonStepCounter). A
+        refusal ends the episode."""
         from .battle import Refused
         bag = {slot["item"]: slot["quantity"] for slot in self.bag["items"]}
         self.battles += 1
+        self.poison_steps = 0
         try:
             battle = make(bag)
         except Refused as exc:
