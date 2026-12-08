@@ -13,9 +13,17 @@ where every action is acceptable are uninformative and go to the full set
 only.
 
     play SEED_RANGE [WORKERS]   e.g. play 1000-1019 4
+    play-key SEED_RANGE WORKERS teacher-free: the key labels the battle
+    report-key [WORKERS]        action mix, informative share, win rates
     report                      kept rate, informative share, action mix
     export                      chat JSONL: train.jsonl (informative, the
                                 main set) and train_all.jsonl (the rest too)
+
+The key has two versions: v1 (above, ``docs/eval-battle-v2.md``, kept for the
+saved DeepSeek run) and v2 (``docs/battle-key-v2.md``: 100 draws, wins first,
+then the HP of the mons that fought), which ``play-key`` uses. ``play-key``
+makes no model call: the battle is played by the key itself and each
+informative decision is written with its label as the exact tool call.
 
 A scenario is one battle; up to ``MAX_DECISIONS`` prompts are keyed per
 battle. Output (git-ignored): states/sft/battle/scenarios/<seed>.jsonl (one
@@ -82,6 +90,9 @@ TRAIN = OUT / "train.jsonl"
 TRAIN_META = OUT / "train_meta.jsonl"
 TRAIN_ALL = OUT / "train_all.jsonl"
 TRAIN_ALL_META = OUT / "train_all_meta.jsonl"
+# The teacher-free key mode's own set (never mixed with the DeepSeek one).
+KEY_OUT = OUT / "key"
+KEY_SCENARIOS = KEY_OUT / "scenarios"
 # Prompts keyed per battle. A battle's early turns are the varied ones (full
 # HP, fresh PP); later turns repeat the same menu, so four cover a battle and
 # keep the DeepSeek cost per scenario bounded.
@@ -375,6 +386,176 @@ def is_kept(record: dict) -> bool:
                 record.get("acceptable", []) and len(values) >= 2)
 
 
+# -- the answer key, v2 (docs/battle-key-v2.md) ------------------------------
+#
+# v1 values a won draw as 1 + the whole party's HP fraction, so healing a mon
+# that never fights raises the value of an action. v2 counts wins first and
+# then only the HP of the mons that were on the field during the draw.
+
+KEY_DRAWS = 100   # from the variance study (docs/battle-key-v2.md)
+KEY_TOLERANCE = 0.25   # fought-HP fraction, among actions with as many wins
+KEY_MAX_DECISIONS = 8  # keyed decisions per battle in play-key
+
+
+def key_offsets(draws: int = KEY_DRAWS) -> tuple[int, ...]:
+    """Idle draws before the action: 0..N-1. The simulator has no per-frame
+    RNG, so an offset is only a position in the RNG stream (sim_key.py)."""
+    return tuple(range(draws))
+
+
+def key_margin(draws: int = KEY_DRAWS) -> int:
+    """One standard error of a win-rate difference at worst-case p=0.5, in
+    wins: sqrt(2 * 0.25 / N) * N = sqrt(N / 2)."""
+    return max(1, round((draws / 2) ** 0.5))
+
+
+def draw_outcome(scenario: dict, prefix: list[str], action: str,
+                 offset: int) -> dict:
+    """Force ``action`` after ``prefix`` and ``offset`` idle draws, finish
+    with the rule, and return the outcome, the HP fraction of the mons that
+    fought and the turns taken; or an error."""
+    battle = build_battle(scenario)
+    try:
+        for choice in prefix:
+            battle.act(choice)
+        for _ in range(offset):
+            battle.rng.next()
+        fought = {battle.active_index[0]}
+        battle.act(action)
+        turns = 1
+        while battle.outcome is None:
+            turns += 1
+            if turns > MAX_FINISH_TURNS:
+                return {"error": f"unfinished after {MAX_FINISH_TURNS} turns"}
+            choice = rule_choice(battle)
+            if choice is None:
+                return {"error": "unfinished: the battle waits on nothing"}
+            battle.act(choice)
+            fought.add(battle.active_index[0])
+    except (sim.Refused, ValueError, IndexError, SimUnsupported) as exc:
+        return {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+    hp = sum(battle.party[index].hp for index in fought)
+    max_hp = sum(battle.party[index].stats["max_hp"] for index in fought)
+    return {"outcome": battle.outcome,
+            "fought_hp": hp / max_hp if max_hp else 0.0, "turns": turns}
+
+
+def score_draws(taken: list[dict]) -> dict:
+    """One action's N draws: wins first, then the fought-HP fraction on won
+    draws, then the turns a win took, then losses (a run is not a loss)."""
+    won = [d for d in taken if d["outcome"] in ("won", "caught")]
+    return {"draws": len(taken), "wins": len(won),
+            "losses": sum(d["outcome"] == "lost" for d in taken),
+            "runs": sum(d["outcome"] not in ("won", "caught", "lost")
+                        for d in taken),
+            "hp": ((sum(d["fought_hp"] for d in won) / len(won))
+                   if won else 0.0),
+            "turns": (sum(d["turns"] for d in won) / len(won)) if won else 0.0}
+
+
+def rank_of(stats: dict, position: int) -> tuple:
+    """The key's order, lexicographic: most wins; then the fought-HP fraction
+    on won draws; then the fewest turns per win; then the fewest losses; then
+    the battle menu's own order (a deterministic last tie-break)."""
+    return (stats["wins"], stats["hp"], -stats["turns"], -stats["losses"],
+            -position)
+
+
+def clearly_worse(stats: dict, best: dict, margin: int) -> bool:
+    """More than one standard error fewer wins, or as many wins with a
+    fought-HP fraction more than KEY_TOLERANCE below the best's."""
+    if stats["wins"] <= best["wins"] - margin:
+        return True
+    return (stats["wins"] == best["wins"]
+            and stats["hp"] <= best["hp"] - KEY_TOLERANCE)
+
+
+def key_state_v2(scenario: dict, prefix: list[str],
+                 draws: int = KEY_DRAWS) -> dict:
+    """Every legal action scored over ``draws`` draws, ranked by ``rank_of``,
+    with the actions the key cannot separate from the best (``acceptable``).
+    A draw the simulator cannot finish marks the state unsupported."""
+    battle = build_battle(scenario)
+    try:
+        for choice in prefix:
+            battle.act(choice)
+        actions = list(battle.choices())
+    except (sim.Refused, ValueError) as exc:
+        return {"unsupported": f"replay: {type(exc).__name__}: "
+                               f"{str(exc)[:120]}"}
+    scores, positions = {}, {}
+    for position, action in enumerate(actions):
+        taken = [draw_outcome(scenario, prefix, action, offset)
+                 for offset in key_offsets(draws)]
+        broken = next((d["error"] for d in taken if "error" in d), None)
+        if broken is not None:
+            return {"unsupported": f"{action_id(action)}: {broken}"}
+        name = action_id(action)
+        scores[name] = score_draws(taken)
+        positions[name] = position
+    ranked = sorted(scores, key=lambda a: rank_of(scores[a], positions[a]),
+                    reverse=True)
+    best = ranked[0]
+    margin = key_margin(draws)
+    acceptable = [a for a in ranked
+                  if not clearly_worse(scores[a], scores[best], margin)]
+    return {"draws": draws, "scores": scores, "rank": ranked, "best": best,
+            "margin": margin, "acceptable": sorted(acceptable),
+            "informative": len(acceptable) < len(ranked)}
+
+
+def render_action(action: str) -> str:
+    """A key action id as the tool call the harness accepts: ``fight:1`` ->
+    fight(1), ``switch:2`` -> switch(2), ``item:POTION:3`` ->
+    use_item("POTION", 3), ``item:POTION`` -> use_item("POTION", "active"),
+    ``run`` -> run()."""
+    kind, _, rest = action.partition(":")
+    if kind == "fight":
+        return f"fight({rest})"
+    if kind == "switch":
+        return f"switch({rest})"
+    if kind == "item":
+        name, _, target = rest.partition(":")
+        return f'use_item("{name}", {target or "active"})'
+    return "run()"
+
+
+def label_action(label: str) -> str | None:
+    """The key's action id for a tool call, or None if it is not a battle tool
+    call. Items keep the 1-based party slot the key names (``item:POTION:3``),
+    the active mon with no slot (``item:POTION``)."""
+    from pokellmon.output import OutputError, parse_tool_call
+    try:
+        call = parse_tool_call(label)
+    except OutputError:
+        return None
+    if call.name == "run":
+        return "run"
+    if call.name == "use_item":
+        name = str(call.args[0]).upper()
+        target = call.args[1] if len(call.args) > 1 else "active"
+        suffix = "" if target == "active" else f":{int(target)}"
+        return f"item:{name}{suffix}"
+    if call.name in ("fight", "switch"):
+        return f"{call.name}:{call.args[0]}"
+    return None
+
+
+def checked_label(action: str, situation: str) -> str:
+    """The action as a tool call, validated by the live executor's own rule
+    and read back to the same action id (the key's item target is the 1-based
+    party slot; v1's teacher_action prints it 0-based, so it is not used)."""
+    label = render_action(action)
+    _, error = validate_tool_call(label, situation=situation,
+                                  offered=TOOL_SETS[situation])
+    if error is not None:
+        raise RuntimeError(f"label {label!r} is not accepted: {error}")
+    if label_action(label) != action:
+        raise RuntimeError(f"label {label!r} reads back as "
+                           f"{label_action(label)}, not {action}")
+    return label
+
+
 # -- playing a battle through the harness -----------------------------------
 
 class ChoiceLog:
@@ -423,11 +604,12 @@ def new_game(scenario: dict, world) -> SimGame:
     return game
 
 
-def open_runner(scenario: dict, world) -> tuple[SimRunner, SimGame]:
+def open_runner(scenario: dict, world,
+                max_turns: int = MAX_TURNS) -> tuple[SimRunner, SimGame]:
     """A SimRunner on the scenario's battle, at its first prompt."""
     game = new_game(scenario, world)
     sim_runner = SimRunner(game, policy=BridgePolicy(),
-                           config=sim_config(MAX_TURNS))
+                           config=sim_config(max_turns))
     sim_runner.start()
     # Mid-run: the battle is already under way, so the start and no-target
     # planner triggers must not fire (a standalone battle has no target).
@@ -708,6 +890,157 @@ def play(seeds: list[int], workers: int) -> None:
                   f"{result.get('seconds')} s", flush=True)
 
 
+# -- the key's own play command (no model, no teacher) -----------------------
+
+def play_key_seed(seed: int, draws: int = KEY_DRAWS,
+                  max_decisions: int = KEY_MAX_DECISIONS,
+                  out_dir: Path = KEY_SCENARIOS, log=print) -> dict:
+    """Play one battle following the key; write its informative decisions."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"{seed}.jsonl"
+    if final.exists():
+        return {"seed": seed, "stop": "already played", "decisions": 0}
+    partial = out_dir / f"{seed}.jsonl.tmp"
+    scenario = make_scenario(seed)
+    world = generate_world(seed)
+    register(world)
+    started = time.monotonic()
+    counts = Counter()
+    handle = partial.open("w")
+    sim_runner = None
+    try:
+        sim_runner, game = open_runner(scenario, world, max_turns=600)
+        with ChoiceLog(game.battle) as log_choices:
+            replies: list[str] = []
+            stop = ""
+            stuck = 0
+            while True:
+                turn = sim_runner.next_turn()
+                if turn["kind"] != "executor":
+                    stop = f"runner {turn['kind']}"
+                    break
+                if stuck > 4:
+                    stop = "stuck (no battle choice for 5 turns)"
+                    break
+                situation = game.state()["situation"]
+                consumed = len(log_choices.choices)
+                label = None
+                if normal_decision(game, situation) and \
+                        counts["decisions"] < max_decisions:
+                    index = counts["decisions"]
+                    counts["decisions"] += 1
+                    key = key_state_v2(scenario, log_choices.choices, draws)
+                    live = [action_id(choice)
+                            for choice in game.battle.choices()]
+                    if "scores" in key and set(key["scores"]) != set(live):
+                        raise RuntimeError(
+                            f"key replay actions {sorted(key['scores'])} != "
+                            f"live {sorted(live)}")
+                    if "scores" in key:
+                        counts["keyed"] += 1
+                        label = checked_label(key["best"], situation)
+                        informative = key["informative"]
+                        counts["informative"] += informative
+                        if informative:
+                            record = {
+                                "kind": "decision", "seed": seed,
+                                "index": index,
+                                "trainer": scenario["trainer"],
+                                "situation": situation,
+                                "prompt": turn["prompt"],
+                                "replies_before": list(replies),
+                                "choices_before": list(log_choices.choices),
+                                "actions": live, "key": key,
+                                "action": key["best"], "label": label}
+                            handle.write(json.dumps(record) + "\n")
+                            handle.flush()
+                            counts["written"] += 1
+                            log(f"seed {seed} decision {index}: "
+                                f"{key['best']} ({label}) informative")
+                    else:
+                        log(f"seed {seed} decision {index}: unsupported "
+                            f"{(key.get('unsupported') or '')[:80]}")
+                # The harness carries out a fight, run or switch label; items
+                # (no BAG screen) continue with the rule, as in play.
+                if label is not None and \
+                        label.split("(")[0] in ("fight", "run", "switch"):
+                    feed = label
+                else:
+                    feed = scripted_reply(game, situation)
+                if len(log_choices.choices) != consumed:
+                    raise RuntimeError("the label ran a turn before it was fed")
+                sim_runner.apply_executor_reply(feed)
+                replies.append(feed)
+                stuck = stuck + 1 if len(log_choices.choices) == consumed \
+                    else 0
+                if game.battle is None:
+                    stop = f"battle over ({game.battle_outcome})"
+                    break
+                if counts["decisions"] >= max_decisions:
+                    stop = "decision cap"
+                    break
+        summary = {"kind": "battle", "seed": seed, "scenario": scenario,
+                   "stop": stop, "decisions": counts["decisions"],
+                   "keyed": counts["keyed"],
+                   "informative": counts["informative"],
+                   "written": counts["written"],
+                   "outcome": game.battle_outcome,
+                   "draws": draws,
+                   "seconds": round(time.monotonic() - started, 1)}
+        handle.write(json.dumps(summary) + "\n")
+        handle.close()
+        handle = None
+        partial.rename(final)
+        return summary
+    except (SimUnsupported, SimEpisodeEnd, sim.Refused) as exc:
+        handle.write(json.dumps({"kind": "battle", "seed": seed,
+                                 "scenario": scenario,
+                                 "stop": f"refused: {exc}",
+                                 "decisions": counts["decisions"]}) + "\n")
+        handle.close()
+        handle = None
+        partial.rename(final)
+        return {"seed": seed, "stop": f"refused: {exc}",
+                "decisions": counts["decisions"]}
+    finally:
+        if sim_runner is not None:
+            sim_runner.close()
+        if handle is not None:
+            handle.close()
+            partial.rename(out_dir / f"{seed}.abandoned.jsonl")
+        unregister(world)
+
+
+def _play_key_job(seed: int) -> dict:
+    log_path = KEY_OUT / "logs" / f"{seed}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w") as log_file:
+        def log(line: str) -> None:
+            log_file.write(line + "\n")
+            log_file.flush()
+        try:
+            return play_key_seed(seed, log=log)
+        except Exception:  # noqa: BLE001 - one battle's bug, recorded
+            log(traceback.format_exc())
+            return {"seed": seed, "stop": "error (see log)"}
+
+
+def play_key(seeds: list[int], workers: int) -> None:
+    KEY_SCENARIOS.mkdir(parents=True, exist_ok=True)
+    todo = [seed for seed in seeds
+            if not (KEY_SCENARIOS / f"{seed}.jsonl").exists()]
+    print(f"{len(seeds) - len(todo)} done, {len(todo)} to play, "
+          f"{workers} workers, {KEY_DRAWS} draws", flush=True)
+    with cf.ProcessPoolExecutor(workers) as pool:
+        futures = {pool.submit(_play_key_job, seed): seed for seed in todo}
+        for future in cf.as_completed(futures):
+            result = future.result()
+            print(f"seed {futures[future]}: {result.get('stop')} "
+                  f"decisions {result.get('decisions')} "
+                  f"informative {result.get('informative')} "
+                  f"{result.get('seconds')} s", flush=True)
+
+
 # -- report and export -----------------------------------------------------
 
 def load(folder: Path | None = None) -> tuple[list[dict], list[dict]]:
@@ -871,11 +1204,113 @@ def parse_seeds(text: str) -> list[int]:
     return seeds
 
 
+# -- the key's report ------------------------------------------------------
+
+def load_key(folder: Path | None = None) -> tuple[list[dict], list[dict]]:
+    folder = KEY_SCENARIOS if folder is None else folder
+    decisions, battles = [], []
+    for path in sorted(folder.glob("*.jsonl")):
+        if ".abandoned." in path.name:
+            continue
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            (decisions if row["kind"] == "decision" else battles).append(row)
+    return decisions, battles
+
+
+def playout(scenario: dict, policy: str, draws: int = KEY_DRAWS,
+            rng: random.Random | None = None, max_turns: int = 400,
+            max_keyed: int = 40) -> dict:
+    """Play one battle to its end with a policy: ``rule`` (the scripted
+    oracle), ``random`` (uniform over the menu) or ``key`` (the key's best,
+    then the rule after ``max_keyed`` decisions). Prompts are always the
+    rule's."""
+    battle = build_battle(scenario)
+    prefix: list[str] = []
+    keyed = 0
+    turns = 0
+    while battle.outcome is None and turns < max_turns:
+        turns += 1
+        choices = battle.choices()
+        if not choices:
+            return {"outcome": "stuck", "turns": turns}
+        if policy == "key" and battle.prompt is None and keyed < max_keyed:
+            key = key_state_v2(scenario, prefix, draws)
+            if "scores" not in key:
+                return {"outcome": "unsupported", "turns": turns}
+            keyed += 1
+            choice = next(c for c in choices
+                          if action_id(c) == key["best"])
+        elif policy == "random" and battle.prompt is None:
+            choice = rng.choice(choices)
+        else:
+            choice = rule_choice(battle)
+            if choice is None:
+                return {"outcome": "stuck", "turns": turns}
+        battle.act(choice)
+        prefix.append(choice)
+    hp = sum(mon.hp for mon in battle.party)
+    max_hp = sum(mon.stats["max_hp"] for mon in battle.party)
+    return {"outcome": battle.outcome or "unfinished",
+            "hp": hp / max_hp if max_hp else 0.0, "turns": turns,
+            "keyed": keyed}
+
+
+def _playout_job(seed: int, draws: int) -> dict:
+    scenario = make_scenario(seed)
+    rng = random.Random(f"random:{seed}")
+    return {"seed": seed,
+            "key": playout(scenario, "key", draws),
+            "rule": playout(scenario, "rule"),
+            "random": playout(scenario, "random", rng=rng)}
+
+
+def report_key(workers: int = 1, draws: int = KEY_DRAWS) -> None:
+    decisions, battles = load_key()
+    seeds = sorted(b["seed"] for b in battles)
+    informative = sum(b.get("informative") or 0 for b in battles)
+    keyed = sum(b.get("keyed") or 0 for b in battles)
+    print(f"KEY SET: {len(decisions)} written decisions from "
+          f"{len(battles)} battles (informative {informative}/{keyed} keyed)")
+    print("stop causes:", dict(Counter(
+        b["stop"].split(" [")[0][:60] for b in battles).most_common()))
+    print("action mix (labels):", dict(Counter(
+        d["action"].split(":")[0] for d in decisions).most_common()))
+    print("label values (mean wins at "
+          f"{draws} draws):", {a: round(sum(
+              d["key"]["scores"][d["action"]]["wins"] for d in decisions
+              if d["action"].split(":")[0] == a) /
+          max(1, sum(d["action"].split(":")[0] == a for d in decisions)), 1)
+          for a in sorted({d["action"].split(":")[0] for d in decisions})})
+    if not seeds:
+        return
+    with cf.ProcessPoolExecutor(workers) as pool:
+        results = list(pool.map(_playout_job, seeds, [draws] * len(seeds)))
+    print(f"\nfull battles ({len(results)} scenarios, key at {draws} draws):")
+    print(f"{'arm':8} {'won':>4} {'lost':>4} {'ran':>4} {'other':>5} "
+          f"{'win rate':>8} {'mean HP on wins':>15}")
+    for arm in ("key", "rule", "random"):
+        rows = [result[arm] for result in results]
+        won = sum(row["outcome"] == "won" for row in rows)
+        lost = sum(row["outcome"] == "lost" for row in rows)
+        ran = sum(row["outcome"] == "ran" for row in rows)
+        other = len(rows) - won - lost - ran
+        hp = [row.get("hp", 0) for row in rows if row["outcome"] == "won"]
+        print(f"{arm:8} {won:4} {lost:4} {ran:4} {other:5} "
+              f"{won / len(rows):8.1%} "
+              f"{sum(hp) / len(hp) if hp else 0:15.2f}")
+
+
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "report"
     if command == "play":
         play(parse_seeds(sys.argv[2]),
              int(sys.argv[3]) if len(sys.argv) > 3 else 4)
+    elif command == "play-key":
+        play_key(parse_seeds(sys.argv[2]),
+                 int(sys.argv[3]) if len(sys.argv) > 3 else 4)
+    elif command == "report-key":
+        report_key(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
     elif command == "export":
         export()
     else:

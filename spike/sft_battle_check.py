@@ -1,6 +1,7 @@
 """Checks for the battle SFT set (spike/gen_sft_battle.py export).
 
     .venv/bin/python spike/sft_battle_check.py [--key-check N]
+    .venv/bin/python spike/sft_battle_check.py --v2 [--key-check N]
 
 PASS/FAIL lines, exit 1 on any FAIL:
 
@@ -24,6 +25,11 @@ PASS/FAIL lines, exit 1 on any FAIL:
 - not_eval_v2: no exported prompt equals a battle eval v2 point's prompt.
 - key_consistent (--key-check N, default 5): N decisions' keys recomputed
   from their action prefix equal the stored values.
+
+--v2 checks the teacher-free key set (gen.play-key) instead of the DeepSeek
+set: the same scenario, system-text, re-render, name and species checks, and
+that every written record is informative with a valid label for the key's
+best action (and the stored key recomputes on a sample).
 """
 from __future__ import annotations
 
@@ -69,8 +75,160 @@ def eval_prompts() -> set[str]:
             for line in EVAL_POINTS.read_text().splitlines()}
 
 
+def check_key_v2(check: Check) -> None:
+    """The teacher-free key set: scenarios, prompts, names and labels."""
+    from pokellmon.output import validate_tool_call
+
+    decisions, battles = gen.load_key()
+    if not decisions:
+        check.add("key_set", False, f"no decisions in {gen.KEY_SCENARIOS}")
+        return
+    check.add("key_set", True,
+              f"{len(decisions)} decisions in {len(battles)} battles from "
+              f"{gen.KEY_SCENARIOS}")
+
+    # -- scenarios ---------------------------------------------------------
+    held = {SPECIES[number]["name"].lower() for number in HELD_OUT_SPECIES
+            if number in SPECIES}
+    problems = []
+    for battle in battles:
+        scenario = battle["scenario"]
+        for spec in scenario["player"]:
+            if spec["species"] not in PLAYER_SPECIES:
+                problems.append(f"player species {spec['species']} not allowed")
+        for spec in scenario["enemy"]:
+            if spec["species"] not in ENEMY_SPECIES:
+                problems.append(f"enemy species {spec['species']} not allowed")
+        for spec in scenario["player"] + scenario["enemy"]:
+            name = SPECIES[spec["species"]]["name"].lower()
+            if name in held:
+                problems.append(f"held-out species {name}")
+            if spec["level"] > WORLD_MAX_LEVEL:
+                problems.append(f"level {spec['level']} above {WORLD_MAX_LEVEL}")
+        stored = dict(scenario)
+        stored["bag"] = {int(item): count
+                         for item, count in scenario["bag"].items()}
+        if gen.make_scenario(scenario["seed"]) != stored:
+            problems.append(f"seed {scenario['seed']} does not rebuild")
+    check.add("scenarios", not problems,
+              f"{len(battles)} battles, {len(problems)} problems "
+              f"{problems[:3]}")
+
+    # -- format and labels -------------------------------------------------
+    errors = []
+    prompts = [record["prompt"] for record in decisions]
+    if len(set(prompts)) != len(prompts):
+        errors.append("a prompt appears twice")
+    for record in decisions:
+        where = f"seed {record['seed']} index {record['index']}"
+        key = record["key"]
+        if record["situation"] not in ("battle_menu", "battle_moves"):
+            errors.append(f"{where}: situation {record['situation']}")
+        if set(key["scores"]) != set(record["actions"]):
+            errors.append(f"{where}: scores do not match the actions")
+            continue
+        if key["draws"] != gen.KEY_DRAWS or key["margin"] != gen.key_margin():
+            errors.append(f"{where}: draws/margin {key['draws']}/{key['margin']}")
+        if not key["informative"]:
+            errors.append(f"{where}: written but not informative")
+        if record["action"] != key["best"]:
+            errors.append(f"{where}: action {record['action']} is not the "
+                          f"best {key['best']}")
+        if record["action"] not in key["acceptable"]:
+            errors.append(f"{where}: the best is not acceptable")
+        ranked = sorted(key["scores"],
+                        key=lambda a: gen.rank_of(
+                            key["scores"][a], record["actions"].index(a)),
+                        reverse=True)
+        if ranked != key["rank"]:
+            errors.append(f"{where}: rank is not the scores' order")
+        _, error = validate_tool_call(record["label"],
+                                      situation=record["situation"],
+                                      offered=TOOL_SETS[record["situation"]])
+        if error is not None:
+            errors.append(f"{where}: label rejected: {error}")
+        elif gen.label_action(record["label"]) != record["action"]:
+            errors.append(f"{where}: label reads back as "
+                          f"{gen.label_action(record['label'])}, not "
+                          f"{record['action']}")
+    check.add("format", not errors,
+              f"{len(decisions)} informative decisions"
+              + (f"; {errors[:3]}" if errors else ""))
+
+    # -- system block ------------------------------------------------------
+    wrong = [record["seed"] for record in decisions
+             if not record["prompt"].startswith(
+                 system_text(record["situation"]))]
+    check.add("system_text", not wrong,
+              f"{len(wrong)} prompts without their executor system block")
+
+    # -- prompt re-render --------------------------------------------------
+    bad, replayed = [], 0
+    for record in decisions:
+        try:
+            rendered = gen.replay_prompt(gen.make_scenario(record["seed"]),
+                                         record["replies_before"])
+        except (RuntimeError, IndexError) as exc:
+            bad.append((record["seed"], record["index"], str(exc)[:80]))
+            continue
+        replayed += 1
+        if rendered != record["prompt"]:
+            bad.append((record["seed"], record["index"], "prompt differs"))
+    with_replies = [record for record in decisions
+                    if record["replies_before"]]
+    control = None
+    if with_replies:
+        record = with_replies[0]
+        replies = list(record["replies_before"])
+        replies[-1] = ("run()" if replies[-1].startswith("fight")
+                       else "fight(1)")
+        try:
+            control = gen.replay_prompt(gen.make_scenario(record["seed"]),
+                                        replies) != record["prompt"]
+        except (RuntimeError, IndexError):
+            control = True
+    check.add("prompt_rerender", not bad and (control in (True, None)),
+              f"{replayed - len(bad)}/{replayed} byte-identical, "
+              f"control {'detects a changed reply' if control else 'N/A'}")
+
+    # -- contamination -----------------------------------------------------
+    scanner = Scanner()
+    names, species = Counter(), Counter()
+    for record in decisions:
+        body = gen.prompt_body(record["prompt"])
+        for hit in contamination(scanner, body, record["label"]):
+            (species if "species:" in hit else names)[hit] += 1
+    check.add("no_real_names", not names,
+              f"{sum(names.values())} hits {dict(names.most_common(8))}")
+    check.add("no_held_out_species", not species,
+              f"{sum(species.values())} hits {dict(species.most_common(8))}")
+
+    # -- the key -----------------------------------------------------------
+    wanted = 5
+    if "--key-check" in sys.argv:
+        wanted = int(sys.argv[sys.argv.index("--key-check") + 1])
+    sample = random.Random("key").sample(decisions, min(wanted, len(decisions)))
+    differ = []
+    for record in sample:
+        key = gen.key_state_v2(gen.make_scenario(record["seed"]),
+                               record["choices_before"])
+        stored = record["key"].get("scores") or {}
+        got = key.get("scores") or {}
+        if set(stored) != set(got) or any(
+                stored[a] != got[a] for a in stored):
+            differ.append((record["seed"], record["index"],
+                           stored, got, key.get("unsupported")))
+    check.add("key_consistent", not differ,
+              f"{len(sample)} decisions recomputed, {len(differ)} differ"
+              + (f" {differ[0]}" if differ else ""))
+
+
 def main() -> int:
     check = Check()
+    if "--v2" in sys.argv:
+        check_key_v2(check)
+        print("ALL PASS" if check.ok else "FAILURES")
+        return 0 if check.ok else 1
     decisions, battles = gen.load()
     by_place = {(d["seed"], d["index"]): d for d in decisions}
     if not gen.TRAIN_ALL.exists():
