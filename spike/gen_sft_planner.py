@@ -1,0 +1,651 @@
+"""Planner SFT data from synthetic worlds (design section 6, ruling 4).
+
+DeepSeek (eval_decisions.deepseek, the eval v2 arm, user-approved for
+training data) plays generated worlds as the planner; the outcome tables'
+scripted executor carries each target out. Before every planner step the
+game and harness memory are saved; at each planner decision the eval v2
+answer key (``spike/sim_key.py``: ladder plus a 3-call greedy lookahead over
+3 draws, acceptable within TOLERANCE of the best) values every CHECKLIST
+label from that save, and the quest's exact scores (``score_labels_at``) are
+kept beside it for GRPO and for comparing the two filters.
+
+    play SEED_RANGE [WORKERS]   e.g. play 1000-1039 6; even seeds without
+                                battle gates, odd seeds with them
+    report                      informative and full counts, label mix,
+                                decisions per world, prompt lengths, stops
+    export                      chat JSONL: train.jsonl (informative states,
+                                the main set) and train_all.jsonl (also the
+                                states where every label is acceptable)
+
+A reply is kept when: DeepSeek's first reply passed the harness's own
+validation (no repair), every label of the state has a key value (no
+simulator refusal on any path), the prompt re-rendered from the save equals
+the prompt DeepSeek saw and the reply's first label is acceptable. The
+main training set is the kept examples whose state separates the labels
+(not every allowed label acceptable: eval v2's drop rule); the full set
+keeps the rest too. Identical prompts are kept once and at most PER_WORLD_CAP examples come from
+one world. Provider errors are retried and never scored or kept.
+
+Output (git-ignored): states/sft/planner/worlds/<seed>.jsonl (one line per
+planner decision, then one "world" line; written to .tmp and renamed when the
+world ends, so an interrupted world is replayed), states/sft/planner/
+train.jsonl and train_meta.jsonl from ``export``.
+"""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import traceback
+from collections import Counter, defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from eval_decisions import ARMS, first_label, location  # noqa: E402
+from sim_key import Key, acceptable, stem_prompt  # noqa: E402
+
+from pokellmon.output import ToolCall  # noqa: E402
+from pokellmon.sim.battle import Refused  # noqa: E402
+from pokellmon.sim.game import SimEpisodeEnd, SimGame, SimUnsupported  # noqa: E402
+from pokellmon.sim.quest import BADGE  # noqa: E402
+from pokellmon.sim.rng import Rng  # noqa: E402
+from pokellmon.sim.runner import (ScriptedExecutor, SimRunner,  # noqa: E402
+                                  SnapshotInBattle, sim_config)
+from pokellmon.sim.worldgen import generate_world, register, unregister  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "states" / "sft" / "planner"
+WORLDS = OUT / "worlds"
+# The main training set is the informative examples (the key separates the
+# labels, as eval v2 requires of its states); train_all.jsonl adds the
+# examples whose every allowed label is acceptable.
+TRAIN = OUT / "train.jsonl"
+TRAIN_META = OUT / "train_meta.jsonl"
+TRAIN_ALL = OUT / "train_all.jsonl"
+TRAIN_ALL_META = OUT / "train_all_meta.jsonl"
+# The main set with the system block as its own message, for trainers that
+# want system/user/assistant; the harness itself sends one user message.
+TRAIN_SPLIT = OUT / "train_system_split.jsonl"
+# Runner steps per world (sim.runner.PLAY_STEPS) and planner decisions per
+# world: about 70% of decisions are kept and at most PER_WORLD_CAP per world
+# are used, so past about 20 a world's DeepSeek calls are mostly wasted and
+# are better spent on a new world.
+MAX_STEPS = 1500
+MAX_DECISIONS = 20
+# Kept examples per world. A world is one layout and one quest chain; at
+# most 8 of its states keeps any world under 2% of a 400-example set, so the
+# set needs 50+ worlds, and 8 still covers the stages of a typical episode
+# (start town, routes, gate, gym), taken evenly over the episode.
+PER_WORLD_CAP = 8
+PROVIDER_ATTEMPTS = 6
+PROVIDER_BACKOFF = (5, 15, 30, 60, 120)
+REPAIR_MARK = "\n\n== REJECTED ==\n"
+# DeepSeek reads "Pokemon FireRed" in the system block and writes FireRed
+# places and people into its notes and objectives ("head to Pewter City for
+# Brock's badge": 13 of 85 replies in the first run). Notes and the
+# objective are shown again in later prompts, so one such reply spoils the
+# next ten prompts of its world. A reply with a real name is sampled again
+# (same prompt), up to this many times, before it reaches the game; the
+# last sample is used if all have one (its examples are then dropped at
+# export by the same scan).
+NAME_RESAMPLES = 3
+# Free-roam steps with no open target (both planner replies rejected) before
+# the world stops: each such step presses nothing, and the runner's "no
+# target" trigger asks the planner again.
+NO_TARGET_STEPS = 3
+DEEPSEEK, DEEPSEEK_THINKING = ARMS["deepseek"]  # as eval v2's DeepSeek arm
+
+
+class ProviderFailed(BaseException):
+    """DeepSeek gave no answer after PROVIDER_ATTEMPTS: the world stops; a
+    provider error is never scored."""
+
+
+class Teacher(ScriptedExecutor):
+    """DeepSeek as the planner, through LLMPolicy.plan (the harness's own
+    prompt, validation and repair retry); the outcome tables' scripted
+    executor for every executor turn, on whatever target the plan made
+    current (a plan of two or three labels moves on without a planner
+    call)."""
+
+    def __init__(self, game: SimGame, call=DEEPSEEK) -> None:
+        super().__init__("")
+        self.game = game
+        self.call = call
+        self.chats: list[dict] = []
+        self.provider_errors: list[str] = []
+        self.empty_replies = 0
+        self.name_resamples = 0
+        self.no_target_steps = 0
+        self.quest_scores: dict | None = None
+        from sft_data_check import Scanner
+        self.scanner = Scanner()
+
+    def plan(self, obs):
+        game = self.game
+        game.end_episode_if_due()
+        points = list(getattr(obs, "point_items", None) or [])
+        quest = game.world.quest
+        self.quest_scores = quest.score_labels_at(
+            game.key, game.x, game.y, game.quest_flags, points)
+        self.quest_stay = -(1.0 + quest.distance(quest.node(
+            game.key, (game.x, game.y), game.quest_flags)))
+        result = self._llm_plan(obs)
+        return result
+
+    def _llm_plan(self, obs):
+        from pokellmon.llm import LLMPolicy
+        return LLMPolicy.plan(self, obs)
+
+    def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
+        self.requests_made += 1
+        started = time.monotonic()
+        names = []
+        for sample in range(NAME_RESAMPLES + 1):
+            text = self._ask(prompt)
+            hits = self.scanner.names(text) + self.scanner.species(text)
+            if not hits:
+                break
+            names.append(sorted(set(hits)))
+            if sample < NAME_RESAMPLES:
+                self.name_resamples += 1
+        self.chats.append({"prompt": prompt, "raw": text,
+                           "repair": REPAIR_MARK in prompt,
+                           "name_hits": names,
+                           "seconds": round(time.monotonic() - started, 1)})
+        self.last_usage = {}
+        self.last_tokens_in = self.last_tokens_out = 0
+        return text
+
+    def _ask(self, prompt: str) -> str:
+        """One DeepSeek reply; provider errors and empty replies retried."""
+        for attempt in range(PROVIDER_ATTEMPTS):
+            try:
+                text = self.call(prompt, "planner", DEEPSEEK_THINKING)
+            except Exception as exc:  # noqa: BLE001 - a provider error
+                self.provider_errors.append(str(exc)[:200])
+            else:
+                if text.strip():
+                    return text
+                self.empty_replies += 1
+                self.provider_errors.append("empty reply")
+            if attempt < len(PROVIDER_BACKOFF):
+                time.sleep(PROVIDER_BACKOFF[attempt])
+        raise ProviderFailed(self.provider_errors[-1])
+
+    def act(self, obs):
+        if obs.situation == "free":
+            target = self.runner.target if self.runner else None
+            if target is None or target.state != "open":
+                self.no_target_steps += 1
+                if self.no_target_steps > NO_TARGET_STEPS:
+                    raise StopIteration
+                return ToolCall("invalid", [])  # presses nothing
+            self.no_target_steps = 0
+            self.label = target.label
+        return super().act(obs)
+
+
+def world_setting(seed: int) -> bool:
+    """Battle gates on odd seeds, off on even ones."""
+    return seed % 2 == 1
+
+
+def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
+              out_dir: Path = WORLDS, log=print,
+              key_decisions: bool = True) -> dict:
+    """Play one world; write its decisions and summary to out_dir/seed.jsonl."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"{seed}.jsonl"
+    partial = out_dir / f"{seed}.jsonl.tmp"
+    gates = world_setting(seed)
+    world = generate_world(seed, battle_gates=gates)
+    register(world)
+    work = Path(tempfile.mkdtemp(prefix=f"sft_{seed}_"))
+    started = time.monotonic()
+    counts = Counter()
+    try:
+        game = SimGame(world, Rng(world.seed))
+        teacher = Teacher(game, call)
+        sim = SimRunner(game, policy=teacher, config=sim_config(MAX_STEPS))
+        sim.start()
+        harness = sim.harness
+        # SimRunner.start leaves this unset; save_memory needs it and
+        # load_memory defaults it to False, as a fresh run has it.
+        if not hasattr(harness, "no_target_fired"):
+            harness.no_target_fired = False
+        key = Key(world)
+        handle = partial.open("w")
+        step_once = harness._step_once
+        pre = work / "pre"
+
+        def keyed_step() -> None:
+            saved = False
+            if game.battle is None:
+                harness.save_memory(pre)
+                saved = True
+            chats_before = len(teacher.chats)
+            rows_before = len(harness.rows)
+            step = harness.step
+            try:
+                step_once()
+            finally:
+                chats = teacher.chats[chats_before:]
+                firsts = [c for c in chats if not c["repair"]]
+                if firsts:
+                    row = (harness.rows[-1] if len(harness.rows) > rows_before
+                           else {})
+                    record = decision(seed, gates, step, row, chats,
+                                      saved and key_decisions, key, world,
+                                      pre, teacher)
+                    handle.write(json.dumps(record) + "\n")
+                    handle.flush()
+                    counts["decisions"] += 1
+                    log(f"seed {seed} step {step} {record['map']}: "
+                        f"{record['label']} kept={record['kept']} "
+                        f"acc={record.get('acceptable')}")
+                    if counts["decisions"] >= max_decisions:
+                        raise StopIteration
+
+        harness._step_once = keyed_step
+        stop = ""
+        try:
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    harness.run()
+            except SnapshotInBattle:
+                pass
+            if game.episode_end is not None:
+                stop = game.episode_end
+            elif BADGE in game.quest_flags:
+                stop = "quest done"
+            elif counts["decisions"] >= max_decisions:
+                stop = "decision cap"
+            else:
+                stop = f"stopped: {harness.stop_reason}"
+        except SimEpisodeEnd as end:
+            stop = end.cause
+        except (SimUnsupported, Refused) as exc:
+            stop = f"refused: {exc}"
+        except ProviderFailed as exc:
+            stop = f"provider error: {exc}"
+        summary = {"kind": "world", "seed": seed, "battle_gates": gates,
+                   "stop": stop, "steps": harness.step,
+                   "decisions": counts["decisions"],
+                   "battles": game.battles,
+                   "quest_flags": sorted(game.quest_flags),
+                   "provider_errors": teacher.provider_errors,
+                   "empty_replies": teacher.empty_replies,
+                   "name_resamples": teacher.name_resamples,
+                   "key_rollouts": key.rollouts,
+                   "seconds": round(time.monotonic() - started, 1)}
+        handle.write(json.dumps(summary) + "\n")
+        handle.close()
+        if stop.startswith("provider error"):
+            # Replayed on the next run: nothing from it is scored.
+            partial.rename(out_dir / f"{seed}.provider_failed.jsonl")
+        else:
+            partial.rename(final)
+        return summary
+    finally:
+        unregister(world)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def decision(seed, gates, step, row, chats, saved, key, world, pre,
+             teacher) -> dict:
+    """One planner decision: prompt, reply, key, quest scores."""
+    first = next(c for c in chats if not c["repair"])
+    repair = next((c for c in chats if c["repair"]), None)
+    first_rejected = row.get("planner_first_rejected", "") if repair else \
+        row.get("planner_rejected", "")
+    record = {
+        "kind": "decision", "seed": seed, "battle_gates": gates,
+        "step": step, "map": location(first["prompt"]),
+        "trigger": row.get("planner_trigger", ""),
+        "prompt": first["prompt"], "raw": first["raw"],
+        "label": first_label(first["raw"]),
+        "valid_first": repair is None and not first_rejected,
+        "first_rejected": first_rejected,
+        "repair_raw": repair["raw"] if repair else "",
+        "final_rejected": row.get("planner_rejected", ""),
+        "deepseek_seconds": first["seconds"],
+        "name_hits": first.get("name_hits", []),
+        "planner_calls_in_step": len([c for c in chats if not c["repair"]]),
+        "quest_scores": teacher.quest_scores,
+        "quest_stay": teacher.quest_stay,
+    }
+    if not saved:
+        record.update(keyed=False, why_unkeyed="no save (battle)")
+    elif record["planner_calls_in_step"] > 1:
+        record.update(keyed=False, why_unkeyed="second planner call in step")
+    else:
+        started = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()):
+            rendered = stem_prompt(world, pre)
+            values = key.score_state(pre)
+        ok, allowed = acceptable(values)
+        record.update(
+            keyed=True, prompt_matches=rendered == first["prompt"],
+            key={label: ({"value": e["value"], "blackout": e["blackout"],
+                          "draws": [d["best"] for d in e["draws"]],
+                          "paths": [d["path"] for d in e["draws"]]}
+                         if "value" in e else e)
+                 for label, e in values.items()},
+            acceptable=ok, allowed=allowed,
+            unsupported=[label for label, e in values.items()
+                         if "unsupported" in e],
+            key_seconds=round(time.monotonic() - started, 1))
+    record["kept"] = is_kept(record)  # recomputed by load()
+    return record
+
+
+def is_informative(record: dict) -> bool:
+    return bool(record.get("acceptable")) and \
+        len(record["acceptable"]) < len(record["allowed"])
+
+
+def is_kept(record: dict, require_informative: bool = False) -> bool:
+    """The key's acceptable rule. eval v2 also drops states where every
+    allowed label is acceptable; that is ``require_informative`` here, and
+    ``export`` writes the informative set as the main file and the full
+    set apart."""
+    return bool(record["valid_first"] and record.get("keyed")
+                and not record.get("unsupported")
+                and record.get("prompt_matches")
+                and (is_informative(record) or not require_informative)
+                and record["label"] in (record.get("acceptable") or []))
+
+
+# -- play -----------------------------------------------------------------
+
+def _play_job(seed: int) -> dict:
+    log_path = OUT / "logs" / f"{seed}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w") as log_file:
+        def log(line: str) -> None:
+            log_file.write(line + "\n")
+            log_file.flush()
+        try:
+            return play_seed(seed, log=log)
+        except Exception:  # noqa: BLE001 - one world's bug, recorded
+            log(traceback.format_exc())
+            return {"seed": seed, "stop": "error (see log)"}
+
+
+def play(seeds: list[int], workers: int) -> None:
+    WORLDS.mkdir(parents=True, exist_ok=True)
+    todo = [seed for seed in seeds if not (WORLDS / f"{seed}.jsonl").exists()]
+    print(f"{len(seeds) - len(todo)} done, {len(todo)} to play, "
+          f"{workers} workers", flush=True)
+    with cf.ProcessPoolExecutor(workers) as pool:
+        futures = {pool.submit(_play_job, seed): seed for seed in todo}
+        for future in cf.as_completed(futures):
+            result = future.result()
+            print(f"seed {futures[future]}: {result.get('stop')} "
+                  f"decisions {result.get('decisions')} "
+                  f"{result.get('seconds')} s", flush=True)
+
+
+# -- report and export ----------------------------------------------------
+
+def load(folder: Path = WORLDS) -> tuple[list[dict], list[dict]]:
+    decisions, worlds = [], []
+    for path in sorted(folder.glob("*.jsonl")):
+        if path.name.endswith(".provider_failed.jsonl"):
+            continue
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            if row["kind"] == "decision":
+                if row.get("keyed"):  # the current acceptable rule
+                    row["acceptable"], row["allowed"] = acceptable(row["key"])
+                row["kept"] = is_kept(row)
+                row["informative"] = is_informative(row)
+            (worlds if row["kind"] == "world" else decisions).append(row)
+    return decisions, worlds
+
+
+def label_kind(record: dict) -> str:
+    """What the reply's first label names, from the CHECKLIST line."""
+    label = record["label"] or ""
+    for line in record["prompt"].split("== CHECKLIST ==", 1)[-1].splitlines():
+        if line.startswith(label + " "):
+            return line.split()[1]
+    return "none"
+
+
+def evenly(rows: list[dict], count: int) -> list[dict]:
+    """``count`` rows spread evenly over ``rows`` (already in step order):
+    the middle of each of ``count`` equal slices."""
+    if len(rows) <= count:
+        return rows
+    return [rows[int((i + 0.5) * len(rows) / count)] for i in range(count)]
+
+
+def select(decisions: list[dict], dropped: Counter | None = None) -> list[dict]:
+    """Kept, without real names (sft_data_check.contamination), prompts
+    deduplicated, at most PER_WORLD_CAP per world: informative states first,
+    then the rest, each sampled evenly over the episode. The informative
+    examples of the result are the informative set (the cap fills them
+    first, so it is the same set a cap on informative states alone gives)."""
+    from sft_data_check import Scanner, contamination
+    scanner = Scanner()
+    dropped = dropped if dropped is not None else Counter()
+    seen, by_world = set(), defaultdict(list)
+    for record in sorted(decisions, key=lambda r: (r["seed"], r["step"])):
+        if not record["kept"]:
+            continue
+        if record["prompt"] in seen:
+            dropped["duplicate prompt"] += 1
+            continue
+        hits = contamination(scanner, record["prompt"], record["raw"])
+        if hits:
+            dropped["real names"] += 1
+            for hit in set(hits):
+                dropped[f"  {hit}"] += 1
+            continue
+        seen.add(record["prompt"])
+        by_world[record["seed"]].append(record)
+    chosen = []
+    for seed, rows in sorted(by_world.items()):
+        dropped["over the per-world cap"] += max(0, len(rows) - PER_WORLD_CAP)
+        if len(rows) > PER_WORLD_CAP:
+            first = evenly([r for r in rows if r["informative"]],
+                           PER_WORLD_CAP)
+            rest = [row for row in rows if not row["informative"]]
+            rows = sorted(first + evenly(rest, PER_WORLD_CAP - len(first)),
+                          key=lambda row: row["step"])
+        chosen += rows
+    return chosen
+
+
+# Characters per prompt token, measured on 195 logged Qwen3.5-9B planner
+# calls (states/pilot/qwen35_9b_v03*: planner_prompt length over
+# planner_tokens_in, chat template included). No tokenizer is installed, so
+# token counts here are estimates.
+CHARS_PER_TOKEN = 3.0
+
+
+def approx_tokens(chars: int) -> int:
+    return round(chars / CHARS_PER_TOKEN)
+
+
+def report() -> None:
+    decisions, worlds = load()
+    dropped = Counter()
+    chosen = select(decisions, dropped)
+    main = [d for d in chosen if d["informative"]]
+    print(f"TRAINING SET: {len(main)} informative examples from "
+          f"{len({d['seed'] for d in main})} worlds ({TRAIN.name}); full set "
+          f"{len(chosen)} from {len({d['seed'] for d in chosen})} worlds "
+          f"incl. uninformative ({TRAIN_ALL.name}); from {len(decisions)} "
+          "decisions")
+    print(f"worlds {len(worlds)} (battle gates "
+          f"{sum(w['battle_gates'] for w in worlds)}), "
+          f"decisions {len(decisions)}")
+    print("stop causes:", dict(Counter(
+        w["stop"].split(" [")[0][:60] for w in worlds).most_common()))
+    failed = list(WORLDS.glob("*.provider_failed.jsonl"))
+    errors = sum(len(w["provider_errors"]) for w in worlds)
+    empties = sum(w["empty_replies"] for w in worlds)
+    print(f"provider errors retried {errors} (empty replies {empties}); "
+          f"worlds abandoned on provider errors {len(failed)}")
+    resampled = sum(w.get("name_resamples", 0) for w in worlds)
+    spoiled = sum(bool(d.get("name_hits")) and len(d["name_hits"]) >
+                  NAME_RESAMPLES for d in decisions)
+    print(f"replies resampled for real names {resampled}; first replies "
+          f"still naming after {NAME_RESAMPLES} resamples {spoiled}")
+    per_world = Counter(d["seed"] for d in decisions)
+    if per_world:
+        counts = sorted(per_world.values())
+        print(f"decisions per world: min {counts[0]} median "
+              f"{counts[len(counts) // 2]} max {counts[-1]}")
+    funnel = [
+        ("valid first reply", lambda d: d["valid_first"]),
+        ("keyed", lambda d: d.get("keyed")),
+        ("no unsupported label", lambda d: not d.get("unsupported")),
+        ("prompt re-renders equal", lambda d: d.get("prompt_matches")),
+        ("label acceptable", lambda d: d["label"] in (d.get("acceptable") or [])),
+        ("(strict) informative state", is_informative),
+    ]
+    rows = decisions
+    print("funnel:")
+    for name, test in funnel:
+        rows = [d for d in rows if test(d)]
+        print(f"  {name:28} {len(rows)}")
+    total = len(decisions)
+    strict = sum(is_kept(d, require_informative=True) for d in decisions)
+    kept = sum(d["kept"] for d in decisions)
+    informative = sum(d["informative"] for d in decisions)
+    print(f"valid and acceptable {kept}/{total}; informative states "
+          f"{informative}/{total}; informative and acceptable {strict}/{total} "
+          "(before dedupe, real names and the per-world cap)")
+    keyed = [d for d in decisions if d.get("keyed") and not d.get("unsupported")]
+    print("why unkeyed:", dict(Counter(d.get("why_unkeyed") for d in decisions
+                                       if not d.get("keyed"))))
+    reasons = Counter(e["unsupported"].split(": ", 1)[-1][:50]
+                      for d in decisions for e in (d.get("key") or {}).values()
+                      if "unsupported" in e)
+    print("unsupported label reasons:", dict(reasons.most_common(8)))
+    differ = sum(len(set(e["draws"])) > 1 for d in keyed
+                 for e in d["key"].values())
+    labels = sum(len(d["key"]) for d in keyed)
+    print(f"labels whose three draws differ: {differ}/{labels}")
+    informative = [d for d in keyed if d.get("prompt_matches")
+                   and d["informative"]]
+    if informative:
+        hit = sum(d["label"] in d["acceptable"] for d in informative)
+        chance = sum(len(d["acceptable"]) / len(d["allowed"])
+                     for d in informative) / len(informative)
+        quest_best = sum(
+            bool(d["quest_scores"]) and d["quest_scores"].get(d["label"]) ==
+            max(d["quest_scores"].values()) for d in informative)
+        print(f"informative states {len(informative)}: DeepSeek acceptable "
+              f"{hit / len(informative):.0%}, random pick {chance:.0%}, "
+              f"DeepSeek label quest-best {quest_best / len(informative):.0%}")
+        agree = Counter()
+        for d in informative:
+            scores = d["quest_scores"] or {}
+            best = max(scores.values()) if scores else None
+            agree[(d["label"] in d["acceptable"],
+                   scores.get(d["label"]) == best)] += 1
+        print("  (key acceptable, quest best) counts:", dict(agree))
+    print(f"full set: {len(chosen)} examples from "
+          f"{len({d['seed'] for d in chosen})} worlds (cap {PER_WORLD_CAP}"
+          f"/world); dropped from the kept: "
+          f"{ {k: v for k, v in dropped.items() if not k.startswith(' ')} }")
+    hits = [(k.strip(), v) for k, v in dropped.most_common() if k.startswith(" ")]
+    if hits:
+        print("  real-name hits in dropped examples:", hits[:15])
+    if chosen:
+        print(f"  informative {len(main)}")
+        print("  settings:", dict(Counter(
+            "gates" if d["battle_gates"] else "no gates" for d in chosen)))
+        print("  label kinds:", dict(Counter(map(label_kind, chosen))
+                                     .most_common()))
+        print("  triggers:", dict(Counter(d["trigger"] for d in chosen)
+                                  .most_common()))
+        print("  plan length:", dict(Counter(
+            len(__import__("table_report").chosen(d["raw"])) for d in chosen)))
+        lengths = sorted(len(d["prompt"]) for d in chosen)
+        replies = sorted(len(d["raw"]) for d in chosen)
+        print(f"  prompt chars min {lengths[0]} median "
+              f"{lengths[len(lengths) // 2]} max {lengths[-1]} (~tokens "
+              f"{approx_tokens(lengths[0])}/"
+              f"{approx_tokens(lengths[len(lengths) // 2])}/"
+              f"{approx_tokens(lengths[-1])}, estimated, not measured)")
+        print(f"  reply chars min {replies[0]} median "
+              f"{replies[len(replies) // 2]} max {replies[-1]}")
+        print(f"  total ~tokens {approx_tokens(sum(lengths) + sum(replies))}"
+              " (estimated)")
+        per = Counter(d["seed"] for d in chosen)
+        print(f"  per world: max {max(per.values())}, worlds at the cap "
+              f"{sum(v == PER_WORLD_CAP for v in per.values())}")
+    seconds = [d.get("key_seconds", 0) for d in decisions if d.get("keyed")]
+    deep = [d["deepseek_seconds"] for d in decisions]
+    if seconds:
+        print(f"seconds per decision: key {sum(seconds) / len(seconds):.1f}, "
+              f"DeepSeek {sum(deep) / len(deep):.1f}")
+
+
+def export() -> None:
+    decisions, _ = load()
+    chosen = select(decisions)
+    main = [d for d in chosen if d["informative"]]
+
+    def write(path: Path, rows: list[dict], meta_path: Path) -> None:
+        with path.open("w") as train, meta_path.open("w") as meta:
+            for d in rows:
+                # LLMPolicy._chat sends the whole prompt (system block
+                # included) as one user message; the example is what
+                # deployment sends.
+                train.write(json.dumps({"messages": [
+                    {"role": "user", "content": d["prompt"]},
+                    {"role": "assistant", "content": d["raw"]}]}) + "\n")
+                meta.write(json.dumps({
+                    key: d[key] for key in (
+                        "seed", "battle_gates", "step", "map", "trigger",
+                        "label", "acceptable", "allowed", "quest_scores",
+                        "quest_stay", "informative")}
+                    | {"values": {label: e.get("value") for label, e in
+                                  d["key"].items()}}) + "\n")
+
+    write(TRAIN, main, TRAIN_META)
+    write(TRAIN_ALL, chosen, TRAIN_ALL_META)
+    from sft_data_check import SYSTEM_TEXT
+    with TRAIN_SPLIT.open("w") as handle:
+        for d in main:
+            handle.write(json.dumps({"messages": [
+                {"role": "system", "content": SYSTEM_TEXT},
+                {"role": "user",
+                 "content": d["prompt"][len(SYSTEM_TEXT):].lstrip("\n")},
+                {"role": "assistant", "content": d["raw"]}]}) + "\n")
+    print(f"wrote {len(main)} informative examples to {TRAIN.name} (+ "
+          f"{TRAIN_META.name}, {TRAIN_SPLIT.name}) and the full set of "
+          f"{len(chosen)} to {TRAIN_ALL.name} (+ {TRAIN_ALL_META.name})")
+
+
+def parse_seeds(text: str) -> list[int]:
+    seeds = []
+    for part in text.split(","):
+        low, _, high = part.partition("-")
+        seeds += list(range(int(low), int(high or low) + 1))
+    return seeds
+
+
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else "report"
+    if command == "play":
+        play(parse_seeds(sys.argv[2]),
+             int(sys.argv[3]) if len(sys.argv) > 3 else 4)
+    elif command == "export":
+        export()
+    else:
+        report()
