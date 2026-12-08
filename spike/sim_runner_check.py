@@ -1285,6 +1285,166 @@ def check_gifts(rows: list[dict], states: dict, maps: dict) -> dict:
     return result
 
 
+# -- the Pokemon Center nurse (I5) --------------------------------------------
+
+# The recorded nurse heal, replayed: a Viridian Pokemon Center snapshot with a
+# hurt one-mon party; the run walked to the counter and pressed A until free.
+NURSE_SNAPSHOT = ("deepseek_flash_v031_seed1", 417)
+NURSE_FIELDS = ("situation", "text", "text_ready", "text_page", "text_valid",
+                "text_source", "party")
+
+
+def nurse_facts(state: dict) -> dict:
+    return {
+        "situation": state["situation"], "text": state.get("text"),
+        "text_ready": state.get("text_ready"),
+        "text_page": state.get("text_page"),
+        "text_valid": state.get("text_valid"),
+        "text_source": state.get("text_source"),
+        "party": [[mon["name"], mon["level"], mon["hp"], mon["max_hp"],
+                   mon["status"], [[move["pp"], move["max_pp"]]
+                                   for move in mon["moves"]]]
+                  for mon in state["party"]],
+    }
+
+
+def record_nurse(emu) -> tuple[list[dict], dict, dict]:
+    """The real nurse heal: walk to the counter (buttons), talk, then press A
+    every 90 frames while dialogue, keeping the state after each call, plus
+    the counter state and object homes the sim fixture is built from."""
+    from outcome_table import TABLES
+    from pokellmon.maps import MAPS
+    run, step = NURSE_SNAPSHOT
+    emu.load_state_from(str(TABLES / run / "snap" / f"step_{step}.state"))
+    nav = Navigator(emu, None, enforce_seen=False, hand_over=True)
+    state = read_state(emu)
+    key = (state["map_group"], state["map_num"])
+    nav._walk_to_tile(MAPS[key], (7, 4), nav._dynamic_objects(state))
+    nav.face("up")
+    counter = read_state(emu)
+    homes = object_homes(emu)
+    calls = []
+
+    def take(call: str) -> None:
+        after = read_state(emu)
+        calls.append({"call": call, "state": nurse_facts(after)})
+
+    take("start")
+    nav.interact()
+    take("interact")
+    for _ in range(40):
+        if read_state(emu)["situation"] == "free":
+            break
+        emu.press("a")
+        emu.step(90)
+        take("advance")
+    return calls, counter, homes
+
+
+def nurse_game(state: dict, homes: dict, maps: dict,
+               control: str | None = None):
+    """A fixture game at the recorded counter with the production nurse
+    script (worldgen's Person shape) as the nurse's talk."""
+    from pokellmon.sim.game import FACING_WORDS, person_pages
+    from pokellmon.sim.quest import Person
+    game = fixture_game(state | {"object_homes": homes}, maps)
+    game.key, game.x, game.y = (
+        (state["map_group"], state["map_num"]), state["x"], state["y"])
+    player = next(obj for obj in state["object_events"] if obj["is_player"])
+    game.facing = FACING_WORDS[player["facing"]]
+    nurse = next(obj for obj in game.objects
+                 if obj.map_key == game.key and (obj.x, obj.y) == (7, 2))
+    person = Person(name="NURSE", lines=["Welcome to our POKéMON CENTER!"],
+                    gives=None, needs_flag=None, sets_flag=None, blocks=None,
+                    is_trainer=False,
+                    asks="Would you like me to heal your\n"
+                         "POKéMON back to perfect health?",
+                    declined=["We hope to see you again!"], heals=True)
+    nurse.person, nurse.pages = person, None
+    if control == "choice":
+        pages = person_pages(person, set(), game.player_name)
+        pages[-1].choice_dialogue = False
+        nurse.pages = pages
+    elif control == "deaf":
+        pages = person_pages(person, set(), game.player_name)
+        for page in pages[-1].yes:
+            page.exact_typing = False
+        nurse.pages = pages
+    return game
+
+
+def replay_nurse(state: dict, homes: dict, maps: dict,
+                 control: str | None = None) -> list:
+    """The sim side of the nurse heal, call by call, with a control applied."""
+    import pokellmon.sim.game as game_module
+    saved = (game_module.HEAL_WAIT_FRAMES, game_module.HEAL_WAIT_PER_MON)
+    if control == "wait 0":
+        game_module.HEAL_WAIT_FRAMES, game_module.HEAL_WAIT_PER_MON = 0, 0
+    elif control == "wait 400":
+        game_module.HEAL_WAIT_FRAMES, game_module.HEAL_WAIT_PER_MON = 400, 0
+    elif control == "wait six mons":
+        game_module.HEAL_WAIT_FRAMES, game_module.HEAL_WAIT_PER_MON = 337, 0
+    try:
+        game = nurse_game(state, homes, maps, control)
+        if control == "no heal":
+            game._heal_party = lambda: None
+        from pokellmon.sim.runner import SimEmu
+        sim_emu = SimEmu(game)
+        calls = [{"call": "start", "state": nurse_facts(game.state())}]
+
+        def tap() -> None:
+            # as the harness's tools: the button held 2 frames, then 90 idle
+            sim_emu.press("a")
+            sim_emu.step(90)
+
+        tap()
+        calls.append({"call": "interact",
+                      "state": nurse_facts(game.state())})
+        for _ in range(40):
+            if game.situation == "free":
+                break
+            tap()
+            calls.append({"call": "advance",
+                          "state": nurse_facts(game.state())})
+        return calls
+    finally:
+        game_module.HEAL_WAIT_FRAMES, game_module.HEAL_WAIT_PER_MON = saved
+
+
+def check_nurse(emu, maps: dict) -> dict:
+    """nurse_mechanics_match: the recorded Viridian nurse heal replayed on the
+    sim, compared at every call, with red controls."""
+    real, counter, homes = record_nurse(emu)
+    mine = replay_nurse(counter, homes, maps)
+    result = {"calls": len(real), "match": 0, "failures": [], "controls": {}}
+
+    def mismatches(sim_calls: list) -> list:
+        wrong = []
+        for index, (want, got) in enumerate(zip(real, sim_calls)):
+            if want["call"] != got["call"]:
+                wrong.append((index, "call", (want["call"], got["call"])))
+                continue
+            fields = [field for field in NURSE_FIELDS
+                      if want["state"][field] != got["state"][field]]
+            if fields:
+                wrong.append((index, want["call"], {
+                    field: (want["state"][field], got["state"][field])
+                    for field in fields}))
+        if len(sim_calls) != len(real):
+            wrong.append(("length", (len(real), len(sim_calls))))
+        return wrong
+
+    wrong = mismatches(mine)
+    result["match"] = len(real) - len(wrong) if not any(
+        item[0] == "length" for item in wrong) else 0
+    result["failures"] = wrong
+    for control in ("wait 0", "wait 400", "wait six mons", "choice",
+                    "deaf", "no heal"):
+        result["controls"][control] = len(
+            mismatches(replay_nurse(counter, homes, maps, control)))
+    return result
+
+
 # -- arrivals (Track C concern 7) ----------------------------------------------
 
 # Frames the emulator is given after a connection step (the step is 16) and
@@ -1900,6 +2060,20 @@ def run_checks(only: str = "", limit: int = 0) -> int:
               f"{result['controls']}")
         for failure in result["failures"][:8]:
             print("   ", json.dumps(failure)[:400])
+    if only in ("", "nurse"):
+        result = check_nurse(emu, maps)
+        ok = (result["match"] == result["calls"]
+              and all(count for count in result["controls"].values()))
+        failed |= not ok
+        print(f"{'PASS' if ok else 'FAIL'} nurse_mechanics_match: "
+              f"{result['match']}/{result['calls']} calls of the recorded "
+              f"Viridian nurse heal (welcome, question with its multichoice "
+              f"read as dialogue, the heal's pages and wait, HP/PP/status "
+              f"restored) give the same situation, text, page, readiness and "
+              f"party on the sim; red controls, mismatching calls: "
+              f"{result['controls']}")
+        for failure in result["failures"][:8]:
+            print("   ", json.dumps(failure)[:500])
     return 1 if failed else 0
 
 

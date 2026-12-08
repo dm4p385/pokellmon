@@ -5,7 +5,7 @@ Only mechanics that match the real game exactly are here; each one has a row
 in ``docs/design/sim-fidelity-ledger.md`` with its pret source and the check
 that proves it (``spike/sim_runner_check.py``). Anything that cannot be made
 exact is left out: wandering people, scripted cutscenes (the whiteout's
-"scurried back home" text and the healer's script among them), menus, and
+"scurried back home" text among them), menus, and
 walk-into signposts (their text timing is unknown: opening one raises
 ``SimUnsupported``).
 
@@ -57,6 +57,7 @@ STEP_WARPS = {0x60, 0x61, 0x69, 0x6A, 0x6B}
 # facing east) on a timing not measured, so the arrival is refused.
 ESCALATORS = {0x6A, 0x6B}
 MB_SIGNPOST = 0x84
+MB_COUNTER = 0x80  # pret metatile_behaviors.h: talk across it to the person beyond
 # Directional walls and ledges (metatile_behaviors.h; metatile_behavior.c
 # MetatileBehavior_Is{North,South,East,West}Blocked, IsJump*).
 BLOCKED_SIDES = {0x30: {"right"}, 0x31: {"left"}, 0x32: {"up"},
@@ -227,8 +228,39 @@ DOOR_ENTRY_FRAMES = 82
 GAME_TEXT_START_FRAMES = 2
 GAME_NEWLINE_FRAMES = 3
 CHOICE_BOX_FRAMES = 2
+# A message box shows two lines; the scroll that brings the third in waits for
+# an A/B press, then moves 16 px at 2 px a frame (pret text.c, text speed MID).
+SCROLL_FRAMES = 8
 KEY_ITEM_FANFARE_FRAMES = 170
 PARTY_SIZE = 6
+# The Pokemon Center nurse's heal script (pret data/scripts/pkmn_center_nurse.inc
+# EventScript_PkmnCenterNurse): the YES/NO is a multichoice box, a 4x4 window
+# the harness reads as dialogue (measured on Viridian's nurse: window [4, 4],
+# choice_box false), so A answers YES and up/down move its cursor; B is
+# ignored (the script passes ignoreBPress). Its pages after YES are
+# "Okay, I'll take your POKéMON..." (prints on its own), the FLDEFF_POKECENTER
+# _HEAL animation, "Thank you for waiting...", the nurse's bow and
+# "We hope to see you again!". The strings are the ROM's text (decoded by the
+# harness, same as pret data/event_scripts.s).
+OKAY_TAKE_TEXT = "Okay, I'll take your POKéMON for a\nfew seconds."
+RESTORED_TEXT = ("Thank you for waiting.\nWe've restored your POKéMON to\n"
+                 "full health.")
+# Frames from the "Okay" page's printer done to the next page, one mon in the
+# party: measured 210 on two Viridian heals (deepseek_flash_v031_seed1 step
+# 417 and deepseek_flash_v031_newgame_seed3 step 369). The heal effect places
+# one ball every 25 frames (pret field_effect.c PokeballGlowEffect_PlaceBalls)
+# and everything after the placement waits on it, so each extra mon adds 25;
+# a six-mon party measured 337 (2 more than the formula, the fanfare's sound
+# queue is the likely cause, unverified) and both match at every harness read.
+HEAL_WAIT_FRAMES = 210
+HEAL_WAIT_PER_MON = 25
+# Frames from a page's `started` to its first character on the nurse's
+# ordinary pages (measured on the Viridian heal: 5; the shared default is 6).
+NURSE_FIRST_FRAMES = 5
+# Frames from the A that closes "Thank you..." to the next page: the nurse's
+# bow (Movement_Bow, 16 frames) and the msgbox open. Measured 28 to the box,
+# 30 to the first character; the page's first_frames is 2.
+NURSE_BOW_FRAMES = 28
 
 # Pocket of an item, by id (pret src/data/items.h pocket field), as far as
 # the early game needs; anything else is an ITEMS POCKET item.
@@ -258,6 +290,11 @@ class Page:
     text: str
     page: int = 1              # text_page: the page's number in its message
     choice: bool = False       # a yes/no box follows the typed page
+    # The box is the nurse's multichoice, which the harness reads as dialogue
+    # (a 4x4 window, not the 6x4 yes/no one): answers work, `situation` stays
+    # dialogue, and B is ignored (ignoreBPress).
+    choice_dialogue: bool = False
+    no_on_b: bool = True
     valid: bool = True         # every glyph decodable (text_valid)
     started: int = 0           # game frame its box opened (set when shown)
     # What pressing A on this page does to the game (a script command that
@@ -278,12 +315,28 @@ class Page:
     # waitfanfare: once typed, the page stays this many frames, deaf to A
     # and B, then the next page opens by itself.
     fanfare: int = 0
+    # A fanfare whose length is the nurse's heal effect: set from the party
+    # size when the page is shown (HEAL_WAIT_FRAMES + HEAL_WAIT_PER_MON each).
+    heal_wait: bool = False
+    # Frames after the A that leaves this page before the next one starts
+    # (the nurse's bow between "Thank you..." and "We hope...").
+    next_delay: int = 0
     # YES on this yes/no box opens the naming screen (refused).
     names_mon: bool = False
     # Typed by the measured rule (see GAME_TEXT_START_FRAMES), with the
     # frames A or B was tapped while it was shown: (press frame, frames held).
     exact_typing: bool = False
     presses: list[tuple[int, int]] = field(default_factory=list)
+    # Frames from `started` to the first character (None: the measured
+    # press-opened page, GAME_TEXT_START_FRAMES + 4). A page opened by the
+    # multichoice's A starts a frame sooner (4); on one that opens on its own
+    # after the heal effect, or after the nurse's bow, the box is up 2 frames
+    # before its first character.
+    first_frames: int | None = None
+    # pret text.c scroll: the message box shows two lines; the character
+    # after this many printed ones starts the third line, so the game waits
+    # for an A/B press (down arrow) and then scrolls SCROLL_FRAMES.
+    scroll_after: int | None = None
 
     def printer(self, now: int) -> tuple[int, int | None]:
         """By the measured rule: the characters shown at frame ``now`` and
@@ -292,15 +345,29 @@ class Page:
         for start, length in self.presses:
             new.add(start + 1)  # the game reads a tap from the next frame
             held.update(range(start + 1, start + length + 1))
-        due = self.started + GAME_TEXT_START_FRAMES + TEXT_FRAMES_PER_CHAR
+        due = self.started + (GAME_TEXT_START_FRAMES + TEXT_FRAMES_PER_CHAR
+                              if self.first_frames is None
+                              else self.first_frames)
         sped, shown = False, 0
+        waiting = scrolled = False
+        scroll = 0
         for frame in range(self.started + 1, now + 1):
+            if waiting:
+                if frame in new:
+                    waiting, scroll = False, SCROLL_FRAMES
+                continue
+            if scroll:
+                scroll -= 1
+                continue
             if frame >= due or sped and frame in held:
                 if shown == len(self.text):
                     return shown, frame
                 shown += 1
                 due = frame + (GAME_NEWLINE_FRAMES if self.text[shown - 1] == "\n"
                                else TEXT_FRAMES_PER_CHAR)
+                if self.scroll_after is not None and shown == self.scroll_after \
+                        and not scrolled:
+                    scrolled, waiting = True, True
             elif frame in new:
                 sped, due = True, frame + 1
         return shown, None
@@ -374,21 +441,57 @@ def person_pages(person, flags: set[str], player: str) -> list[Page]:
     if person.takes and person.takes.startswith("item:"):
         effects.takes = (person.takes.split(":", 1)[1], 1)
     effects.sets_flag = person.sets_flag
-    effects.heals = bool(getattr(person, "heals", False))
     gift = (gift_pages(person.gives, person.name, player)
             if person.gives and person.gives.startswith("mon:") else [])
     if person.asks is not None:
         ask = page(person.asks, len(pages) + 1)
         ask.choice = True
-        ask.yes = [page(text, i + 1) for i, text in
-                   enumerate(person.accepted)] + gift
-        ask.no = [page(text, i + 1) for i, text in enumerate(person.declined)]
-        _attach(ask, effects)
+        if getattr(person, "heals", False):
+            # EventScript_PkmnCenterNurse: the multichoice (read as dialogue),
+            # then the heal script, then the same goodbye page on both answers.
+            ask.choice_dialogue = True
+            ask.no_on_b = False
+            ask.exact_typing = True
+            ask.first_frames = NURSE_FIRST_FRAMES
+            for line_page in pages:
+                line_page.exact_typing = True
+                line_page.first_frames = NURSE_FIRST_FRAMES
+            goodbye = [page(text, i + 1)
+                       for i, text in enumerate(person.declined)]
+            for goodbye_page in goodbye:
+                goodbye_page.exact_typing = True
+                goodbye_page.first_frames = 4  # after the multichoice's A
+            ask.yes = nurse_heal_pages() + [
+                Page(text=goodbye_page.text, page=goodbye_page.page,
+                     exact_typing=True, first_frames=2)  # after the bow
+                for goodbye_page in goodbye]
+            ask.no = goodbye
+            if ask.yes:
+                _attach(ask.yes[-1], effects)
+        else:
+            ask.yes = [page(text, i + 1) for i, text in
+                       enumerate(person.accepted)] + gift
+            ask.no = [page(text, i + 1) for i, text in enumerate(person.declined)]
+            _attach(ask, effects)
         pages.append(ask)
     elif pages:
         _attach(pages[-1], effects)
         pages += gift
     return pages
+
+
+def nurse_heal_pages() -> list[Page]:
+    """The nurse's script after YES (pret EventScript_PkmnCenterNurse
+    _HealPkmn and _TakeAndHealPkmn): the "Okay" page, the heal effect (its
+    length set from the party when shown), and "Thank you..."."""
+    return [
+        Page(text=OKAY_TAKE_TEXT, heal_wait=True, exact_typing=True,
+             heals=True, first_frames=4),
+        Page(text=RESTORED_TEXT, exact_typing=True, first_frames=2,
+             scroll_after=RESTORED_TEXT.index(
+                 "\n", RESTORED_TEXT.index("\n") + 1),
+             next_delay=NURSE_BOW_FRAMES),
+    ]
 
 
 def gift_pages(gift: str, giver: str, player: str) -> list[Page]:
@@ -613,6 +716,8 @@ class SimGame:
             return "free"
         # The yes/no box opens once its question is typed.
         page = self.page
+        if page.choice_dialogue:
+            return "dialogue"
         if page.choice and page.exact_typing:
             done = page.printer(self.frames)[1]
             return "choice" if done is not None and \
@@ -977,14 +1082,23 @@ class SimGame:
     def _step_done(self) -> None:
         """The player reached a tile centre after a step (pret
         ProcessPlayerFieldInput with checkStandardWildEncounter): a
-        walk-into signpost first, then the wild encounter check. A step
-        with a poisoned party mon is refused: TryStartStepCountScript's
+        walk-into signpost first, then the wild encounter check.
+
+        A step with a poisoned party mon is refused: TryStartStepCountScript's
         UpdatePoisonStepCounter (field_poison.c DoPoisonFieldEffect, 1 HP
-        every 5 steps and EventScript_FieldPoison on a faint) runs before
-        both and is not ported."""
+        every 5 steps and EventScript_FieldPoison on a faint) is not ported.
+        The step counter could be carried exactly (a SimGame field is in
+        snapshot), but the faint script's frame timing cannot be made exact
+        (no recording of a field-poison faint exists) and the whiteout text
+        and its blackout wait are unported: see the ledger."""
         from .battle import STATUS1_PSN_ANY
-        if self.mons and any(mon.status & STATUS1_PSN_ANY for mon in self.mons):
-            raise SimUnsupported("overworld poison (field_poison.c) is not ported")
+        poisoned = (any(mon.status & STATUS1_PSN_ANY for mon in self.mons)
+                    if self.mons is not None else
+                    any(mon["status"] & STATUS1_PSN_ANY for mon in self.party))
+        if poisoned:
+            raise SimUnsupported(
+                "overworld poison (field_poison.c): the faint script "
+                "EventScript_FieldPoison and the whiteout text are not ported")
         self._walk_into_sign()
         self._wild_step()
 
@@ -1165,7 +1279,10 @@ class SimGame:
             return  # frozen while a door warp or a wild battle runs
         page = self.page
         if key in DIRECTIONS:
-            if self.situation == "choice":
+            if page is not None and page.choice and self.box_open():
+                if key in ("up", "down"):
+                    self.cursor_yes = key == "up"
+            elif self.situation == "choice":
                 self.cursor_yes = key == "up" if key in ("up", "down") \
                     else self.cursor_yes
             elif page is None:
@@ -1183,19 +1300,34 @@ class SimGame:
             if key == "a":
                 self._interact()
             return
-        if not self.page_ready() or page.fanfare or \
-                page.choice and self.situation != "choice":
+        if not self.page_ready() or page.fanfare or page.choice \
+                and not self.box_open():
             # A while a page types only speeds it up for the press; through
             # a fanfare or before the yes/no box shows it does nothing.
             return
         if page.choice:
+            if key == "b" and not page.no_on_b:
+                return
             answer_yes = self.cursor_yes and key == "a"
             self._apply(page)  if answer_yes else None
             self._show((page.yes if answer_yes else page.no) + self.pages)
             self.cursor_yes = True
             return
+        delay = page.next_delay
         self._apply(page)
-        self._show(self.pages)
+        self._show(self.pages, self.frames + delay if delay else None)
+
+    def box_open(self) -> bool:
+        """The yes/no box is up: the page is typed and its box has shown
+        (2 frames after the last character, measured; pret text.c's box
+        appears then, and a key before it does nothing)."""
+        page = self.page
+        if page is None or not page.choice or not self.page_ready():
+            return False
+        if page.exact_typing:
+            done = page.printer(self.frames)[1]
+            return done is not None and self.frames >= done + CHOICE_BOX_FRAMES
+        return True
 
     # -- effects ---------------------------------------------------------
 
@@ -1207,15 +1339,25 @@ class SimGame:
         self.pages = pages[1:]
         if self.page is not None:
             self.page.started = self.frames if started is None else started
+            if self.page.heal_wait:
+                count = self.party_count()
+                if count == 0:
+                    # PlaceBalls never reaches sNumMons == 0 with no mons:
+                    # the real effect never ends.
+                    raise SimUnsupported(
+                        "the nurse's heal effect with an empty party is not "
+                        "ported")
+                self.page.fanfare = HEAL_WAIT_FRAMES + HEAL_WAIT_PER_MON * (
+                    count - 1)
+
+    def party_count(self) -> int:
+        """CalculatePlayerPartyCount: the party mons, eggs aside (an egg's
+        name is EGG in the party record)."""
+        return sum(1 for mon in self.party if mon.get("name") != "EGG")
 
     def _apply(self, page: Page) -> None:
         if page.heals:
-            # EventScript_PkmnCenterNurse after YES: "message" pages that
-            # print without an A press and FLDEFF_POKECENTER_HEAL, on
-            # timings not measured (the world's nurse has no such pages).
-            raise SimUnsupported(
-                "the Pokemon Center heal script (messages without A, the "
-                "heal field effect) is not ported")
+            self._heal_party()
         if page.names_mon:
             raise SimUnsupported(
                 "the naming screen (YES to a nickname) is not ported")
@@ -1270,6 +1412,10 @@ class SimGame:
         dx, dy = DIRECTIONS[self.facing]
         tx, ty = self.x + dx, self.y + dy
         obj = self.object_at(tx, ty)
+        if obj is None and self.behavior(tx, ty) == MB_COUNTER:
+            # GetInteractedObjectEventScript: a counter in front, look for the
+            # person on its other side (the nurse behind the counter).
+            obj = self.object_at(tx + dx, ty + dy)
         if obj is not None:
             pages = (obj.pages() if callable(obj.pages)
                      else obj.pages if obj.pages is not None
@@ -1403,13 +1549,21 @@ class SimGame:
 
     def _heal_party(self) -> None:
         """script_pokemon_util.c HealPlayerParty: full HP, every move's PP
-        with its PP Ups, no status."""
+        with its PP Ups, no status. The party records too when the game has
+        only them (a FireRed fixture)."""
         from .battle import max_pp
-        for mon in self.mons:
-            mon.hp = mon.stats["max_hp"]
-            mon.pp = [max_pp(mon, slot) for slot in range(len(mon.moves))]
-            mon.status = 0
-        self._sync_party()
+        if self.mons is not None:
+            for mon in self.mons:
+                mon.hp = mon.stats["max_hp"]
+                mon.pp = [max_pp(mon, slot) for slot in range(len(mon.moves))]
+                mon.status = 0
+            self._sync_party()
+        for mon in self.party:
+            mon["hp"] = mon["max_hp"]
+            mon["status"] = 0
+            mon["status_label"] = _state.status_label(0)
+            for move in mon["moves"]:
+                move["pp"] = move["max_pp"]
 
     def battle_kwargs(self) -> dict:
         """What every battle takes from the game: the badges (Thunder Badge
