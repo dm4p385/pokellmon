@@ -308,11 +308,16 @@ class Replay:
         slot = self.plan["next"]
         self.plan["next"] = slot + 1
         audit = self.plan_audit.get(index)
+        labels = self.plan["labels"]
         if audit is not None:
-            audit["per_label"][slot] = {
-                "index": slot, "label": queue_label, "started": False,
-                "source": "rekeyed", "acceptable": None,
-                "reason": "plan step refused by the harness (resolve_target)"}
+            for position in range(slot, len(labels)):
+                audit["per_label"][position] = {
+                    "index": position, "label": labels[position],
+                    "started": False, "source": "rekeyed", "acceptable": None,
+                    "reason": ("plan step refused by the harness "
+                               "(resolve_target)" if position == slot else
+                               "the rest of the plan was dropped after a "
+                               "refused step")}
         self.plan = None
 
     def _finalize_plan(self, reason: str) -> None:
@@ -333,7 +338,12 @@ class Replay:
 
     def run(self) -> "Replay":
         gates = bool(self.world_row["battle_gates"])
-        self.world = generate_world(self.seed, battle_gates=gates)
+        # World lines written before the first-stage starter pool lack the
+        # flag; their worlds drew from every player species.
+        self.world = generate_world(
+            self.seed, battle_gates=gates,
+            first_stage_starter=self.world_row.get("first_stage_starter",
+                                                   False))
         register(self.world)
         self.registered = True
         self.work = Path(tempfile.mkdtemp(prefix=f"keyaudit_{self.seed}_"))

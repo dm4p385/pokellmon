@@ -34,6 +34,7 @@ import re
 from dataclasses import dataclass, field
 
 from ..world import WINDOW_DOWN, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_UP
+from ..data import EVOLUTIONS
 from .battle import species_allowed
 from .quest import BADGE, Person, Quest
 
@@ -73,6 +74,11 @@ ENEMY_SPECIES = tuple(species for species in LAND_SPECIES
                       if species_allowed(species, WORLD_MAX_LEVEL))
 PLAYER_SPECIES = tuple(species for species in LAND_SPECIES
                        if species_allowed(species, WORLD_MAX_LEVEL, player=True))
+# The start party is a first-stage species (no species evolves into it), as
+# a real starter is; gifts may be any PLAYER_SPECIES.
+EVOLVED = {target for steps in EVOLUTIONS.values() for *_, target in steps}
+STARTER_SPECIES = tuple(species for species in PLAYER_SPECIES
+                        if species not in EVOLVED)
 # Fetch items cannot be used up (no shops in the worlds), so a delivery can
 # never be lost; gifts are ordinary items.
 FETCH_ITEMS = ("NUGGET", "PEARL", "STARDUST", "BIG PEARL", "STAR PIECE")
@@ -836,9 +842,13 @@ def _species_name(species: int) -> str:
     return SPECIES[species]["name"]
 
 
-def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
+def generate_world(seed: int, battle_gates: bool = False,
+                   first_stage_starter: bool = True) -> SimWorld:
     """One world. ``battle_gates`` adds trainer battle gates (needs Track A's
-    battles); without it the only battle is the gym leader's, the goal."""
+    battles); without it the only battle is the gym leader's, the goal.
+    ``first_stage_starter=False`` draws the start party from all of
+    PLAYER_SPECIES, as worlds did before 2026-12-09, so recorded planner data
+    without the flag replays exactly."""
     rng = random.Random(seed)
     names = Names(rng)
     chain = _Chain(rng, names)
@@ -1243,7 +1253,8 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
         start = (towns[0].key, door[0], door[1] + 1)
 
     quest = Quest(chain.order(), chain.steps)
-    species = rng.choice(PLAYER_SPECIES)
+    species = rng.choice(STARTER_SPECIES if first_stage_starter
+                         else PLAYER_SPECIES)
     world = SimWorld(seed=seed, maps=maps, start=start, people=people,
                      signs=signs, encounters=encounters, heal=heal,
                      quest=quest, arrivals=arrivals,

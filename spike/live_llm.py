@@ -131,7 +131,10 @@ class OpencodePolicy(LLMPolicy):
 
     def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
         self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / "opencode.json").write_text(json.dumps(self.config))
+        # The small model (titles, summaries) is the run's own model, so a
+        # free model never spends on another one (as in eval_decisions).
+        (self.folder / "opencode.json").write_text(
+            json.dumps(self.config | {"small_model": self.model}))
         self.requests_made += 1
         error = ""
         for _ in range(self.attempts):

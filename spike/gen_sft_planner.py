@@ -296,7 +296,7 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
         except ProviderFailed as exc:
             stop = f"provider error: {exc}"
         summary = {"kind": "world", "seed": seed, "battle_gates": gates,
-                   "stop": stop, "steps": harness.step,
+                   "first_stage_starter": True, "stop": stop, "steps": harness.step,
                    "decisions": counts["decisions"],
                    "battles": game.battles,
                    "quest_flags": sorted(game.quest_flags),
