@@ -166,6 +166,7 @@ CHARS = {0x00: " "}
 CHARS.update({0xA1 + i: str(i) for i in range(10)})
 CHARS.update({0xBB + i: chr(ord("A") + i) for i in range(26)})
 CHARS.update({0xD5 + i: chr(ord("a") + i) for i in range(26)})
+CHARS.update({0xB5: "♂", 0xB6: "♀"})
 
 
 def u8(data: bytes, offset: int) -> int:
