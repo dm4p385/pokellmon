@@ -3,8 +3,9 @@
     .venv/bin/python spike/sim_world_check.py
 
 maps_valid, no_walk_into_signs, names, register_clean, renders_in_harness,
-worlds_solvable, gates_hold, no_fixed_script, score_labels_sane, determinism,
-plus negative
+worlds_solvable, gates_hold, no_fixed_script, score_labels_sane,
+battle_gates_flag, trainers_talk_only, respawn_points, determinism, plus
+negative
 controls that break a world on purpose and must be caught. The solver here is
 separate from the scorer in ``sim/quest.py``: it walks tiles with the
 harness's own blocking rule (``Navigator._blocked``) and the harness's
@@ -33,9 +34,10 @@ from pokellmon.maps import MAPS, resolve  # noqa: E402
 from pokellmon.navigation import Navigator  # noqa: E402
 from pokellmon.observation import Observation  # noqa: E402
 from pokellmon.prompts import GOAL  # noqa: E402
-from pokellmon.sim.game import (MB_POKEMART_SIGN,  # noqa: E402
-                                MB_POKEMON_CENTER_SIGN, MB_SIGNPOST,
-                                SimGame, SimUnsupported)
+from pokellmon.sim.battle import TrainerBattle  # noqa: E402
+from pokellmon.sim.game import (DOOR_ENTRY_FRAMES,  # noqa: E402
+                                MB_POKEMART_SIGN, MB_POKEMON_CENTER_SIGN,
+                                MB_SIGNPOST, SimGame, SimUnsupported)
 from pokellmon.sim.quest import BADGE, UNSOLVABLE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.worldgen import (CENTER_SUFFIX, HOME_NAME, MAX_LINE,  # noqa: E402
@@ -351,13 +353,7 @@ def make_state(world, key, x, y, flags=()) -> dict:
 
 
 def blockers(world, key, flags) -> set[tuple[int, int]]:
-    extra = set()
-    for tile, person in world.people_on(key, flags):
-        extra.add(tile)
-        watched = person.watching(flags)
-        if watched is not None:
-            extra.add(watched)
-    return extra
+    return {tile for tile, _ in world.people_on(key, flags)}
 
 
 def reach_from(data, start, extra) -> set[tuple[int, int]]:
@@ -475,6 +471,124 @@ def label_for(points, entity) -> str | None:
                 and tuple(item["tile"]) == where:
             return item["label"]
     return None
+
+
+# -- trainers and respawn points -------------------------------------------
+
+# Farther than any FireRed trainer's sight (trainerRange_berryTreeId).
+SIGHT_TILES = 9
+
+
+class SightGame(SimGame):
+    """A red control: a SimGame with trainer sight bolted on (a step that
+    ends in front of a trainer, on their facing line, starts their battle)."""
+
+    def walk(self, direction: str) -> None:
+        super().walk(direction)
+        for (key, tx, ty), person in self.world.people.items():
+            dx, dy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0),
+                      "right": (1, 0)}[person.facing]
+            ahead = [(tx + dx * n, ty + dy * n) for n in range(1, SIGHT_TILES + 1)]
+            if key == self.key and person.role in ("trainer", "leader") \
+                    and (self.x, self.y) in ahead and self.battle is None:
+                try:
+                    self._start_trainer_battle(person)
+                except SimUnsupported:
+                    pass  # the attempt is counted in ``battles``
+                return
+
+
+def trainer_errors(world, game_class=SimGame) -> tuple[list, int]:
+    """Trainers battle only when talked to (sight is not ported): walking
+    every tile of each trainer's line of sight, and into the trainer, opens
+    no text and no battle and leaves the trainer's tile closed, also once the
+    trainer is beaten (real trainers stay); talking to
+    the trainer and paging the intro begins its TrainerBattle (or its
+    refusal, for a party the battle simulator does not support). Returns the
+    errors and the sight tiles walked. Wild encounters are off."""
+    errors, walked = [], 0
+    for (key, tx, ty), person in sorted(world.people.items(),
+                                        key=lambda item: item[0]):
+        if person.role not in ("trainer", "leader"):
+            continue
+        data = world.maps[key]
+        dx, dy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0),
+                  "right": (1, 0)}[person.facing]
+        line = []
+        x, y = tx + dx, ty + dy
+        others = {(px, py) for (pkey, px, py) in world.people if pkey == key}
+        warps = {(warp["x"], warp["y"]) for warp in data["warps"]}
+        while len(line) < SIGHT_TILES and 0 <= x < data["width"] \
+                and 0 <= y < data["height"] and data["collision"][y][x] == "0" \
+                and (x, y) not in others | warps:
+            line.append((x, y))
+            x, y = x + dx, y + dy
+        if not line:
+            errors.append((person.name, "faces a wall, a person or a warp"))
+            continue
+        game = game_class(world, Rng(world.seed))
+        game.encounters = {}
+        game.key, game.x, game.y = key, line[-1][0], line[-1][1]
+        game._load_map()
+        toward = {(0, -1): "down", (0, 1): "up", (-1, 0): "right",
+                  (1, 0): "left"}[(dx, dy)]
+        for _ in range(len(line) + 1):  # up to the trainer, then into them
+            game.walk(toward)
+            walked += 1
+            if game.battle is not None or game.page is not None or game.battles:
+                errors.append((person.name, "sight", (game.x, game.y)))
+                break
+        if (game.x, game.y) != line[0]:
+            errors.append((person.name, "not blocked", (game.x, game.y)))
+            continue
+        beaten = game_class(world, Rng(world.seed))  # a beaten trainer stays
+        beaten.encounters = {}
+        beaten.quest_flags.add(person.sets_flag)
+        beaten.key, beaten.x, beaten.y = key, line[0][0], line[0][1]
+        beaten._load_map()
+        beaten.walk(toward)
+        if (beaten.x, beaten.y) != line[0]:
+            errors.append((person.name, "gone once beaten", (beaten.x, beaten.y)))
+        try:
+            game.press("a")
+            for _ in range(len(person.lines) + 1):
+                game.advance(4 * 200)
+                if game.battle is not None:
+                    break
+                game.press("a")
+        except SimUnsupported:
+            pass  # the battle began and refused (an unsupported party)
+        if not (isinstance(game.battle, TrainerBattle) or game.battles):
+            errors.append((person.name, "talk starts no battle"))
+    return errors, walked
+
+
+def respawn_errors(world) -> list:
+    """The home's (8, 5) and every centre's (7, 4) are free floor, and
+    entering a centre through its door sets the game's respawn there."""
+    errors = []
+    taken = {(key, x, y) for key, x, y in world.people}
+    for key, x, y in [world.respawn] + list(world.respawns.values()):
+        data = world.maps[key]
+        warps = {(warp["x"], warp["y"]) for warp in data["warps"]}
+        if data["collision"][y][x] != "0" or data["terrain"][y][x] != "." \
+                or (key, x, y) in taken or (x, y) in warps:
+            errors.append(("not free", key, (x, y)))
+    homes = [k for k, v in world.maps.items() if v["name"] == HOME_NAME]
+    if world.respawn is None or world.respawn[0] not in homes:
+        errors.append(("start respawn not the home", world.respawn))
+    for (key, x, y), (dest, _, _) in world.arrivals.items():
+        if dest not in world.respawns or world.maps[key]["collision"][y][x] != "1":
+            continue
+        game = SimGame(world, Rng(world.seed))
+        game.encounters = {}
+        game.key, game.x, game.y, game.facing = key, x, y + 1, "up"
+        game._load_map()
+        game.walk("up")
+        game.advance(DOOR_ENTRY_FRAMES)
+        if game.key != dest or game.respawn != world.respawns[dest]:
+            errors.append(("entering", dest, game.key, game.respawn))
+    return errors
 
 
 # -- digests ---------------------------------------------------------------
@@ -765,6 +879,53 @@ def main() -> int:
                 unsolved.append(seed)
         finally:
             unregister(world)
+    sight, walked, trainer_count = [], 0, 0
+    for seed, world in enumerate(battle):
+        register(world)
+        try:
+            found, tiles = trainer_errors(world)
+        finally:
+            unregister(world)
+        trainer_count += sum(1 for p in world.people.values() if p.is_trainer)
+        walked += tiles
+        sight += [(seed,) + error for error in found]
+    # Control: a trainer made an ordinary person must be caught.
+    control = copy.deepcopy(battle[0])
+    trainer = next(p for p in control.people.values() if p.is_trainer)
+    trainer.is_trainer = False
+    register(control)
+    try:
+        caught = any(error[0] == trainer.name for error in trainer_errors(control)[0])
+    finally:
+        unregister(control)
+    # Control: trainer sight bolted onto SimGame must be caught as "sight".
+    register(battle[0])
+    try:
+        sight_caught = any(error[1] == "sight"
+                           for error in trainer_errors(battle[0], SightGame)[0])
+    finally:
+        unregister(battle[0])
+    check.add("trainers_talk_only", not sight and caught and sight_caught,
+              f"50 worlds with the flag: {trainer_count} trainers incl. "
+              f"leaders, {walked} steps along their sight lines and into "
+              "them: no text or battle, the trainer's tile stays closed (also "
+              "once beaten); "
+              f"talking starts the TrainerBattle; a non-trainer control "
+              f"caught {caught}, a sight control caught {sight_caught}" + (f"; {sight[:3]}" if sight else ""))
+    respawns = {}
+    for seed, world in zip(SEEDS, worlds):
+        register(world)
+        try:
+            found = respawn_errors(world)
+        finally:
+            unregister(world)
+        if found:
+            respawns[seed] = found[:2]
+    check.add("respawn_points", not respawns,
+              f"{len(worlds)} worlds: the home's (8, 5) and "
+              f"{sum(len(w.respawns) for w in worlds)} centres' (7, 4) free "
+              "floor; entering each centre sets its respawn"
+              + (f"; {dict(list(respawns.items())[:3])}" if respawns else ""))
     check.add("battle_gates_flag", not errs and not unsolved and trainers > 0
               and all(p.role != "trainer" for w in worlds for p in w.people.values()),
               f"50 worlds with the flag: {trainers} trainers, valid and solved; "

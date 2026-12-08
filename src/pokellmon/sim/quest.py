@@ -14,9 +14,11 @@ People follow one rule set (``Person.act``), the same one the simulator uses:
   flag is set only when the battle is won.
 
 A person with ``blocks`` who is not a trainer stands on that tile until their
-``sets_flag`` is set, then is gone (the script's ``removeobject``). A trainer's
-``blocks`` is the tile they watch: stepping on it starts their battle, so the
-tile is closed until they are beaten. A beaten trainer stays where they are.
+``sets_flag`` is set, then is gone (the script's ``removeobject``). A beaten
+trainer stays where they are; a battle gate is a gate person beside the
+trainer whose ``needs_flag`` is the trainer's flag. Trainers battle only when
+talked to: trainer sight (pret ``trainer_see.c``) is not ported, so no tile is
+closed by a trainer's line of sight.
 
 Scores (``score_labels``) count planner targets: a label's value is minus the
 number of targets the shortest finish takes if this label is chosen now
@@ -70,18 +72,21 @@ class Person:
     facing: str = "down"
     role: str = "flavour"            # flavour clue giver receiver gate nurse trainer leader
     graphics: int | None = None      # None: an ordinary person sprite (simulator's choice)
+    # A trainer's battle (gTrainers[] fields; battle.trainer_party builds the
+    # party): (species, level, iv) per mon, AI flags, TRAINER_CLASS_* suffix,
+    # items (always empty: trainer items are refused), F_TRAINER_FEMALE, and
+    # the defeat text shown in battle.
+    party: tuple[tuple[int, int, int], ...] = ()
+    ai_flags: int = 0
+    trainer_class: str = ""
+    items: tuple[int, ...] = ()
+    female: bool = False
+    defeat: tuple[str, ...] = ()
 
     def present(self, flags) -> bool:
         """False once a removable blocker's flag is set."""
         return not (self.blocks is not None and not self.is_trainer
                     and self.sets_flag is not None and self.sets_flag in flags)
-
-    def watching(self, flags) -> tuple[int, int] | None:
-        """The tile an unbeaten trainer closes."""
-        if self.is_trainer and self.blocks is not None and \
-                (self.sets_flag is None or self.sets_flag not in flags):
-            return self.blocks
-        return None
 
     def act(self, flags, yes: bool = True, won: bool = True
             ) -> tuple[list[str], frozenset[str]]:
@@ -142,14 +147,11 @@ class Quest:
         for tile, person in self._people(key):
             if person.present(flags):
                 closed.add(tile)
-            watched = person.watching(flags)
-            if watched is not None:
-                closed.add(watched)
         return frozenset(closed)
 
     def _zone(self, key, start, flags) -> frozenset:
         """Tiles reachable on foot from ``start``: not collision, not a warp,
-        not a person or a watched tile. The start tile is always in."""
+        not a person. The start tile is always in."""
         mapdata = self.world.maps[key]
         closed = self._closed(key, flags)
         cache = (key, start, closed)

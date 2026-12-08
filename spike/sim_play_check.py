@@ -1,0 +1,297 @@
+"""Play generated worlds end to end with the scripted executor (Task I1).
+
+    .venv/bin/python spike/sim_play_check.py [--seeds N]
+
+Each world is played by ``sim.runner.play_world``: the harness Runner on a
+``SimGame``, a planner that names the best label by the quest's exact scores
+(the outcome-table labels, ties broken by label) and the outcome tables'
+scripted executor, whose battle policy is the oracle's ``rule_battle``
+through the harness's own battle tools. A world stops at the badge, the step
+cap, a whiteout or a refusal.
+
+Checks:
+
+- plays_worlds: seeds 0..N-1 without and with battle gates. PASS needs no
+  "error: runner exception" result and no uncaught exception. Prints the
+  stop cause distribution and the refusal rate per cause.
+- episode_ends_recorded: every world stopped by the badge or a whiteout
+  keeps the tool call that ended the battle as its last row ("battle ended:
+  you won" / "you lost").
+- controls: a ``battle.Refused`` raised at a battle start is recorded as a
+  refusal by cause, and a plain exception there is seen, as an "error:
+  runner exception" row or as an exception out of the Runner.
+- model_run_ends: a SimRunner model run (BridgePolicy) whose game has a
+  pending episode end raises SimEpisodeEnd before the model is asked.
+- run_tool: the harness's own ``Tools.run`` on ``SimEmu``: refused in a
+  trainer battle (gBattleTypeFlags' trainer bit), selected in a wild one.
+- determinism: the same seed gives the same trajectory (calls, results,
+  situations) in this process and under PYTHONHASHSEED 1 and 2.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from pokellmon.sim import battle as battle_module  # noqa: E402
+from pokellmon.sim.game import (SimEpisodeEnd, SimGame, SimUnsupported,  # noqa: E402
+                                start_wild_battle)
+from pokellmon.sim.rng import Rng  # noqa: E402
+from pokellmon.sim.runner import (RUNNER_EXCEPTION, SimEmu, SimRunner,  # noqa: E402
+                                  play_world)
+from pokellmon.sim.worldgen import register, unregister  # noqa: E402
+from pokellmon.tools import Tools  # noqa: E402
+from pokellmon.sim.worldgen import generate_world  # noqa: E402
+
+DETERMINISM_SEEDS = range(10)
+LAST_RESULT = {"quest done": "battle ended: you won",
+               "whiteout": "battle ended: you lost"}
+# Refusal messages name a mon, a move or an item; the cause keeps the part
+# that says what is not ported.
+CAUSE_PATTERNS = (
+    (r"ability (\w+) is not ported", "ability {0}"),
+    (r"would learn .* \((EFFECT_\w+)\)", "level-up move {0}"),
+    (r"move .* \((EFFECT_\w+)\) is not ported", "move {0}"),
+    (r"holds item", "wild held item"),
+    (r"is held out", "held-out species"),
+)
+
+
+def cause_of(stop: str) -> str:
+    """The stop cause without the mon, map or tile it names."""
+    if not stop.startswith("refused: "):
+        return stop
+    message = stop.removeprefix("refused: ")
+    for pattern, cause in CAUSE_PATTERNS:
+        match = re.search(pattern, message)
+        if match:
+            return "refused: " + cause.format(*match.groups())
+    message = re.sub(r"\(\d+, \d+\)", "(x, y)", message)
+    message = re.sub(r"\b[A-Z][A-Z']{2,}\b", "X", message)
+    return "refused: " + re.sub(r"\d+", "N", message)
+
+
+def trajectories() -> list[str]:
+    """A digest of every determinism seed's play (stop, calls, results,
+    situations), without and with battle gates."""
+    digests = []
+    for seed in DETERMINISM_SEEDS:
+        for gates in (False, True):
+            result = play_world(generate_world(seed, battle_gates=gates))
+            rows = [(row["step"], row["situation"], row["call"], row["result"])
+                    for row in result["rows"]]
+            blob = json.dumps([result["stop"], rows], default=str)
+            digests.append(hashlib.sha256(blob.encode()).hexdigest())
+    return digests
+
+
+def controls() -> dict[str, bool]:
+    """Faults injected inside a tool call: the driver must see them."""
+    caught = {}
+    classes = (battle_module.WildBattle, battle_module.TrainerBattle)
+    real = [cls.__init__ for cls in classes]
+
+    def refuse(self, *args, **kwargs):
+        raise battle_module.Refused("injected control refusal")
+
+    def crash(self, *args, **kwargs):
+        raise KeyError("injected control bug")
+
+    def play_with(fault):
+        for cls in classes:
+            cls.__init__ = fault
+        # The first world whose play reaches a battle.
+        return next(result for seed in range(50)
+                    if (result := play_world(generate_world(seed)))["battles"])
+
+    try:
+        result = play_with(refuse)
+        caught["Refused at a battle start recorded by cause"] = (
+            result["stop"] == "refused: battle: injected control refusal"
+            and not result["runner_exceptions"])
+        # Inside a model's tool call the Runner turns it into an "error: runner
+        # exception" row; inside the Runner's own auto-advance it propagates.
+        # plays_worlds fails on either.
+        try:
+            seen = bool(play_with(crash)["runner_exceptions"])
+        except KeyError as exc:
+            seen = exc.args == ("injected control bug",)
+        caught["plain exception in a battle start seen"] = seen
+    finally:
+        for cls, init in zip(classes, real):
+            cls.__init__ = init
+    return caught
+
+
+def run_results() -> dict[str, str]:
+    """Tools.run at the action menu of the first trainer battle and the first
+    wild battle the simulator supports in seeds 0-49 (battle gates on)."""
+    results = {}
+    for seed in range(50):
+        world = generate_world(seed, battle_gates=True)
+        register(world)
+        try:
+            starts = {"trainer": [person for person in world.people.values()
+                                  if person.role == "trainer"],
+                      "wild": [entry[0] for table in world.encounters.values()
+                               for entry in table]}
+            for kind, options in starts.items():
+                for option in options:
+                    if kind in results:
+                        break
+                    game = SimGame(world, Rng(world.seed))
+                    tools = Tools(SimEmu(game))
+                    try:
+                        if kind == "trainer":
+                            game._start_trainer_battle(option)
+                        else:
+                            mon = battle_module.make_wild(option, 3, game.rng)
+                            start_wild_battle(game, mon, 0)
+                        while game.state()["situation"] == "battle":
+                            tools.advance()
+                    except (SimUnsupported, battle_module.Refused):
+                        continue
+                    if game.state()["situation"] == "battle_menu":
+                        try:
+                            results[kind] = tools.run()
+                        except SimUnsupported as exc:
+                            results[kind] = f"refused: {exc}"
+        finally:
+            unregister(world)
+        if len(results) == len(starts):
+            break
+    return results
+
+
+def model_run_end() -> str:
+    """The first model turn of a SimRunner whose game whited out."""
+    world = generate_world(0)
+    register(world)
+    sim = None
+    try:
+        game = SimGame(world, Rng(world.seed))
+        game.episode_end = "whiteout"
+        sim = SimRunner(game)
+        sim.start()
+        try:
+            return f"turn {sim.next_turn()['kind']}"
+        except SimEpisodeEnd as end:
+            return f"SimEpisodeEnd({end.cause})"
+    finally:
+        if sim is not None:
+            sim.close()
+        unregister(world)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--seeds", type=int, default=200)
+    parser.add_argument("--trajectories", action="store_true",
+                        help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.trajectories:
+        print(json.dumps(trajectories()))
+        return 0
+
+    ok = True
+    started = time.monotonic()
+    stops: dict[bool, Counter] = {False: Counter(), True: Counter()}
+    exceptions, uncaught, unrecorded = [], [], []
+    ended = 0
+    steps, battles = Counter(), Counter()
+    for gates in (False, True):
+        for seed in range(args.seeds):
+            try:
+                result = play_world(generate_world(seed, battle_gates=gates))
+            except BaseException as exc:  # anything the driver does not name
+                uncaught.append((seed, gates, f"{type(exc).__name__}: {exc}"))
+                continue
+            stops[gates][cause_of(result["stop"])] += 1
+            steps[gates] += result["steps"]
+            battles[gates] += result["battles"]
+            if result["runner_exceptions"]:
+                exceptions.append((seed, gates, result["runner_exceptions"][0]))
+            if result["stop"] in LAST_RESULT:
+                ended += 1
+                last = str(result["rows"][-1]["result"]) if result["rows"] else ""
+                if LAST_RESULT[result["stop"]] not in last:
+                    unrecorded.append((seed, gates, result["stop"], last))
+    good = not exceptions and not uncaught
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} plays_worlds: {args.seeds} seeds x "
+          f"(no gates, battle gates) in {time.monotonic() - started:.0f} s; "
+          f"{len(exceptions)} worlds with \"{RUNNER_EXCEPTION}\", "
+          f"{len(uncaught)} uncaught"
+          + (f"; {exceptions[:2]}" if exceptions else "")
+          + (f"; {uncaught[:2]}" if uncaught else ""))
+    for gates in (False, True):
+        total = sum(stops[gates].values())
+        print(f"    battle_gates={gates}: {total} worlds, {steps[gates]} runner "
+              f"steps, {battles[gates]} battles")
+        for cause, count in stops[gates].most_common():
+            print(f"      {count:4d}  {count / total:6.1%}  {cause}")
+    refused = Counter()
+    for gates in (False, True):
+        for cause, count in stops[gates].items():
+            if cause.startswith("refused: "):
+                refused[cause] += count
+    total = sum(sum(counter.values()) for counter in stops.values())
+    print(f"    refusal rate per cause, both settings ({total} worlds; "
+          f"{sum(refused.values()) / total:.1%} refused):")
+    for cause, count in refused.most_common():
+        print(f"      {count / total:6.1%}  {cause.removeprefix('refused: ')}")
+
+    good = not unrecorded
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} episode_ends_recorded: {ended} worlds "
+          f"ended by the badge or a whiteout, {len(unrecorded)} without the "
+          "battle's last tool call as their last row"
+          + (f"; {unrecorded[:2]}" if unrecorded else ""))
+
+    caught = controls()
+    good = all(caught.values())
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} controls: {caught}")
+
+    ended = model_run_end()
+    good = ended == "SimEpisodeEnd(whiteout)"
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} model_run_ends: {ended}")
+
+    results = run_results()
+    good = (results.get("trainer") == "error: cannot run from a trainer battle"
+            and results.get("wild", "").startswith("ok: selected RUN"))
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} run_tool: {results}")
+
+    local = trajectories()
+    remote = []
+    for hash_seed in ("1", "2"):
+        run = subprocess.run(
+            [sys.executable, __file__, "--trajectories"], cwd=ROOT,
+            capture_output=True, text=True,
+            env={**os.environ, "PYTHONHASHSEED": hash_seed})
+        remote.append(json.loads(run.stdout or "null"))
+    good = all(digests == local for digests in remote)
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} determinism: seeds "
+          f"{DETERMINISM_SEEDS.start}-{DETERMINISM_SEEDS.stop - 1} with and "
+          "without battle gates give the same trajectory here and under "
+          "PYTHONHASHSEED 1 and 2")
+    print("ALL PASS" if ok else "SOME FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

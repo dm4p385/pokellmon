@@ -627,13 +627,37 @@ def check_held_out() -> None:
             for person in world.people.values():
                 if person.gives and person.gives.startswith("mon:"):
                     species.append(SPECIES_ID[person.gives[4:].rsplit(":", 1)[0]])
+                species += [entry[0] for entry in person.party]
             seen += [(seed, gates, s) for s in species if s in HELD_OUT_SPECIES]
     report("held_out_never_trained",
            refused == allowed == unsupported == len(HELD_OUT_SPECIES) and not seen,
            f"make_wild refused {refused}/{len(HELD_OUT_SPECIES)} held-out species, built "
            f"{allowed} with allow_held_out=True, species_supported false for {unsupported}; "
            f"{worlds} worlds (seeds 0-199, with and without battle gates): "
-           f"{len(seen)} held-out encounters, starters or gifts" + (f" {seen[:3]}" if seen else ""))
+           f"{len(seen)} held-out encounters, starters, gifts or trainer mons" + (f" {seen[:3]}" if seen else ""))
+
+
+def check_evolution_target() -> None:
+    """pokemon.c GetEvolutionTargetSpecies(EVO_MODE_NORMAL) cases read off
+    pret: level thresholds, Wurmple's split on (personality >> 16) % 10 <= 4,
+    beauty 0 never evolving Feebas, friendship refused."""
+    cases = [("BULBASAUR", 15, 0, 0), ("BULBASAUR", 16, 0, SPECIES_ID["IVYSAUR"]),
+             ("WURMPLE", 6, 4 << 16, 0), ("WURMPLE", 7, 4 << 16, SPECIES_ID["SILCOON"]),
+             ("WURMPLE", 7, 5 << 16, SPECIES_ID["CASCOON"]), ("FEEBAS", 30, 0, 0)]
+    bad = []
+    for name, level, personality, expected in cases:
+        mon = sim.create_mon(SPECIES_ID[name], level, Rng(level), personality=personality)
+        got = sim.evolution_target(mon)
+        if got != expected:
+            bad.append((name, level, personality, got, expected))
+    try:
+        sim.evolution_target(sim.create_mon(SPECIES_ID["GOLBAT"], 30, Rng(0)))
+        refused = False
+    except sim.Refused:
+        refused = True
+    report("evolution_target_cases", not bad and refused,
+           f"{len(cases) - len(bad)}/{len(cases)} level, Wurmple-split and beauty cases; "
+           f"Golbat (friendship) refused: {refused}" + (f"; bad {bad}" if bad else ""))
 
 
 def check_battle_state_shape(game: Game) -> None:
@@ -1089,7 +1113,7 @@ def write_ai_case(game: Game, case: dict) -> None:
 def sim_ai(case: dict, seed: int) -> tuple:
     import copy
     player, enemy = copy.deepcopy(case["player"]), copy.deepcopy(case["enemy"])
-    battle = sim.TrainerBattle([player], [enemy], case["flags"], {}, Rng(0), resume=True,
+    battle = sim.TrainerBattle([player], [enemy], case["flags"], {}, Rng(0), resume=True, items=(),
                                enemy_choice=0, trainer_class="YOUNGSTER", trainer_name="X")
     for side in (0, 1):
         battle.active[side].stages = list(case["stages"][side])
@@ -1258,6 +1282,7 @@ CHECKS = {
     "stats_match_party": lambda game, rom: check_stats(game),
     "damage_matches_emulator": lambda game, rom: check_damage(game),
     "held_out_never_trained": lambda game, rom: check_held_out(),
+    "evolution_target_cases": lambda game, rom: check_evolution_target(),
     "battle_state_shape": lambda game, rom: check_battle_state_shape(game),
     "make_wild_matches_emulator": lambda game, rom: check_make_wild(game),
     "rates_match_emulator": lambda game, rom: check_rates(game),

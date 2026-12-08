@@ -4,11 +4,19 @@ FireRed (``state()`` returns the ``state.read_state()`` format).
 Only mechanics that match the real game exactly are here; each one has a row
 in ``docs/design/sim-fidelity-ledger.md`` with its pret source and the check
 that proves it (``spike/sim_runner_check.py``). Anything that cannot be made
-exact is left out: battles (Track A; a wild encounter hands its mon to
-``on_wild_encounter``), wandering people, scripted cutscenes (the whiteout's
+exact is left out: wandering people, scripted cutscenes (the whiteout's
 "scurried back home" text and the healer's script among them), menus, and
 walk-into signposts (their text timing is unknown: opening one raises
 ``SimUnsupported``).
+
+Battles are Track A's (``sim.battle``). A generated world's game holds its
+party as ``battle.Mon`` records and runs a ``WildBattle`` for a wild
+encounter (the default ``on_wild_encounter``) and a ``TrainerBattle`` when a
+trainer is talked to. While a battle runs, ``state()`` shows the battle's
+situations and the button taps the harness's battle tools make are read
+against the battle's menus. What the simulator cannot make exact ends the
+episode: a refusal raises ``SimUnsupported``, and a whiteout or the
+leader's win (scripts that are not ported follow) raises ``SimEpisodeEnd``.
 
 The game is driven by the harness's own executor code through
 ``sim.runner``: ``walk`` is one held d-pad step, ``hold`` a held direction
@@ -22,8 +30,9 @@ import pickle
 from dataclasses import dataclass, field
 
 from .. import state as _state
-from ..data import ITEMS, SPECIES
+from ..data import ITEMS, MOVES, SPECIES
 from ..maps import MAPS
+from .quest import BADGE
 
 DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 # Facing as the object event stores it (pret DIR_SOUTH..DIR_EAST).
@@ -132,6 +141,37 @@ class SimUnsupported(BaseException):
     with."""
 
 
+class SimEpisodeEnd(BaseException):
+    """The episode ends here because what follows is a script the simulator
+    does not port: the whiteout's text and healer (``cause`` "whiteout") or
+    the leader's post-battle badge script ("quest done"). Raised at the next
+    button press or step after the battle's last line, or at the policy's
+    next decision (``end_episode_if_due``), so the tool call that finished
+    the battle returns and is recorded. A BaseException, as
+    ``SimUnsupported``, so no tool call turns it into a result."""
+
+    def __init__(self, cause: str) -> None:
+        super().__init__(cause)
+        self.cause = cause
+
+
+# A battle's screen as read_state reads it (state.py classify): the values
+# read on the emulator from states/battle_menu.state and battle_moves.state
+# (gBattleMainFunc, gMain.callback2, the message-box byte); the text box's
+# byte while a battle message shows is unverified (Task I2).
+BATTLE_MAIN_FUNC = 134299713
+BATTLE_CALLBACK2 = 134287617
+BATTLE_TEXT_STATE = 42
+BATTLE_SITUATIONS = {"text": "battle", "action": "battle_menu",
+                     "moves": "battle_moves"}
+BATTLE_COMMUNICATION = {"text": 0, "action": 1, "moves": 2}
+# pret include/constants/battle.h B_OUTCOME_*.
+OUTCOME_CODES = {"won": 1, "lost": 2, "ran": 4}
+# The action menu (battle_controller_player.c HandleInputChooseAction): FIGHT
+# top-left, BAG top-right, POKéMON bottom-left, RUN bottom-right.
+ACTION_MENU = (("fight", "bag"), ("pokemon", "run"))
+
+
 def land_slot(roll: int) -> int:
     """ChooseWildMonIndex_Land: ``roll`` is Random() % 100."""
     total = 0
@@ -191,6 +231,10 @@ class Page:
     yes: list["Page"] = field(default_factory=list)
     no: list["Page"] = field(default_factory=list)
     heals: bool = False
+    # A quest trainer whose battle starts when this page is acknowledged, and
+    # a mon gift (``mon:<SPECIES>:<level>``, refused: the nickname prompt).
+    trainer: object | None = None
+    gives_mon: str | None = None
 
 
 @dataclass
@@ -250,8 +294,16 @@ def person_pages(person, flags: set[str], player: str) -> list[Page]:
             person.waiting or person.lines)]
     pages = [page(text, i + 1) for i, text in enumerate(person.lines)]
     effects = Page(text="")
+    if getattr(person, "is_trainer", False):
+        # trainerbattle_single: the intro, then the battle; the flag is set
+        # only when it is won.
+        effects.trainer = person
+        _attach(pages[-1], effects)
+        return pages
     if person.gives and person.gives.startswith("item:"):
         effects.gives = (person.gives.split(":", 1)[1], 1)
+    if person.gives and person.gives.startswith("mon:"):
+        effects.gives_mon = person.gives
     if person.takes and person.takes.startswith("item:"):
         effects.takes = (person.takes.split(":", 1)[1], 1)
     effects.sets_flag = person.sets_flag
@@ -271,6 +323,34 @@ def person_pages(person, flags: set[str], player: str) -> list[Page]:
 def _attach(page: Page, effects: Page) -> None:
     page.gives, page.takes = effects.gives, effects.takes
     page.sets_flag, page.heals = effects.sets_flag, effects.heals
+    page.trainer, page.gives_mon = effects.trainer, effects.gives_mon
+
+
+def party_record(mon) -> dict:
+    """A ``battle.Mon`` as ``state.parse_mon`` reads it from the party; the
+    nickname is the species name (CreateBoxMon) unless one was given."""
+    info = SPECIES[mon.species]
+    return {
+        "species": mon.species, "name": info["name"], "types": info["types"],
+        "nickname": mon.nickname or info["name"], "level": mon.level,
+        "hp": mon.hp, "max_hp": mon.stats["max_hp"], "status": mon.status,
+        "status_label": _state.status_label(mon.status),
+        "pp_bonuses": mon.pp_bonuses,
+        "moves": [{"id": move, "name": MOVES[move]["name"],
+                   "type": MOVES[move]["type"], "power": MOVES[move]["power"],
+                   "pp": mon.pp[slot],
+                   "max_pp": _state.pp_with_bonus(MOVES[move]["pp"],
+                                                  mon.pp_bonuses, slot),
+                   "pp_ups": (mon.pp_bonuses >> (2 * slot)) & 0x3}
+                  for slot, move in enumerate(mon.moves)],
+    }
+
+
+def start_wild_battle(game: "SimGame", mon, slot: int) -> None:
+    """The battle hook of a game with a ``battle.Mon`` party: a WildBattle."""
+    from .battle import WildBattle
+    game.begin_battle(lambda bag: WildBattle(
+        game.mons, mon, bag, game.rng, **game.battle_kwargs()))
 
 
 class SimGame:
@@ -285,9 +365,11 @@ class SimGame:
 
     The battle hook ``on_wild_encounter`` is a callable ``(game, mon, slot)``
     run when a wild encounter starts (``game.wild_mon`` is ``mon``). A world
-    with encounters must set it: an encounter with no hook raises
-    ``SimUnsupported`` rather than freezing the player. While ``wild_mon`` is
-    set, ``walk``, ``hold`` and ``press`` do nothing. When the battle ends the
+    with a ``start_party`` gets ``start_wild_battle`` (a live ``WildBattle``,
+    see ``begin_battle``); any other world with encounters must set it: an
+    encounter with no hook raises ``SimUnsupported`` rather than freezing the
+    player. While ``wild_mon`` is set, ``walk``, ``hold`` and ``press`` do
+    nothing (a live battle takes ``press``). When the battle ends a custom
     hook must
     - set ``game.battle_outcome`` to the pret ``B_OUTCOME_*`` code
       (gBattleOutcome: 1 won, 2 lost, 4 ran, 7 caught), which
@@ -295,8 +377,7 @@ class SimGame:
       (``battle_outcome``) read;
     - on a loss call ``game.whiteout()`` (which clears ``wild_mon``),
       otherwise clear ``game.wild_mon`` itself.
-    ``state()`` reports ``in_battle`` False: the battle screen's state comes
-    from the hook's battle (Track A's ``WildBattle.battle_state()``).
+    Without a live battle ``state()`` reports ``in_battle`` False.
     """
 
     def __init__(self, world, rng) -> None:
@@ -314,6 +395,9 @@ class SimGame:
         bag = getattr(world, "bag", None) or {}
         self.bag = {pocket: copy.deepcopy(list(bag.get(pocket, [])))
                     for pocket in POCKETS}
+        # A generated world's party: battle.Mon records (the truth), created
+        # as ScriptGiveMon creates a mon, after the wild generator's seed.
+        self.mons = None
         self.flags = dict(getattr(world, "flags", None) or {
             "starter": False, "pokedex": False, "rival_completed": False,
             "defeated_brock": False, "brock_beaten": False})
@@ -359,16 +443,37 @@ class SimGame:
                      else WildEncounterData(rng_state=rng.next() if hasattr(
                          rng, "next") else 0))
         self.repel_steps = getattr(world, "repel_steps", 0)
+        start_party = getattr(world, "start_party", None)
+        if start_party and not self.party:
+            from .battle import create_mon
+            self.mons = [create_mon(species, level, rng)
+                         for species, level in start_party]
+            self._sync_party()
         # The battle hook (see the class docstring): Track A's WildBattle
         # runs the battle. Until the hook clears ``wild_mon`` the player is
         # frozen, as in the real game. Wiring, not game state: snapshot()
         # leaves it out.
-        self.on_wild_encounter = None
+        self.on_wild_encounter = (start_wild_battle if self.mons is not None
+                                  else None)
         self.wild_mon = None
+        # A live battle (Track A's WildBattle or TrainerBattle): its text
+        # lines still to show, which screen is up ("text", "action",
+        # "moves"), the menu cursors and the quest trainer being fought.
+        self.battle = None
+        self.battle_lines: list[str] = []
+        self.battle_ui = "text"
+        self.action_cursor = (0, 0)
+        self.move_cursor = 0
+        self.battle_person = None
+        self.battles = 0  # battles begun, refused ones too (play_world's count)
+        self.episode_end = None  # a SimEpisodeEnd cause, raised at the next input
         self.money = getattr(world, "money", 0)
         # Where a whiteout respawns the player (pret heal_location.c
         # SetWhiteoutRespawnWarpAndHealerNpc): (map key, x, y).
         self.respawn = getattr(world, "respawn", None)
+        # Maps whose ON_TRANSITION script runs ``setrespawn`` (a world's
+        # Pokemon Centers): map key -> respawn point.
+        self.respawns = dict(getattr(world, "respawns", None) or {})
         text = getattr(world, "text", None)
         if text is not None:  # a snapshot taken with a box open
             self.page = text["page"]
@@ -544,6 +649,29 @@ class SimGame:
             "text_ready": ready,
             "flags": dict(self.flags),
             "badges": list(self.badges),
+        } | self._battle_screen()
+
+    def _battle_screen(self) -> dict:
+        """The fields read_state reads differently while a battle runs."""
+        if self.battle is None:
+            return {}
+        ui = self.battle_ui
+        if ui == "text":
+            text = self.battle_lines[0]
+        elif ui == "action":
+            text = f"What will\n{self.battle.active[0].mon.name} do?"
+        else:
+            text = None  # the move window's text (unverified, Task I2)
+        return {
+            "battle": self.battle.battle_state(), "in_battle": True,
+            "situation": BATTLE_SITUATIONS[ui],
+            "battle_main_func": BATTLE_MAIN_FUNC,
+            "battle_communication": BATTLE_COMMUNICATION[ui],
+            "callback2": BATTLE_CALLBACK2, "choice_box": False,
+            "text_state": BATTLE_TEXT_STATE, "text_active": True,
+            "text": text, "text_source": "battle",
+            "text_page": 1 if text else None, "text_valid": text is not None,
+            "text_ready": True,
         }
 
     # -- map geometry ----------------------------------------------------
@@ -650,8 +778,9 @@ class SimGame:
         """One held d-pad step: turn to face it, then move one tile if the
         way is open (pret field_player_avatar.c PlayerNotOnBikeMoving,
         CheckForObjectEventCollision; field_control_avatar.c)."""
+        self.end_episode_if_due()
         if self.page is not None or self.pending_warp is not None \
-                or self.wild_mon is not None:
+                or self.wild_mon is not None or self.battle is not None:
             return
         turned = direction != self.facing
         self.facing = direction
@@ -662,7 +791,8 @@ class SimGame:
             # sets checkStandardWildEncounter at T_TILE_CENTER; measured on
             # the emulator: two encounter checks for a reversing step).
             self._step_done()
-            if self.page is not None or self.wild_mon is not None:
+            if self.page is not None or self.wild_mon is not None \
+                    or self.battle is not None:
                 return
         # Standing on an arrow or stair warp and pressing its way warps
         # (TryArrowWarp).
@@ -803,7 +933,11 @@ class SimGame:
             raise SimUnsupported(
                 "a wild encounter started with no battle hook: set "
                 "SimGame.on_wild_encounter before walking in grass")
-        self.wild_mon = make_wild(species, level, self.rng)
+        from .battle import Refused
+        try:
+            self.wild_mon = make_wild(species, level, self.rng)
+        except Refused as exc:
+            raise SimUnsupported(f"battle: {exc}") from exc
         self.on_wild_encounter(self, self.wild_mon, slot)
         return True
 
@@ -819,6 +953,8 @@ class SimGame:
         lost = min(self.money, top * 4 * WHITEOUT_MONEY_MULTIPLIERS[
             sum(map(bool, self.badges))])
         self.money -= lost
+        if self.mons is not None:
+            self._heal_party()
         for mon in self.party:
             mon["hp"] = mon["max_hp"]
             mon["status"] = 0
@@ -867,6 +1003,10 @@ class SimGame:
 
     def press(self, key: str, frames: int = 2) -> None:
         """A button tap."""
+        self.end_episode_if_due()
+        if self.battle is not None:
+            self._battle_press(key)
+            return
         if self.pending_warp is not None or self.wild_mon is not None:
             return  # frozen while a door warp or a wild battle runs
         page = self.page
@@ -910,6 +1050,21 @@ class SimGame:
             self.page.started = self.frames
 
     def _apply(self, page: Page) -> None:
+        if page.heals:
+            # EventScript_PkmnCenterNurse after YES: "message" pages that
+            # print without an A press and FLDEFF_POKECENTER_HEAL, on
+            # timings not measured (the world's nurse has no such pages).
+            raise SimUnsupported(
+                "the Pokemon Center heal script (messages without A, the "
+                "heal field effect) is not ported")
+        if page.gives_mon:
+            # ScriptGiveMon is followed by the received fanfare and the
+            # nickname prompt (naming screen), which are not ported.
+            raise SimUnsupported(
+                f"a mon gift ({page.gives_mon}): the received fanfare and "
+                "nickname prompt are not ported")
+        if page.trainer is not None:
+            self._start_trainer_battle(page.trainer)
         if page.gives:
             self.add_item(*page.gives)
         if page.takes:
@@ -985,12 +1140,17 @@ class SimGame:
         """Arrive at the destination warp's tile (pret SetupWarp: the
         destination map's warp ``dest_warp_id``)."""
         target = tuple(warp["to"])
-        ax, ay = warp["arrive"]
+        if "arrive" in warp:
+            ax, ay = warp["arrive"]
+        else:  # a generated world: SimWorld.arrivals holds dest_warp_id's tile
+            _, ax, ay = self.world.arrivals[(self.key, warp["x"], warp["y"])]
         if self.behavior(ax, ay, target) in ESCALATORS:
             raise SimUnsupported(
                 f"escalator arrival at {target} ({ax}, {ay}) is not ported")
         self.key, self.x, self.y = target, ax, ay
         self._load_map()
+        if self.key in self.respawns:  # ON_TRANSITION setrespawn
+            self.respawn = self.respawns[self.key]
         behavior = self.behavior(ax, ay)
         self.facing = ARRIVAL_FACING.get(behavior, self.facing)
         step = DOOR_EXIT_STEP.get(behavior)
@@ -1050,6 +1210,8 @@ class SimGame:
     # -- save and load ---------------------------------------------------
 
     def snapshot(self) -> bytes:
+        if self.battle is not None:
+            raise SimUnsupported("a snapshot during a battle is not ported")
         state = {key: value for key, value in self.__dict__.items()
                  if key not in ("world", "rng", "maps", "on_wild_encounter")}
         return pickle.dumps((state, getattr(self.rng, "seed", None)))
@@ -1059,6 +1221,182 @@ class SimGame:
         self.__dict__.update(state)
         if seed is not None and hasattr(self.rng, "seed"):
             self.rng.seed = seed
+
+    # -- battles (Track A's sim.battle) ------------------------------------
+
+    def _sync_party(self) -> None:
+        """The party read_state shows, from the Mon records."""
+        self.party = [party_record(mon) for mon in self.mons]
+
+    def _heal_party(self) -> None:
+        """script_pokemon_util.c HealPlayerParty: full HP, every move's PP
+        with its PP Ups, no status."""
+        from .battle import max_pp
+        for mon in self.mons:
+            mon.hp = mon.stats["max_hp"]
+            mon.pp = [max_pp(mon, slot) for slot in range(len(mon.moves))]
+            mon.status = 0
+        self._sync_party()
+
+    def battle_kwargs(self) -> dict:
+        """What every battle takes from the game: the badges (Thunder Badge
+        speed) and the player's name."""
+        return {"badges": frozenset(index + 1 for index, got
+                                    in enumerate(self.badges) if got),
+                "player_name": self.player_name}
+
+    def begin_battle(self, make) -> None:
+        """Start a battle: ``make(bag)`` builds it (the bag as {item id:
+        quantity}). gBattleOutcome is cleared at the start (battle_main.c
+        BattleStartClearSetData). A refusal ends the episode."""
+        from .battle import Refused
+        bag = {slot["item"]: slot["quantity"] for slot in self.bag["items"]}
+        self.battles += 1
+        try:
+            battle = make(bag)
+        except Refused as exc:
+            raise SimUnsupported(f"battle: {exc}") from exc
+        self.battle = battle
+        self.battle_outcome = 0
+        self.battle_lines = list(battle.opening_lines)
+        self.battle_ui = "text"
+        self.action_cursor, self.move_cursor = (0, 0), 0
+        self._refuse_prompt()
+
+    def _start_trainer_battle(self, person) -> None:
+        """trainerbattle_single, talked to: the party as
+        CreateNPCTrainerParty builds it, then a TrainerBattle."""
+        from .battle import TrainerBattle, trainer_party
+
+        def make(bag):
+            party = trainer_party(person.name, person.female, person.party,
+                                  self.rng)
+            return TrainerBattle(
+                self.mons, party, person.ai_flags, bag, self.rng,
+                trainer_class=person.trainer_class, trainer_name=person.name,
+                lose_text=tuple(person.defeat), items=tuple(person.items),
+                **self.battle_kwargs())
+        self.battle_person = person
+        self.begin_battle(make)
+
+    def _refuse_prompt(self) -> None:
+        """A battle waiting on anything but the action menu: the
+        forget-a-move prompt, "Use next POKéMON?", the SHIFT prompt or a
+        forced switch. None of their screens is ported."""
+        battle = self.battle
+        if battle.outcome is not None:
+            return
+        choices = battle.choices()
+        if any(choice.startswith("fight") for choice in choices):
+            return
+        if any(choice.startswith("learn") for choice in choices):
+            raise SimUnsupported("learning a fifth move (the forget-a-move "
+                                 "prompt) is not ported")
+        raise SimUnsupported(f"the battle prompt with choices {choices} "
+                             "(next POKéMON, SHIFT) is not ported")
+
+    def _battle_press(self, key: str) -> None:
+        """A button tap on the battle screen: A pages the battle text; the
+        action menu and the move list move their cursors on the d-pad (the
+        move cursor only onto a move) and take A, B leaves the move list."""
+        if self.battle_ui == "text":
+            if key == "a":
+                self.battle_lines.pop(0)
+                if not self.battle_lines:
+                    self._battle_text_done()
+            return
+        if self.battle_ui == "action":
+            row, col = self.action_cursor
+            if key in ("up", "down"):
+                self.action_cursor = (0 if key == "up" else 1, col)
+            elif key in ("left", "right"):
+                self.action_cursor = (row, 0 if key == "left" else 1)
+            elif key == "a":
+                option = ACTION_MENU[row][col]
+                if option == "fight":
+                    if "fight:struggle" in self.battle.choices():
+                        self._battle_choose("fight:struggle")
+                    else:
+                        self.battle_ui = "moves"
+                elif option == "run" and not self.battle.trainer:
+                    self._battle_choose("run")
+                else:
+                    raise SimUnsupported(
+                        f"the battle {option.upper()} choice "
+                        f"{'in a trainer battle ' if option == 'run' else ''}"
+                        "is not ported")
+            return
+        moves = self.battle.active[0].mon.moves
+        slot = self.move_cursor
+        steps = {"up": -2, "down": 2, "left": -1, "right": 1}
+        if key in steps:
+            target = slot + steps[key]
+            same_row = key in ("up", "down") or target // 2 == slot // 2
+            if 0 <= target < len(moves) and same_row:
+                self.move_cursor = target
+        elif key == "b":
+            self.battle_ui = "action"
+        elif key == "a":
+            if self.battle.active[0].mon.pp[slot] == 0:
+                raise SimUnsupported("choosing a move with no PP (its "
+                                     "message) is not ported")
+            self._battle_choose(f"fight:{slot}")
+
+    def _battle_choose(self, choice: str) -> None:
+        from .battle import Refused
+        try:
+            self.battle_lines = self.battle.act(choice)
+        except Refused as exc:
+            raise SimUnsupported(f"battle: {exc}") from exc
+        self._sync_party()  # HP, PP and exp reach gPlayerParty in battle
+        self.battle_ui = "text"
+        self._refuse_prompt()
+        if not self.battle_lines:
+            self._battle_text_done()
+
+    def _battle_text_done(self) -> None:
+        """The last line of a turn was acknowledged: the action menu, or the
+        battle's end (battle_main.c HandleEndTurn_FinishBattle: evolution
+        after a win, TryEvolvePokemon; then back to the field)."""
+        battle = self.battle
+        if battle.outcome is None:
+            self.battle_ui = "action"
+            return
+        from .battle import Refused, evolution_target
+        if battle.outcome == "won":
+            for index in sorted(battle.leveled_up):
+                try:
+                    target = evolution_target(self.mons[index])
+                except Refused as exc:
+                    raise SimUnsupported(f"battle: {exc}") from exc
+                if target:
+                    raise SimUnsupported(
+                        f"evolution of {self.mons[index].name} into "
+                        f"{SPECIES[target]['name']} is not ported")
+        self.battle_outcome = OUTCOME_CODES[battle.outcome]
+        person, self.battle_person = self.battle_person, None
+        self.battle, self.battle_lines, self.wild_mon = None, [], None
+        self._sync_party()
+        if battle.outcome == "lost":
+            self.whiteout()
+            self.episode_end = "whiteout"
+            return
+        if person is not None:
+            assert person.sets_flag is not None, f"trainer {person.name} has no flag"
+            self.money += battle.prize_money  # Cmd_getmoneyreward
+            self.quest_flags.add(person.sets_flag)
+            if person.sets_flag == BADGE:
+                self.badges[0] = True
+                self.episode_end = "quest done"
+
+    def end_episode_if_due(self) -> None:
+        """Raise the pending SimEpisodeEnd. Called at a button press, a step
+        and a policy's next decision (``WorldPlanner.plan``,
+        ``BridgePolicy``), not when frames pass: the tool call that read the
+        battle's last line still steps frames while it settles, and must
+        return so its row is recorded."""
+        if self.episode_end is not None:
+            raise SimEpisodeEnd(self.episode_end)
 
     # -- scripted executor ------------------------------------------------
 

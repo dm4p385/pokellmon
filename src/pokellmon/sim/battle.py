@@ -585,6 +585,102 @@ def make_wild(species: int, level: int, rng: Rng, *, allow_held_out: bool = Fals
                stats=stats, exp=exp_for_level(species, level))
 
 
+USE_RANDOM_IVS = 32
+MAX_PER_STAT_IVS = 31
+SHINY_ODDS = 8
+# CreateNPCTrainerParty's starting personality (a single battle): more likely
+# a male or a female mon, by the trainer's encounterMusic_gender.
+TRAINER_PERSONALITY_MALE = 0x88
+TRAINER_PERSONALITY_FEMALE = 0x78
+
+
+def create_mon(species: int, level: int, rng: Rng, *, personality: int | None = None,
+               fixed_iv: int = USE_RANDOM_IVS, trainer: bool = False) -> Mon:
+    """pokemon.c CreateMon -> CreateBoxMon: personality Random32() unless
+    fixed; the OT ID (the player's, or for a trainer's mon OT_ID_RANDOM_NO_SHINY:
+    Random32() until the mon is not shiny); IVs all ``fixed_iv``, or two
+    Random() (hp, atk, def; spe, spa, spd); the species name as nickname;
+    GiveBoxMonInitialMoveset; CalculateMonStats (full HP). Used by
+    ScriptGiveMon (CreateMon(species, level, USE_RANDOM_IVS, ...,
+    OT_ID_PLAYER_ID)) and CreateNPCTrainerParty."""
+    if personality is None:
+        personality = rng.next32()
+    if trainer:
+        while True:
+            ot_id = rng.next32()
+            shiny = ((ot_id >> 16) ^ (ot_id & 0xFFFF) ^ (personality >> 16)
+                     ^ (personality & 0xFFFF))
+            if shiny >= SHINY_ODDS:
+                break
+    if fixed_iv < USE_RANDOM_IVS:
+        ivs = (fixed_iv,) * 6
+    else:
+        first = rng.next()
+        second = rng.next()
+        ivs = (first & 0x1F, (first >> 5) & 0x1F, (first >> 10) & 0x1F,
+               second & 0x1F, (second >> 5) & 0x1F, (second >> 10) & 0x1F)
+    evs = (0,) * 6
+    stats = calc_stats(species, level, ivs, evs, personality)
+    moves = level_up_moves(species, level)
+    return Mon(species=species, level=level, personality=personality, ivs=ivs, evs=evs,
+               moves=moves, pp=[MOVES[m]["pp"] for m in moves], hp=stats["max_hp"],
+               stats=stats, exp=exp_for_level(species, level), is_player_ot=not trainer)
+
+
+def _game_text(text: str) -> list[int]:
+    """The game's character codes of a name (charmap.txt: space, digits and
+    letters, as state.CHARS reads them)."""
+    from ..state import CHARS
+    codes = {char: code for code, char in CHARS.items()}
+    missing = sorted({char for char in text if char not in codes})
+    if missing:
+        raise Refused(f"name {text!r}: characters {missing} are not in the ported charmap")
+    return [codes[char] for char in text]
+
+
+def trainer_party(trainer_name: str, female: bool,
+                  entries: tuple[tuple[int, int, int], ...], rng: Rng) -> list[Mon]:
+    """battle_main.c CreateNPCTrainerParty for a single battle with partyFlags
+    0 (TrainerMonNoItemDefaultMoves): ``entries`` are (species, level, iv). The
+    name hash adds the trainer's name and the mon's species name once per mon
+    and is never reset; personality = 0x88 (0x78 for F_TRAINER_FEMALE) +
+    (hash << 8); every IV is iv * 31 / 255."""
+    name_hash = 0
+    party = []
+    for species, level, iv in entries:
+        name_hash = (name_hash + sum(_game_text(trainer_name))
+                     + sum(_game_text(SPECIES[species]["name"]))) & 0xFFFFFFFF
+        start = TRAINER_PERSONALITY_FEMALE if female else TRAINER_PERSONALITY_MALE
+        personality = (start + (name_hash << 8)) & 0xFFFFFFFF
+        party.append(create_mon(species, level, rng, personality=personality,
+                                fixed_iv=iv * MAX_PER_STAT_IVS // 255, trainer=True))
+    return party
+
+
+def evolution_target(mon: Mon) -> int:
+    """pokemon.c GetEvolutionTargetSpecies(EVO_MODE_NORMAL), as TryEvolvePokemon
+    calls it after a won battle for each mon that levelled up: the last
+    matching entry's species, or 0. No held items (no Everstone); beauty is
+    0. Friendship is not ported, so a species that evolves by it is refused;
+    the day and night methods never fire in FireRed (no RTC)."""
+    target = 0
+    upper = mon.personality >> 16
+    for method, param, species in EVOLUTIONS.get(mon.species, ()):
+        if method == "FRIENDSHIP":
+            raise Refused(f"{mon.name}: friendship (EVO_FRIENDSHIP) is not ported")
+        level_ok = param <= mon.level
+        atk, defense = mon.stats["atk"], mon.stats["def"]
+        if (method in ("LEVEL", "LEVEL_NINJASK") and level_ok
+                or method == "LEVEL_ATK_GT_DEF" and level_ok and atk > defense
+                or method == "LEVEL_ATK_EQ_DEF" and level_ok and atk == defense
+                or method == "LEVEL_ATK_LT_DEF" and level_ok and atk < defense
+                or method == "LEVEL_SILCOON" and level_ok and upper % 10 <= 4
+                or method == "LEVEL_CASCOON" and level_ok and upper % 10 > 4
+                or method == "BEAUTY" and param <= 0):
+            target = species
+    return target
+
+
 def max_pp(mon: Mon, slot: int) -> int:
     """pokemon.c CalculatePPWithBonus."""
     base = MOVES[mon.moves[slot]]["pp"]
@@ -1478,7 +1574,7 @@ class TrainerBattle(Battle):
 
     def __init__(self, player: list[Mon], party: list[Mon], ai_flags: int, bag: dict[int, int], rng,
                  *, trainer_class: str, trainer_name: str, class_name: str | None = None,
-                 lose_text: tuple[str, ...] = (), shift: bool = True, items: tuple[int, ...] = (),
+                 lose_text: tuple[str, ...] = (), shift: bool = True, items: tuple[int, ...],
                  **kwargs) -> None:
         if any(items):
             raise Refused("trainer items (ShouldUseItem) are not ported")

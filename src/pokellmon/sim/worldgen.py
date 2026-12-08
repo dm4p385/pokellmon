@@ -66,9 +66,25 @@ CENTER_SUFFIX = "Pokemon Center"
 
 # Interior frames copied from real rooms: (width, height, mat centre x).
 HOUSE_FRAMES = ((11, 9, 4), (13, 10, 4))    # Viridian house, Rival's house
-HOME_FRAME = (13, 10, 4)
+HOME_FRAME = (13, 10, 4)                    # Player's house 1F's size
 CENTER_FRAME = (15, 10, 7)                  # Viridian Pokemon Center
 GYM_FRAME = (13, 16, 6)                     # Pewter Gym
+# Whiteout respawn tiles (pret heal_location.c
+# SetWhiteoutRespawnWarpAndHealerNpc): (8, 5) in Player's house 1F, (7, 4)
+# in a Pokemon Center (in front of the nurse, CENTER_FRAME's centre at row 4).
+HOME_RESPAWN = (8, 5)
+CENTER_RESPAWN = (7, 4)
+
+# Trainers (Track A's TrainerBattle; gTrainers[] fields). Classes from
+# gTrainerMoneyTable with F_TRAINER_FEMALE; AI flags as the early FireRed
+# trainers have them and as trainer_ai_matches_emulator compares them
+# (AI_SCRIPT_CHECK_BAD_MOVE; a leader adds TRY_TO_FAINT and CHECK_VIABILITY);
+# IVs 0 as every early FireRed trainer's; no items (refused by TrainerBattle).
+TRAINER_CLASSES = (("YOUNGSTER", False), ("BUG_CATCHER", False),
+                   ("LASS", True), ("CAMPER", False), ("PICNICKER", True))
+TRAINER_AI_FLAGS = 1
+LEADER_AI_FLAGS = 7
+TRAINER_IV = 0
 
 # Proper nouns the mask's vocabulary lacks (Hoenn, Johto and Sevii names).
 EXTRA_REAL_WORDS = {
@@ -288,6 +304,11 @@ class SimWorld:
     encounter_rates: dict[tuple[int, int], int] = field(default_factory=dict)
     battle_gates: bool = False
     kinds: dict[tuple[int, int], str] = field(default_factory=dict)
+    # Whiteout respawn: the home's at the start; entering a Pokemon Center
+    # sets its own (the centre map's ON_TRANSITION ``setrespawn``).
+    respawn: tuple[tuple[int, int], int, int] | None = None
+    respawns: dict[tuple[int, int], tuple[tuple[int, int], int, int]] = field(
+        default_factory=dict)
 
     def arrival(self, key, tile) -> tuple[tuple[int, int], tuple[int, int]]:
         """Map and standing tile after taking the warp at ``tile``: the
@@ -313,7 +334,8 @@ class Site:
     gate: Person | None = None     # stands on the tile south of the door
     sign: str | None = None        # a sign post beside the building
     people: list[Person] = field(default_factory=list)
-    trainer: Person | None = None  # gym battle gate
+    trainer: Person | None = None  # gym battle gate: the trainer
+    guard: Person | None = None    # and the gate person opened by their flag
     sign_room: str | None = None   # a room sign (shelf, TV) on the top wall
     sign_statue: str | None = None  # the gym's two statues
     key: tuple[int, int] | None = None
@@ -437,7 +459,9 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
             (entry_tiles if side == area.entry else exit_tiles).append(tile)
 
     # Route bands: a wall across the route with an opening; a gate person
-    # stands in a one-tile opening, a trainer watches one from beside it.
+    # stands in a one-tile opening and leaves it once their flag is set. A
+    # battle gate's trainer stands in the wall beside it and stays when beaten
+    # (trainers battle only when talked to: trainer sight is not ported).
     bands: list[tuple[int, str, Person | None]] = []
     if area.kind in ("route", "branch") and area.entry:
         side = area.entry
@@ -447,7 +471,6 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
         kinds = []
         if area.gate is not None:
             kinds.append(("gate", area.gate))
-        kinds += [("trainer", trainer) for trainer in area.trainers]
         kinds += [("open", None)] * rng.randint(0 if kinds else 1, 2)
         rng.shuffle(kinds)
         positions = []
@@ -478,14 +501,13 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
             if kind == "gate":
                 person.blocks = open_tile
                 tiles[id(person)] = open_tile
-            elif kind == "trainer":
-                stand = _edge(side, opening[0] + 1, depth, width, height)
-                grid[stand[1]][stand[0]] = "."
-                for d in (depth - 1, depth + 1):
-                    reserved.add(_edge(side, opening[0] + 1, d, width, height))
-                person.blocks = open_tile
-                person.facing = ("left" if vertical else "up")
-                tiles[id(person)] = stand
+                for trainer in area.trainers:  # at most one, with the gate
+                    stand = _edge(side, opening[0] + 1, depth, width, height)
+                    grid[stand[1]][stand[0]] = "."
+                    for d in (depth - 1, depth + 1):
+                        reserved.add(_edge(side, opening[0] + 1, d, width, height))
+                    trainer.facing = side  # toward the way the player comes
+                    tiles[id(trainer)] = stand
             bands.append((depth, kind, person))
         bands.sort(key=lambda band: band[0])
 
@@ -578,12 +600,11 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
     static = {tile for person_id, tile in tiles.items()
               if person_id not in {id(band[2]) for band in bands if band[2] is not None}
               and person_id not in {id(site.gate) for site in area.sites if site.gate}}
-    trainer_tiles = {tiles[id(trainer)] for trainer in area.trainers}
     starts = entry_tiles or [(doors[id(site)][0], doors[id(site)][1] + 1)
                              for site in area.sites if site.kind == "home"]
     if not starts:
         return False
-    reach = _flood(grid, starts, static | trainer_tiles)
+    reach = _flood(grid, starts, static)
     if any(tile not in reach for tile in entry_tiles + exit_tiles):
         return False
     for site in area.sites:
@@ -593,15 +614,14 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
     for tile in sign_tiles:
         if (tile[0], tile[1] + 1) not in reach:
             return False
-    closed_all = static | trainer_tiles
     for person_id, tile in tiles.items():
-        if not _stands(tile, reach, closed_all - {tile}):
+        if not _stands(tile, reach, static - {tile}):
             return False
     opened: set = set()
     for depth, kind, person in bands:
         if kind == "open":
             continue
-        closed = static | trainer_tiles
+        closed = set(static)
         for _, _, other in bands:
             if other is None or id(other) in opened:
                 continue
@@ -611,11 +631,14 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
             return False
         if not _stands(tiles[id(person)], reach, closed):
             return False
+        if any(not _stands(tiles[id(trainer)], reach, closed - {tiles[id(trainer)]})
+               for trainer in area.trainers):
+            return False
         opened.add(id(person))
     for site in area.sites:
         if site.gate is not None:
-            reach = _flood(grid, starts, static | trainer_tiles | {site.gate.blocks})
-            if not _stands(site.gate.blocks, reach, static | trainer_tiles):
+            reach = _flood(grid, starts, static | {site.gate.blocks})
+            if not _stands(site.gate.blocks, reach, static):
                 return False
     area.grid = grid
     area.gaps = gaps
@@ -648,6 +671,8 @@ def _layout_interior(rng: random.Random, site: Site):
         for x, y in mats:
             grid[y][x] = "D"
         reserved = set(mats) | {(centre + dx, mat_row - 1) for dx in (-1, 0, 1)}
+        if site.kind == "home":
+            reserved.add(HOME_RESPAWN)
         tiles: dict[int, tuple[int, int]] = {}
         signs: dict[tuple[int, int], str] = {}
         fixed = []
@@ -668,17 +693,19 @@ def _layout_interior(rng: random.Random, site: Site):
                 signs[tile] = site.sign_statue
                 reserved |= {tile, (tile[0], tile[1] + 1)}
             if site.trainer is not None:
+                # The guard stands in the band's one opening until the
+                # trainer beside it, facing the door, is beaten.
                 band = 8
                 for x in range(1, width - 1):
                     grid[band][x] = "#"
                 grid[band][centre] = "."
                 grid[band][centre + 1] = "."
+                tiles[id(site.guard)] = (centre, band)
+                site.guard.blocks = (centre, band)
                 tiles[id(site.trainer)] = (centre + 1, band)
-                site.trainer.blocks = (centre, band)
-                site.trainer.facing = "left"
-                reserved |= {(centre, band), (centre + 1, band),
-                             (centre, band - 1), (centre, band + 1),
-                             (centre + 1, band - 1), (centre + 1, band + 1)}
+                site.trainer.facing = "down"
+                reserved |= {(centre + dx, band + dy) for dx in (0, 1)
+                             for dy in (-1, 0, 1)}
         free = [(x, y) for y in range(2, mat_row - 1) for x in range(1, width - 1)]
         rng.shuffle(free)
         free = [tile for tile in free if grid[tile[1]][tile[0]] == "."
@@ -707,13 +734,11 @@ def _layout_interior(rng: random.Random, site: Site):
             if not free:
                 break
             tiles[id(person)] = free.pop()
-        if len(tiles) < len(site.people) + (site.trainer is not None):
+        if len(tiles) < len(site.people) + 2 * (site.trainer is not None):
             continue
         static = {tile for person_id, tile in tiles.items()}
         start = (centre, mat_row)
         closed = set(static)
-        if site.trainer is not None:
-            closed.add(site.trainer.blocks)
         reach = _flood_room(grid, start, closed)
         if site.trainer is not None:
             # The leader is out of reach until the trainer is beaten.
@@ -721,6 +746,7 @@ def _layout_interior(rng: random.Random, site: Site):
                 continue
             if not _stands(tiles[id(site.trainer)], reach, closed):
                 continue
+            static.discard(site.guard.blocks)
             reach = _flood_room(grid, start, static)
         if not all(_stands(tile, reach, static) for tile in tiles.values()):
             continue
@@ -962,7 +988,17 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
             chain.block(clue_town.index, "clue")
 
     # Battle gates (trainers) on routes without a gate, and in the gym.
-    gym_trainer = None
+    gym_trainer = gym_guard = None
+
+    def battle_guard(trainer: Person, flag: str) -> Person:
+        """The gate person beside a trainer: opens once the trainer is beaten."""
+        guard = chain.person("gate", needs_flag=trainer.sets_flag, sets_flag=flag)
+        guard.waiting = say("Sorry, you can't pass yet.",
+                            f"Beat {trainer.name} first!")
+        guard.lines = say("You beat that TRAINER! Go right ahead!")
+        guard.after = guard.lines
+        return guard
+
     if battle_gates:
         for number, route in enumerate(routes):
             if route.gate is None and rng.random() < 0.5:
@@ -970,16 +1006,24 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
                                        sets_flag=f"beat:r{number}")
                 trainer.lines = say("You want to get past? Battle me first!")
                 trainer.after = say("You beat me fair and square.")
+                trainer.defeat = tuple(say("Aww! You beat me!"))
                 route.trainers.append(trainer)
                 chain.block(route.index, "battle")
                 chain.steps.append(trainer.sets_flag)
+                route.gate = battle_guard(trainer, f"open:b{number}")
+                chain.block(route.index, "gate")
+                chain.steps.append(route.gate.sets_flag)
         if rng.random() < 0.5:
             gym_trainer = chain.person("trainer", is_trainer=True,
                                        sets_flag="beat:gym")
             gym_trainer.lines = say("To reach our LEADER, beat me first!")
             gym_trainer.after = say("Go on, the LEADER is waiting.")
+            gym_trainer.defeat = tuple(say("I lost! The LEADER is stronger!"))
             chain.block(gym_town.index, "battle")
             chain.steps.append(gym_trainer.sets_flag)
+            gym_guard = battle_guard(gym_trainer, "open:gym")
+            chain.block(gym_town.index, "gate")
+            chain.steps.append(gym_guard.sets_flag)
 
     # Healing: a Pokemon Center in every town after the first.
     for town in towns:
@@ -1038,8 +1082,10 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
     leader.lines = say(f"I'm {leader.name}, the LEADER of this GYM!",
                        "Show me what you and your POKéMON can do!")
     leader.after = say("That BADGE is proof you beat me. Wear it proudly!")
+    leader.defeat = tuple(say("I took you for granted. You win!"))
     gym.people.append(leader)
     gym.trainer = gym_trainer
+    gym.guard = gym_guard
     gym.sign_statue = f"{gym_town.label()} POKéMON GYM\nLEADER: {leader.name}"
     gym.sign = f"{gym_town.label()} POKéMON GYM"
     gym_town.sites.append(gym)
@@ -1075,6 +1121,7 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
     encounters: dict = {}
     rates: dict = {}
     heal = []
+    respawns: dict = {}
 
     def raw_of(name: str) -> str:
         return f"Sim{seed}_" + re.sub(r"[^A-Za-z0-9]", "", name.title())
@@ -1104,7 +1151,7 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
             # event in the state while present (as the Viridian old man is
             # handled dynamically), never a permanent blocker.
             "objects": tuple(tile for tile, person in ordered
-                             if person.blocks is None or person.is_trainer),
+                             if person.blocks is None),
             "signs": tuple(sorted(sign_tiles)),
         }
         kinds[key] = kind
@@ -1149,6 +1196,7 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
             persons = [(tiles[id(person)], person) for person in site.people]
             if site.trainer is not None:
                 persons.append((tiles[id(site.trainer)], site.trainer))
+                persons.append((tiles[id(site.guard)], site.guard))
             add_map(site.key, site.name, room, mat_warps, [], persons,
                     sign_tiles, set(), site.kind)
             arrivals[(area.key, site.door[0], site.door[1])] = (site.key,) + mats[1]
@@ -1156,6 +1204,7 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
                 arrivals[(site.key, x, y)] = (area.key,) + site.door
             if site.kind == "center":
                 heal.append((site.key,) + tiles[id(site.people[0])])
+                respawns[site.key] = (site.key,) + CENTER_RESPAWN
             if site.kind == "home":
                 home_key, home_mats, home_tiles = site.key, mats, tiles
 
@@ -1177,9 +1226,43 @@ def generate_world(seed: int, battle_gates: bool = False) -> SimWorld:
                      signs=signs, encounters=encounters, heal=heal,
                      quest=quest, arrivals=arrivals,
                      start_party=[(species, 5)], encounter_rates=rates,
-                     battle_gates=battle_gates, kinds=kinds)
+                     battle_gates=battle_gates, kinds=kinds,
+                     respawn=(home_key,) + HOME_RESPAWN, respawns=respawns)
     quest.world = world
+    top = max(route.level for route in routes)
+    trainers = [(trainer, route.level + 1) for route in routes
+                for trainer in route.trainers]
+    if gym_trainer is not None:
+        trainers.append((gym_trainer, top + 1))
+    _give_parties(random.Random(f"trainers:{seed}"), trainers, leader, top + 2)
     return world
+
+
+def _give_parties(rng: random.Random, trainers: list[tuple[Person, int]],
+                  leader: Person, leader_level: int) -> None:
+    """Class, AI flags, items and a party of 1-2 mons for every trainer and
+    two for the leader, from species whose moves and abilities up to the
+    level are all ported (battle.species_supported). A separate generator,
+    so worlds without battle gates keep their layouts."""
+    from .battle import species_supported
+
+    def party(level: int, count: int) -> tuple[tuple[int, int, int], ...]:
+        pool = [species for species in WILD_SPECIES
+                if species_supported(species, level + 1)]
+        if not pool:
+            raise RuntimeError(f"no supported species at level {level + 1}")
+        return tuple((rng.choice(pool), level + index, TRAINER_IV)
+                     for index in range(count))
+
+    for trainer, level in trainers:
+        trainer.trainer_class, trainer.female = rng.choice(TRAINER_CLASSES)
+        trainer.ai_flags = TRAINER_AI_FLAGS
+        trainer.items = ()
+        trainer.party = party(level, rng.randint(1, 2))
+    leader.trainer_class, leader.female = "LEADER", False
+    leader.ai_flags = LEADER_AI_FLAGS
+    leader.items = ()
+    leader.party = party(leader_level, 2)
 
 
 # -- registering a world with the harness -----------------------------------

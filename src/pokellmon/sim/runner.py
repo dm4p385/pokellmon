@@ -17,6 +17,11 @@ Two ways to drive it:
 - model turns: ``planner_prompt()`` / ``apply_reply(raw)`` and
   ``executor_prompt()`` / ``apply_executor_reply(raw)``. The Runner loop runs
   on a worker thread; a model call blocks until its reply is given.
+
+``play_world(world)`` plays a generated world end to end: ``WorldPlanner``
+names the best label by the quest's exact scores at every planner call and
+the scripted executor carries it out, battles included (the harness's own
+battle tools, through ``SimEmu``).
 """
 
 from __future__ import annotations
@@ -37,7 +42,9 @@ from ..oracle import rule_battle
 from ..output import ToolCall, resolve_target, validate_planner_reply
 from ..runner import Runner, RunConfig
 from ..state import NEW_GAME
-from .game import FACING_CODES, SimGame, SimUnsupported
+from .battle import Refused
+from .game import FACING_CODES, SimEpisodeEnd, SimGame, SimUnsupported
+from .quest import BADGE
 
 SIM_STATE_MAGIC = b"pokellmon-sim-state-v1\n"
 # One tile of walking takes 16 frames (pret field_player_avatar.c, walk speed
@@ -48,6 +55,12 @@ ROLLOUT_STEPS = 60
 TALKED_KINDS = ("npc", "sign")
 MENU_TOOLS = ("close_menu",)
 NICKNAME = "MON"
+# The result Runner._execute gives a tool that raised an Exception: a bug,
+# never a game result.
+RUNNER_EXCEPTION = "error: runner exception"
+# play_world's default cap on runner steps.
+PLAY_STEPS = 1500
+STUCK = "no label scores above staying put"
 
 _real_read_state = _state.read_state
 
@@ -62,6 +75,9 @@ def read_state(emu) -> dict:
 
 for _module in (_runner, _navigation, _tools):
     _module.read_state = read_state
+
+
+BATTLE_TYPE_IS_MASTER = 1 << 2  # include/constants/battle.h
 
 
 class SimEmu:
@@ -86,7 +102,20 @@ class SimEmu:
     def _unsupported(self, *args, **kwargs):
         raise SimUnsupported("an emulator-only path was reached")
 
-    hold = release = read_u8 = read_u16 = read_u32 = read_bytes = \
+    def read_u32(self, address: int) -> int:
+        """Only gBattleTypeFlags during a battle (Tools.run's trainer test),
+        as read on mGBA: BATTLE_TYPE_IS_MASTER (1 << 2) in every local single
+        battle (0x4 in 17 wild battle states), plus BATTLE_TYPE_TRAINER
+        (1 << 3) in a trainer battle (0xC before Brock). Worlds have no first
+        battle (the rival's 0x1C). Any other word, or this one outside a
+        battle, is not modelled."""
+        battle = self.sim_game.battle
+        if address != _state.BATTLE_TYPE_FLAGS or battle is None:
+            raise SimUnsupported(f"read_u32({address:#x}) is not modelled")
+        return (BATTLE_TYPE_IS_MASTER
+                | (_tools.BATTLE_TYPE_TRAINER if battle.trainer else 0))
+
+    hold = release = read_u8 = read_u16 = read_bytes = \
         region = write_u8 = write_u16 = enable_audio = png_bytes = \
         _unsupported
 
@@ -249,6 +278,7 @@ class BridgePolicy(LLMPolicy):
         self.requests: queue.Queue = queue.Queue()
         self.replies: queue.Queue = queue.Queue()
         self.kind = ""
+        self.runner: Runner | None = None  # set by SimRunner
 
     def plan(self, obs):
         self.kind = "planner"
@@ -259,6 +289,10 @@ class BridgePolicy(LLMPolicy):
         return super().act(obs)
 
     def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
+        # An episode that ended in the last tool call (whiteout, badge) ends
+        # before the model is asked again, even if that call pressed nothing.
+        if self.runner is not None:
+            self.runner.emu.sim_game.end_episode_if_due()
         self.requests_made += 1
         self.requests.put({"kind": self.kind, "prompt": prompt,
                            "trigger": self.planner_trigger})
@@ -408,6 +442,81 @@ class SimRunner:
             self._thread.join(timeout=5)
 
 
+class WorldPlanner(ScriptedExecutor):
+    """The scripted executor with a planner for a generated world: at every
+    planner call it names the label with the best exact score
+    (``Quest.score_labels_at`` on the planner's own points and the game's
+    quest flags; ties go to the first label in sort order), then carries it
+    out as the outcome tables do. Ends the episode once the badge is earned
+    or the player whites out (``SimGame.end_episode_if_due``), and stops when
+    no label on screen scores above staying put (the next step is a person or
+    place out of view and no unseen area is listed: ``STUCK``)."""
+
+    def __init__(self, game: SimGame) -> None:
+        super().__init__("")
+        self.game = game
+
+    def plan(self, obs):
+        game = self.game
+        game.end_episode_if_due()
+        points = list(getattr(obs, "point_items", None) or [])
+        scores = game.world.quest.score_labels_at(
+            game.key, game.x, game.y, game.quest_flags, points)
+        quest = game.world.quest
+        stay = -(1.0 + quest.distance(quest.node(
+            game.key, (game.x, game.y), game.quest_flags)))
+        best = max(scores.values(), default=stay)
+        if best <= stay:
+            self.unresolved = STUCK
+            raise StopIteration
+        self.label = min(label for label, score in scores.items()
+                         if score == best)
+        self.forced = False
+        return super().plan(obs)
+
+
+def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
+    """Play a generated world with ``WorldPlanner`` until the badge, the
+    step cap, a whiteout or a refusal. Refusals are caught by name
+    (``SimUnsupported``, ``battle.Refused``), as is ``SimEpisodeEnd``;
+    anything else propagates. Returns the stop cause, runner steps, battles,
+    rows and the results that are "error: runner exception" (a bug)."""
+    from .rng import Rng
+    from .worldgen import register, unregister
+    register(world)
+    try:
+        game = SimGame(world, Rng(world.seed))
+        policy = WorldPlanner(game)
+        sim = SimRunner(game, policy=policy, config=sim_config(max_steps))
+        sim.start()
+        try:
+            sim.harness.run()
+            if game.episode_end is not None:  # ended before the next input
+                stop = game.episode_end
+            elif BADGE in game.quest_flags:
+                stop = "quest done"
+            elif sim.harness.stop_reason == "max steps":
+                stop = "step cap"
+            elif policy.unresolved == STUCK:
+                stop = f"stuck: {STUCK}"
+            else:
+                stop = f"stopped: {sim.harness.stop_reason}" + (
+                    f" ({policy.unresolved})" if policy.unresolved else "")
+        except SimEpisodeEnd as end:
+            stop = end.cause
+        except (SimUnsupported, Refused) as exc:
+            stop = f"refused: {exc}"
+        rows = sim.harness.rows
+        return {"stop": stop, "steps": sim.harness.step,
+                "battles": game.battles,
+                "flags": sorted(game.quest_flags), "rows": rows,
+                "runner_exceptions": [row["result"] for row in rows
+                                      if str(row.get("result", "")).startswith(
+                                          RUNNER_EXCEPTION)]}
+    finally:
+        unregister(world)
+
+
 __all__ = ["SimRunner", "SimEmu", "SimNav", "ScriptedExecutor",
-           "BridgePolicy", "SimUnsupported", "read_state", "sim_config",
-           "DIRS", "INTERRUPTS"]
+           "BridgePolicy", "WorldPlanner", "SimUnsupported", "SimEpisodeEnd",
+           "read_state", "sim_config", "play_world", "DIRS", "INTERRUPTS"]
