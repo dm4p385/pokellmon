@@ -71,6 +71,9 @@ G_MOVE_SELECTION_CURSOR = 0x02023FFC
 G_BATTLE_STRUCT_PTR = 0x02023FE8
 G_CURRENT_ACTION_FUNC_ID = 0x02023BE3
 G_ENEMY_PARTY = 0x0202402C
+G_STATUSES3 = 0x02023DFC
+STATUS3_MUDSPORT = 1 << 16
+STATUS3_WATERSPORT = 1 << 17
 SAVE_BLOCK1_PTR = 0x03005008
 SB1_FLAGS = 0x0EE0
 FLAG_BADGE01_GET = 0x820
@@ -152,7 +155,7 @@ class Game:
     def write_battle_mon(self, battler: int, mon: sim.Mon, *, stages=None, ability=None,
                          status1: int | None = None, max_hp: int | None = None,
                          hp: int | None = None, speed: int | None = None,
-                         status2: int = 0) -> None:
+                         status2: int = 0, item: int | None = None) -> None:
         base = BATTLE_MONS + battler * BATTLE_MON_SIZE
         info = SPECIES[mon.species]
         self.w16(base + BM_SPECIES, mon.species)
@@ -173,7 +176,7 @@ class Game:
         self.w16(base + BM_MAX_HP, mon.stats["max_hp"] if max_hp is None else max_hp)
         self.w16(base + BM_HP, mon.hp if hp is None else hp)
         self.w8(base + BM_LEVEL, mon.level)
-        self.w16(base + BM_ITEM, 0)
+        self.w16(base + BM_ITEM, mon.held_item if item is None else item)
         self.w32(base + BM_PERSONALITY, mon.personality)
         self.w32(base + BM_STATUS1, mon.status if status1 is None else status1)
         self.w32(base + BM_STATUS2, status2)
@@ -446,6 +449,25 @@ def damage_cases() -> list[dict]:
         ("DRATINI", 30, "DRAGONAIR", 30, "TWISTER", {}),               # dragon SE vs dragon
         ("SEEL", 35, "DRATINI", 35, "AURORA BEAM", {}),                # ice vs dragon SE
         ("MEOWTH", 18, "ONIX", 18, "PAY DAY", {}),                     # normal vs rock/ground NVE
+        # Held items (ItemId_GetHoldEffect in CalculateBaseDamage): type
+        # boosters x1.1 on the matching type, Thick Club on Cubone/Marowak,
+        # Metal Powder on Ditto's defence.
+        ("PIKACHU", 30, "SNORLAX", 30, "THUNDERSHOCK", {"attacker_item": "MAGNET"}),
+        ("SPEAROW", 20, "MANKEY", 20, "PECK", {"attacker_item": "SHARP BEAK"}),
+        ("GASTLY", 25, "HAUNTER", 25, "LICK", {"attacker_item": "SPELL TAG", "crit": True}),
+        ("PSYDUCK", 33, "MACHOP", 33, "CONFUSION", {"attacker_item": "TWISTEDSPOON"}),
+        ("GEODUDE", 15, "CHARMANDER", 15, "ROCK THROW", {"attacker_item": "HARD STONE"}),
+        ("SEEL", 35, "DRATINI", 35, "AURORA BEAM", {"attacker_item": "NEVERMELTICE"}),
+        ("ZUBAT", 10, "BULBASAUR", 10, "LEECH LIFE", {"attacker_item": "SILVERPOWDER"}),
+        ("CUBONE", 25, "PIDGEY", 25, "TACKLE", {"attacker_item": "THICK CLUB"}),
+        ("RATTATA", 25, "CUBONE", 25, "TACKLE", {"defender_item": "THICK CLUB"}),  # not Cubone: no x2
+        ("RATTATA", 10, "DITTO", 10, "TACKLE", {"defender_item": "METAL POWDER"}),
+        ("RATTATA", 10, "PIDGEY", 10, "TACKLE", {"defender_item": "METAL POWDER"}),  # not Ditto
+        # Flash Fire (RESOURCE_FLAG_FLASH_FIRE): Fire damage x1.5 in the special branch.
+        ("CHARMANDER", 20, "BULBASAUR", 20, "EMBER", {"flash_fire": True}),
+        # Mud/Water Sport halve Electric/Fire power (STATUS3_* on any battler).
+        ("PIKACHU", 25, "PIDGEY", 25, "THUNDERSHOCK", {"mud_sport": True}),
+        ("CHARMANDER", 20, "BULBASAUR", 20, "EMBER", {"water_sport": True}),
     ]
     rand = random.Random(20261207)
     cases = []
@@ -455,10 +477,14 @@ def damage_cases() -> list[dict]:
         move_id = m[move]
         a = make_mon(rand, s[attacker], a_level, [move_id])
         d = make_mon(rand, s[defender], d_level, [m["SPLASH"]])
+        a.held_item = sim.ITEM_ID[extras["attacker_item"]] if "attacker_item" in extras else 0
+        d.held_item = sim.ITEM_ID[extras["defender_item"]] if "defender_item" in extras else 0
         cases.append({"attacker": a, "defender": d, "move": move_id, **extras,
                       "crit": extras.get("crit", False),
                       "roll": len(cases) % 16,  # every roll value is exercised
-                      "label": f"{attacker} L{a_level} {move} -> {defender} L{d_level}"})
+                      "label": f"{attacker} L{a_level} {move} -> {defender} L{d_level}"
+                               + (f" (atk {extras['attacker_item']})" if "attacker_item" in extras else "")
+                               + (f" (def {extras['defender_item']})" if "defender_item" in extras else "")})
     return cases
 
 
@@ -466,6 +492,14 @@ def run_player_hit(game: Game, base: bytes, case: dict, *, first_battle: bool) -
     """Set up gBattleMons, pick FIGHT and the move, seed the accuracy, crit and
     roll draws, and record gBattleMoveDamage after each damage command."""
     game.restore(base)
+    if case.get("flash_fire"):
+        resources = game.emu.read_u32(G_BATTLE_RESOURCES)     # struct BattleResources *
+        flags = game.emu.read_u32(resources + 4)              # -> flags
+        game.w32(flags, game.emu.read_u32(flags) | 1)         # RESOURCE_FLAG_FLASH_FIRE, battler 0
+    if case.get("mud_sport"):
+        game.w32(G_STATUSES3, game.emu.read_u32(G_STATUSES3) | STATUS3_MUDSPORT)
+    if case.get("water_sport"):
+        game.w32(G_STATUSES3, game.emu.read_u32(G_STATUSES3) | STATUS3_WATERSPORT)
     a: sim.Mon = case["attacker"]
     d: sim.Mon = case["defender"]
     a_stage, d_stage = case.get("stages", (6, 6))
@@ -551,6 +585,7 @@ def check_damage(game: Game) -> None:
         d_bm.stages[sim.STAT_DEF] = d_bm.stages[sim.STAT_SPDEF] = d_stage
         if case.get("guts"):
             a_bm.ability_override = sim.ABILITY["GUTS"]
+        a_bm.flash_fire = bool(case.get("flash_fire"))
         if case.get("low_hp"):
             a.hp = a.stats["max_hp"] // 3
         # The game's crit and roll: from the seeds written before critcalc and
@@ -559,7 +594,9 @@ def check_damage(game: Game) -> None:
         game_crit = crit_draw % sim.CRITICAL_HIT_CHANCE[crit_stage(case["move"])] == 0 and not first_battle
         roll = command_draw(record["roll_seed"]) % 16
         stages = sim.damage_stages(a_bm, d_bm, case["move"], crit=game_crit, roll=roll,
-                                   badges=case.get("badges", frozenset()))
+                                   badges=case.get("badges", frozenset()),
+                                   mud_sport=case.get("mud_sport", False),
+                                   water_sport=case.get("water_sport", False))
         sim_hp_lost = 0 if stages["flags"] & sim.MOVE_RESULT_DOESNT_AFFECT_FOE else stages["final"]
         emu_view = (record.get("crit"), record.get("damagecalc"), record.get("typecalc"),
                     record.get("final"), record["hp_lost"])
@@ -1015,6 +1052,8 @@ class CountingRng(Rng):
 # ---------------------------------------------------------------------------
 
 OP_ATTACKCANCELER, OP_SETEFFECTPRIMARY, OP_MOVEEND = 0x00, 0x16, 0x49
+OP_SETMULTIHITCOUNTER = 0x8D
+G_MULTI_HIT_COUNTER = 0x02023D72
 MOVE_EFFECT_BYTE = G_BATTLE_COMMUNICATION + 3  # gBattleCommunication[MOVE_EFFECT_BYTE]
 # gBattleMainFunc values, found by watching one turn of wild_menu: the actions
 # (RunTurnActionsFunctions 0x080155C9), HandleEndTurn_ContinueBattle
@@ -1295,6 +1334,134 @@ def check_status(game: Game) -> None:
            f"seeded trials, each with a red control")
 
 
+def check_focus_band(game: Game) -> None:
+    """Focus Band (battle_script_commands.c Cmd_adjustnormaldamage): after the
+    random damage multiplier the holder draws Random() % 100 and hangs on
+    below holdEffectParam (10), capping the damage at hp - 1. Per seed, with
+    the seed written at the frame boundary before adjustnormaldamage: the
+    emulator's post-command damage and hung-on flag must equal the
+    simulator's from the same two draws. The defender has Battle Armor, so
+    critcalc draws nothing and the hit is never a crit (the damage before
+    Focus Band is the already-checked formula). Red control: the simulator
+    with no held item must disagree with the emulator on some seed."""
+    rand = random.Random(20261212)
+    game.load("wild_menu")
+    player = make_mon(rand, SPECIES_ID["RATTATA"], 20, [MOVE_ID["TACKLE"]])
+    enemy = make_mon(rand, SPECIES_ID["PIDGEY"], 20, [MOVE_ID["HARDEN"]])
+    enemy.hp = 5
+    enemy.held_item = sim.ITEM_ID["FOCUS BAND"]
+    game.write_battle_mon(0, player, speed=999)
+    game.write_battle_mon(1, enemy, ability=sim.ABILITY["BATTLE_ARMOR"], max_hp=999, hp=5,
+                          speed=1)
+    game.emu.press("a", 2)
+    if not game.wait_comm(2):
+        report("focus_band_matches_emulator", False, "move menu did not open")
+        return
+    game.emu.step(20)
+    game.emu.press("a", 2)
+    base = None
+    for _ in range(4000):
+        if game.attacker() == 0 and game.emu.read_u32(G_BATTLE_EXEC_FLAGS) == 0:
+            if game.opcode() == OP_ACCURACYCHECK:
+                game.set_seed(seed_for(lambda r: r % 100 == 0, 0x1234))  # always hits
+            elif game.opcode() == OP_ADJUSTNORMALDAMAGE:
+                instruction = game.emu.read_u32(G_BATTLESCRIPT_CURR_INSTR)
+                before = game.snapshot()
+                game.emu.step(1)
+                if game.emu.read_u32(G_BATTLESCRIPT_CURR_INSTR) != instruction:
+                    base = before
+                    break
+                continue
+        game.emu.step(1)
+    if base is None:
+        report("focus_band_matches_emulator", False, "adjustnormaldamage never reached")
+        return
+    battle = sim.WildBattle([player], enemy, {}, Rng(0), resume=True, enemy_choice=0)
+    battle.active[1].ability_override = sim.ABILITY["BATTLE_ARMOR"]
+    move = player.moves[0]
+    agree = control_differs = draw_ok = hung_seeds = 0
+    for _ in range(RATE_TRIALS):
+        game.restore(base)
+        seed = rand.getrandbits(32)
+        game.set_seed(seed)
+        game.emu.step(1)
+        emu = (game.emu.read_u32(G_BATTLE_MOVE_DAMAGE),
+               bool(game.emu.read_u8(G_MOVE_RESULT_FLAGS) & sim.MOVE_RESULT_FOE_HUNG_ON))
+        battle.rng = Rng(advance(seed, VBLANK_DRAWS))
+        roll = battle.rng.next() % 16
+        stages = sim.damage_stages(battle.active[0], battle.active[1], move, crit=False, roll=roll)
+        mine = battle._focus_band(1, stages["final"])
+        agree += emu == mine
+        hung_seeds += mine[1]
+        control_differs += (stages["final"], False) != emu
+        draw_ok += draws_between(seed, game.emu.read_u32(G_RNG_VALUE)) == VBLANK_DRAWS + 2
+    ok = agree == RATE_TRIALS and draw_ok == RATE_TRIALS and control_differs > 0 and hung_seeds > 0
+    report("focus_band_matches_emulator", ok,
+           f"{agree}/{RATE_TRIALS} seeds equal (damage after the cap, hung-on flag); "
+           f"{hung_seeds} seeds hung on; frame draws 2 in {draw_ok}/{RATE_TRIALS}; red control "
+           f"(no item) differs on {control_differs}/{RATE_TRIALS}")
+
+
+def check_multihit(game: Game) -> None:
+    """setmultihitcounter (battle_script_commands.c Cmd_setmultihitcounter):
+    Random() & 3; 0 or 1 give 2 or 3 hits, 2 or 3 draw again for
+    (Random() & 3) + 2. Per seed written before the command: the emulator's
+    gMultiHitCounter equals the simulator's from the same draws and the
+    frame's draw count (1 or 2) agrees. Red control: the flat
+    (Random() & 3) + 2 table must disagree on some seed."""
+    rand = random.Random(20261213)
+    game.load("wild_menu")
+    player = make_mon(rand, SPECIES_ID["RATTATA"], 20, [MOVE_ID["FURY ATTACK"]])
+    enemy = make_mon(rand, SPECIES_ID["PIDGEY"], 20, [MOVE_ID["HARDEN"]])
+    game.write_battle_mon(0, player, speed=999)
+    game.write_battle_mon(1, enemy, speed=1)
+    game.emu.press("a", 2)
+    if not game.wait_comm(2):
+        report("multihit_matches_emulator", False, "move menu did not open")
+        return
+    game.emu.step(20)
+    game.emu.press("a", 2)
+    base = None
+    for _ in range(4000):
+        if (game.attacker() == 0 and game.emu.read_u32(G_BATTLE_EXEC_FLAGS) == 0
+                and game.opcode() == OP_SETMULTIHITCOUNTER):
+            instruction = game.emu.read_u32(G_BATTLESCRIPT_CURR_INSTR)
+            before = game.snapshot()
+            game.emu.step(1)
+            if game.emu.read_u32(G_BATTLESCRIPT_CURR_INSTR) != instruction:
+                base = before
+                break
+            continue
+        game.emu.step(1)
+    if base is None:
+        report("multihit_matches_emulator", False, "setmultihitcounter never reached")
+        return
+    agree = draw_ok = control_differs = 0
+    for _ in range(RATE_TRIALS):
+        game.restore(base)
+        seed = rand.getrandbits(32)
+        game.set_seed(seed)
+        game.emu.step(1)
+        emu = game.emu.read_u8(G_MULTI_HIT_COUNTER)
+        rng = Rng(advance(seed, VBLANK_DRAWS))
+        count = rng.next() & 3
+        draws = 1
+        if count > 1:
+            count = (rng.next() & 3) + 2
+            draws = 2
+        else:
+            count += 2
+        agree += emu == count
+        draw_ok += draws_between(seed, game.emu.read_u32(G_RNG_VALUE)) == VBLANK_DRAWS + draws
+        control = (Rng(advance(seed, VBLANK_DRAWS)).next() & 3) + 2
+        control_differs += control != emu
+    ok = agree == RATE_TRIALS and draw_ok == RATE_TRIALS and control_differs > 0
+    report("multihit_matches_emulator", ok,
+           f"{agree}/{RATE_TRIALS} seeds equal (gMultiHitCounter); frame draws 1 or 2 in "
+           f"{draw_ok}/{RATE_TRIALS}; red control (flat table) differs on "
+           f"{control_differs}/{RATE_TRIALS}")
+
+
 # Whole turns with deterministic status results: the player's move (its
 # accuracy forced to hit in both) against a foe whose every slot is Harden
 # (no draw), then the end of turn. Compared: both battlers' status1 (the
@@ -1382,6 +1549,33 @@ TURN_CASES = [
     {"label": "Effect Spore: & 3 == 3 (burn) becomes paralysis", "move": "TACKLE",
      "player": "PIDGEY", "enemy": "RATTATA", "enemy_ability": ABILITY["EFFECT_SPORE"],
      "contact": (10, 3), "hp": False},
+    # Held items (battle_util.c ItemBattleEffects ITEMEFFECT_NORMAL at
+    # ENDTURN_ITEMS1/2, ITEMEFFECT_MOVE_END in Cmd_moveend). The enemy holds
+    # the berry; both sides move with HARDEN (no draws), so the turn is
+    # deterministic.
+    {"label": "Oran Berry heals 10 at half HP or less at the end of turn", "move": "HARDEN",
+     "enemy_hp": 400, "enemy_item": "ORAN BERRY"},
+    {"label": "Sitrus Berry heals 30, capped at max HP", "move": "HARDEN",
+     "enemy_max_hp": 20, "enemy_hp": 10, "enemy_item": "SITRUS BERRY"},
+    {"label": "Rawst Berry cures burn at the end of turn (no burn damage)", "move": "HARDEN",
+     "enemy_status": BRN, "enemy_item": "RAWST BERRY"},
+    {"label": "Oran Berry heals before the poison damage of the same turn", "move": "HARDEN",
+     "enemy_hp": 400, "enemy_status": PSN, "enemy_item": "ORAN BERRY"},
+    {"label": "Aspear Berry cures freeze at the move's end (before the foe acts)", "move": "HARDEN",
+     "enemy_status": FRZ, "enemy_item": "ASPEAR BERRY"},
+    # Flash Fire: Ember is absorbed (no damage, no secondary) and the flag is set.
+    {"label": "Flash Fire absorbs Ember and sets its flag", "move": "EMBER",
+     "enemy": "RATTATA", "enemy_ability": ABILITY["FLASH_FIRE"], "flash_fire_view": True},
+    {"label": "Foresight sets the target's identified bit", "move": "FORESIGHT",
+     "enemy": "RATTATA"},
+    # Multi-hit: the count, crit and roll draws are forced to the same values in
+    # both (2 hits, no crit, roll 3), so HP compares the two-hit loop.
+    {"label": "Fury Attack hits twice (forced draws)", "move": "FURY ATTACK",
+     "player": "RATTATA", "multihit": True},
+    # Sports: the flag is in gStatuses3 / Battle.mud_sport, water_sport.
+    {"label": "Water Sport sets the water sport flag", "move": "WATER SPORT",
+     "sport_view": True},
+    {"label": "Mud Sport sets the mud sport flag", "move": "MUD SPORT", "sport_view": True},
 ]
 
 
@@ -1396,20 +1590,30 @@ def turn_case_mons(spec: dict) -> tuple[sim.Mon, sim.Mon]:
         mon.stats["max_hp"] = mon.hp = spec.get(key, mon.stats["max_hp"] if key == "max_hp" else 999)
     if "start_hp" in spec:  # negative: below max HP
         player.hp = spec["start_hp"] % player.stats["max_hp"]
+    if "enemy_hp" in spec:
+        enemy.hp = spec["enemy_hp"]
     if "enemy_spd" in spec:
         enemy.stats["spd"] = spec["enemy_spd"]
+    if "enemy_item" in spec:
+        enemy.held_item = sim.ITEM_ID[spec["enemy_item"]]
     player.status = spec.get("status", 0)
     enemy.status = spec.get("enemy_status", 0)
     return player, enemy
 
 
-VIEW_STATUS2 = sim.STATUS2_FOCUS_ENERGY | sim.STATUS2_FLINCHED
+VIEW_STATUS2 = sim.STATUS2_FOCUS_ENERGY | sim.STATUS2_FLINCHED | sim.STATUS2_FORESIGHT
 
 
-def turn_view(status: list[int], status2: list[int], hp: list[int], spec: dict) -> tuple:
+def turn_view(status: list[int], status2: list[int], hp: list[int], spec: dict,
+              flash_fire: list[bool] | None = None, sports: list[tuple] | None = None) -> tuple:
     status = [s & ~sim.STATUS1_SLEEP | bool(s & sim.STATUS1_SLEEP) for s in status]
-    return (tuple(status), tuple(s & VIEW_STATUS2 for s in status2),
+    view = (tuple(status), tuple(s & VIEW_STATUS2 for s in status2),
             tuple(hp) if spec.get("hp", True) else None)
+    if spec.get("flash_fire_view"):
+        view += (tuple(flash_fire),)
+    if spec.get("sport_view"):
+        view += (tuple(sports),)
+    return view
 
 
 def emulator_turn(game: Game, spec: dict, player: sim.Mon, enemy: sim.Mon) -> tuple | str:
@@ -1436,17 +1640,43 @@ def emulator_turn(game: Game, spec: dict, player: sim.Mon, enemy: sim.Mon) -> tu
             left = True
         elif left:
             mons = [BATTLE_MONS + battler * BATTLE_MON_SIZE for battler in (0, 1)]
+            flags = game.emu.read_u32(game.emu.read_u32(G_BATTLE_RESOURCES) + 4)
+            sports = [(bool(game.emu.read_u32(G_STATUSES3 + 4 * i) & STATUS3_MUDSPORT),
+                       bool(game.emu.read_u32(G_STATUSES3 + 4 * i) & STATUS3_WATERSPORT))
+                      for i in (0, 1)]
             return turn_view([game.emu.read_u32(m + BM_STATUS1) for m in mons],
                              [game.emu.read_u32(m + BM_STATUS2) for m in mons],
-                             [game.emu.read_u16(m + BM_HP) for m in mons], spec)
+                             [game.emu.read_u16(m + BM_HP) for m in mons], spec,
+                             [bool(game.emu.read_u32(flags + 4 * i) & 1) for i in (0, 1)],
+                             sports)
         if (game.attacker() == 0 and game.emu.read_u32(G_BATTLE_EXEC_FLAGS) == 0
                 and game.opcode() == OP_ACCURACYCHECK):
             game.set_seed(seed_for(lambda r: r % 100 == 0, 0x1234))  # always hits
         if (game.attacker() == 0 and game.emu.read_u32(G_BATTLE_EXEC_FLAGS) == 0
                 and game.opcode() == OP_MOVEEND and "contact" in spec):
             game.set_seed(contact_seed(spec["contact"]))
+        if (game.attacker() == 0 and game.emu.read_u32(G_BATTLE_EXEC_FLAGS) == 0
+                and "multihit" in spec):
+            # The same forced draws each hit: 2 hits (one count draw), no crit,
+            # roll 3. sim_turn replays them as a tape.
+            if game.opcode() == OP_SETMULTIHITCOUNTER:
+                game.set_seed(MULTIHIT_SEEDS["count"])
+            elif game.opcode() == OP_CRITCALC:
+                game.set_seed(MULTIHIT_SEEDS["crit"])
+            elif game.opcode() == OP_ADJUSTNORMALDAMAGE:
+                game.set_seed(MULTIHIT_SEEDS["roll"])
         game.emu.step(1)
     return "the turn did not end"
+
+
+# Seeds for the whole-turn multi-hit case: a 2-hit count, no crit and damage
+# roll 3, written before each command in the emulator and replayed as a tape
+# by the simulator.
+MULTIHIT_SEEDS = {
+    "count": seed_for(lambda r: r & 3 == 0, 0x1111),
+    "crit": seed_for(lambda r: r % 16 != 0, 0x2222),
+    "roll": seed_for(lambda r: r % 16 == 3, 0x3333),
+}
 
 
 def contact_seed(contact: tuple[int, int | None]) -> int:
@@ -1467,6 +1697,11 @@ def sim_turn(spec: dict, player: sim.Mon, enemy: sim.Mon, *, damage: int | None 
     max HP in the simulator only."""
     spec = {**spec, **change}
     player, enemy = copy.deepcopy(player), copy.deepcopy(enemy)
+    if "enemy_item" in change:
+        enemy.held_item = sim.ITEM_ID[change["enemy_item"]] if change["enemy_item"] else 0
+    if "sim_move" in spec:
+        player.moves[0] = MOVE_ID[spec["sim_move"]]
+        player.pp[0] = MOVES[player.moves[0]]["pp"]
     if "max_hp" in change:
         player.stats["max_hp"] = change["max_hp"]
     if "enemy_species" in spec:
@@ -1478,6 +1713,17 @@ def sim_turn(spec: dict, player: sim.Mon, enemy: sim.Mon, *, damage: int | None 
     battle.active[0].status1 = spec.get("status", 0)
     battle.active[1].status1 = spec.get("enemy_status", 0)
     battle.active[0].status2 = spec.get("status2", 0)
+    if "multihit" in spec:
+        battle.rng = TapeRng([
+            command_draw(MULTIHIT_SEEDS["count"]),
+            command_draw(MULTIHIT_SEEDS["crit"]),
+            command_draw(MULTIHIT_SEEDS["roll"]),
+            command_draw(MULTIHIT_SEEDS["crit"]),
+            command_draw(MULTIHIT_SEEDS["roll"]),
+            0,  # seteffectwithchance
+            0,  # gRandomTurnNumber after the turn
+            0,  # the opponent's move choice for the next turn
+        ])
     battle._accuracy_hits = lambda attacker, target, move: True  # forced in the emulator too
     if "contact" in spec:  # the player's moveend draws come from the emulator's forced seed
         real_effect = battle._on_damage_effect
@@ -1499,7 +1745,9 @@ def sim_turn(spec: dict, player: sim.Mon, enemy: sim.Mon, *, damage: int | None 
     finally:
         sim.damage_stages = real_stages
     return turn_view([bm.status1 for bm in battle.active], [bm.status2 for bm in battle.active],
-                     [bm.mon.hp for bm in battle.active], spec)
+                     [bm.mon.hp for bm in battle.active], spec,
+                     [bm.flash_fire for bm in battle.active],
+                     [(battle.mud_sport[i], battle.water_sport[i]) for i in (0, 1)])
 
 
 # Red controls for the whole-turn cases: the simulator with one mechanic
@@ -1527,6 +1775,17 @@ TURN_CONTROLS = {
     "Static vs a Synchronize attacker: passed back to the foe": {"ability": None},
     "Effect Spore: & 3 == 1 puts the attacker to sleep": {"enemy_ability": None},
     "Effect Spore: & 3 == 3 (burn) becomes paralysis": {"enemy_ability": ABILITY["FLAME_BODY"]},
+    "Oran Berry heals 10 at half HP or less at the end of turn": {"enemy_item": None},
+    "Sitrus Berry heals 30, capped at max HP": {"enemy_item": None},
+    "Rawst Berry cures burn at the end of turn (no burn damage)": {"enemy_item": None},
+    "Oran Berry heals before the poison damage of the same turn": {"enemy_item": None},
+    "Aspear Berry cures freeze at the move's end (before the foe acts)":
+        {"enemy_status": PSN, "enemy_item": None},
+    "Flash Fire absorbs Ember and sets its flag": {"enemy_ability": None},
+    "Foresight sets the target's identified bit": {"sim_move": "HARDEN"},
+    "Fury Attack hits twice (forced draws)": {"sim_move": "HARDEN"},
+    "Water Sport sets the water sport flag": {"sim_move": "HARDEN"},
+    "Mud Sport sets the mud sport flag": {"sim_move": "HARDEN"},
 }
 
 
@@ -1886,6 +2145,8 @@ CHECKS = {
     "trainer_ai_matches_emulator": lambda game, rom: check_trainer_ai(game),
     "status_matches_emulator": lambda game, rom: check_status(game),
     "status_turns_match_emulator": lambda game, rom: check_status_turns(game),
+    "focus_band_matches_emulator": lambda game, rom: check_focus_band(game),
+    "multihit_matches_emulator": lambda game, rom: check_multihit(game),
 }
 
 
