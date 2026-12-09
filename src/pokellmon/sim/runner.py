@@ -61,6 +61,12 @@ RUNNER_EXCEPTION = "error: runner exception"
 # play_world's default cap on runner steps.
 PLAY_STEPS = 1500
 STUCK = "no label scores above staying put"
+# A target-serving call that comes back with the same error this many times
+# is reported blocked instead of tried again. Two: one refusal can follow a
+# partial walk that revealed a window (the next try may see a route), while
+# the same refusal twice means the known tiles did not change; the harness's
+# own related-failure rule also uses two (runner.py:1410).
+NAV_RETRY_LIMIT = 2
 
 _real_read_state = _state.read_state
 
@@ -246,6 +252,32 @@ class ScriptedExecutor(LLMPolicy):
         return {"note": None, "objective": None, "objective_error": "",
                 "target": spec, "queued": [], "said": ""}
 
+    def _repeated_navigation_error(self, call: ToolCall) -> str:
+        """The error text when ``call`` failed the same way NAV_RETRY_LIMIT
+        times among the recent tool results, else "".
+
+        Only the result text the executor was shown is read (the runner's
+        recent calls), never map data. With seen-only navigation on, a
+        refusal that repeats is final until new tiles are seen: reporting it
+        as blocked is what a live model executor does, so the planner is
+        re-asked with the target_blocked trigger instead of retrying to
+        expiry. With enforce_seen off the old routes are kept unchanged.
+        """
+        runner = self.runner
+        nav = getattr(runner, "nav", None) if runner is not None else None
+        if runner is None or not getattr(nav, "enforce_seen", False):
+            return ""
+        wanted = call.render()
+        results = [str(item.get("result") or "")
+                   for item in getattr(runner, "recent_calls", [])
+                   if not item.get("auto") and item.get("call") == wanted]
+        if len(results) < NAV_RETRY_LIMIT:
+            return ""
+        last = results[-NAV_RETRY_LIMIT:]
+        if not last[-1].startswith("error:") or len(set(last)) != 1:
+            return ""
+        return last[-1]
+
     def act(self, obs) -> ToolCall:
         situation = obs.situation
         if situation == "free":
@@ -254,7 +286,12 @@ class ScriptedExecutor(LLMPolicy):
                     or target.state != "open"):
                 raise StopIteration
             tool = "talk_to" if target.kind in TALKED_KINDS else "go_to"
-            return ToolCall(tool, [self.label])
+            call = ToolCall(tool, [self.label])
+            error = self._repeated_navigation_error(call)
+            if error:
+                return ToolCall("target_blocked",
+                                [error.removeprefix("error: ")[:80]])
+            return call
         if situation == "choice":
             shown = read_state(self.runner.emu).get("text") or ""
             nickname = "nickname" in shown.lower()
@@ -481,11 +518,18 @@ class WorldPlanner(ScriptedExecutor):
         quest = game.world.quest
         stay = -(1.0 + quest.distance(quest.node(
             game.key, (game.x, game.y), game.quest_flags)))
-        best = max(scores.values(), default=stay)
+        # A label the harness reported blocked (target_blocked) is not named
+        # again in this map visit: the same veto a model's prompt shows. The
+        # oracle that ignored it kept re-targeting one unreachable door to
+        # the decision cap.
+        blocked = set(getattr(self, "failed_targets", set()) or ())
+        allowed = {label: score for label, score in scores.items()
+                   if label not in blocked}
+        best = max(allowed.values(), default=stay)
         if best <= stay:
             self.unresolved = STUCK
             raise StopIteration
-        self.label = min(label for label, score in scores.items()
+        self.label = min(label for label, score in allowed.items()
                          if score == best)
         self.forced = False
         return super().plan(obs)

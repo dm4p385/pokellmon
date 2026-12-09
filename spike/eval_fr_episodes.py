@@ -47,7 +47,7 @@ from pokellmon.oracle import latest_text, rule_battle  # noqa: E402
 from pokellmon.output import (ToolCall, validate_planner_reply)  # noqa: E402
 from pokellmon.runner import Runner, RunConfig  # noqa: E402
 from pokellmon.state import read_state  # noqa: E402
-from eval_decisions import ARMS  # noqa: E402
+from eval_decisions import ARMS, ask  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
@@ -151,14 +151,8 @@ class ModelArm:
         self.call = ARMS[name][0]
 
     def reply(self, prompt, obs, policy, mask) -> str:
-        error = None
-        for _ in range(2):  # a provider error is retried, never scored
-            try:
-                return self.call(prompt, "planner", ARMS[self.name][1])
-            except Exception as exc:  # noqa: BLE001 - recorded, not fatal
-                error = exc
-                time.sleep(5)
-        raise RuntimeError(f"{self.name}: {error}")
+        # A provider error is retried with the shared backoff, never scored.
+        return ask(self.name, prompt, "planner", ARMS[self.name][1])
 
 
 def make_arm(name: str, key: str):
@@ -492,6 +486,9 @@ def report(arms: list[str]) -> None:
         print(f"  invalid replies  {invalid}/{calls}"
               f"  ({invalid / calls:.1%})" if calls else "  invalid replies  -")
         print(f"  stop causes      {dict(stops)}")
+        provider = [e for e in dropped if "ProviderFailed" in (e["error"] or "")]
+        print(f"  provider errors  {len(provider)} episodes dropped unscored"
+              if provider else "  provider errors  0")
         if dropped:
             print(f"  dropped          {[(e['episode'], e['error'][:60]) for e in dropped]}")
         for variant in VARIANTS:

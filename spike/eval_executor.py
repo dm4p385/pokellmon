@@ -752,9 +752,10 @@ def run(arm: str, samples: int, workers: int) -> None:
         elif arm == "scripted":
             reply = record["call"]
         else:
+            from provider_retry import retry
             call, thinking = ARMS[arm]
             try:
-                reply = call(record["prompt"], "executor", thinking)
+                reply = retry(call, record["prompt"], "executor", thinking)
             except Exception as exc:  # noqa: BLE001 - recorded, not fatal
                 error = str(exc)[:300]
         return {"id": record["id"], "arm": arm, "sample": sample,
@@ -859,8 +860,10 @@ def report() -> None:
         for arm in arms:
             rows = [row for row in results[arm] if row["id"] in prompts]
             accepted = sum(row.get("accepted") for row in rows) / max(1, len(rows))
+            errors = sum(bool(row.get("error")) for row in rows)
             print(f"{arm}: accepted {accepted:.1%}, "
-                  f"progress {sum(row.get('progress') for row in rows) / max(1, len(rows)):.1%}")
+                  f"progress {sum(row.get('progress') for row in rows) / max(1, len(rows)):.1%}, "
+                  f"provider errors {errors}/{len(rows)}")
 
 
 def main() -> None:

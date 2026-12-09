@@ -318,8 +318,18 @@ ARMS = {"qwen": (qwen, False), "qwen_think": (qwen, True),
         "deepseek": (deepseek, True), "subq": (subq, True)}
 
 
+def ask(arm: str, prompt: str, role: str, thinking: bool | None = None,
+        on_error=None) -> str:
+    """One arm reply with provider errors retried (provider_retry)."""
+    from provider_retry import retry
+    call, default_thinking = ARMS[arm]
+    return retry(call, prompt, role,
+                 default_thinking if thinking is None else thinking,
+                 on_error=on_error)
+
+
 def run(arm: str, variant: str, samples: int, workers: int) -> None:
-    call, thinking = ARMS[arm]
+    _, thinking = ARMS[arm]
     points = [json.loads(line) for line in DECISIONS.read_text().splitlines()]
     path = OUT / f"results_{arm}_{variant}.jsonl"
     done = Counter()
@@ -333,7 +343,7 @@ def run(arm: str, variant: str, samples: int, workers: int) -> None:
         prompt = point["prompt"] if variant == "logged" else facts(point["prompt"])
         started = time.monotonic()
         try:
-            reply = call(prompt, point["role"], thinking)
+            reply = ask(arm, prompt, point["role"], thinking)
             error = ""
         except Exception as exc:  # noqa: BLE001 - recorded, not fatal
             reply, error = "", str(exc)[:300]

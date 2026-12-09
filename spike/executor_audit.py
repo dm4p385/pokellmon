@@ -27,6 +27,7 @@ from pokellmon.sim.battle import Refused  # noqa: E402
 
 ORIG_STEP = SimNav._step
 ORIG_ACT = WorldPlanner.act
+ORIG_PLAN = WorldPlanner.plan
 
 
 def seen_bfs(nav, state, goals):
@@ -70,6 +71,7 @@ def play(seed: int, gates: bool, limit: int = 1500) -> dict:
         nav = sim.harness.nav
         unseen_steps = []
         only_unseen = []
+        planner_triggers = []
         checked = 0
 
         def step(self, direction):
@@ -116,8 +118,15 @@ def play(seed: int, gates: bool, limit: int = 1500) -> dict:
                                         "goals": sorted(full)[:3]})
             return ORIG_ACT(self, obs)
 
+        def plan(self, obs):
+            # The trigger the harness passes the planner, recorded even when
+            # the planner then ends the episode (no row is written then).
+            planner_triggers.append(self.planner_trigger)
+            return ORIG_PLAN(self, obs)
+
         SimNav._step = step
         WorldPlanner.act = act
+        WorldPlanner.plan = plan
         stop = ""
         try:
             try:
@@ -134,10 +143,12 @@ def play(seed: int, gates: bool, limit: int = 1500) -> dict:
         finally:
             SimNav._step = ORIG_STEP
             WorldPlanner.act = ORIG_ACT
+            WorldPlanner.plan = ORIG_PLAN
         return {"seed": seed, "gates": gates, "stop": stop,
                 "steps": sim.harness.step,
                 "unseen_steps": unseen_steps, "only_unseen": only_unseen,
-                "checked": checked}
+                "checked": checked, "rows": sim.harness.rows,
+                "planner_triggers": planner_triggers}
     finally:
         unregister(world)
 
