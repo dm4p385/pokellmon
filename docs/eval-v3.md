@@ -343,7 +343,7 @@ unfair to every LLM arm. No threshold changes.
   (`eval_battle_whole.open_runner(..., battle_stall=False)`), so a battle
   ends only on a win, a loss, a run, a catch or a refusal.
 - Battles that ended on the stall replan are archived
-  (`states/eval/battle_whole/results_qwen_stalled.jsonl`) and replayed: the
+  (`states/eval/battle_whole/stalled_qwen.jsonl`) and replayed: the
   stored decisions replay deterministically and the model is asked from the
   first decision after the old stop. Battles that ended any other way are
   unaffected (the trigger never fired in them) and are kept.
