@@ -790,6 +790,10 @@ class SimGame:
         self.action_cursor = (0, 0)
         self.move_cursor = 0
         self.battle_person = None
+        # The start of the battle in progress (sim.battle_start.BattleStart):
+        # bookkeeping for a search that must replay the battle; no mechanic
+        # reads it.
+        self.battle_start = None
         # The yes/no box ("Use next POKéMON?", the SHIFT question) and the
         # in-battle party screen (sim.screens): the box's cursor, the
         # screen, gBattlePartyCurrentOrder (None when it was not measured),
@@ -1917,7 +1921,9 @@ class SimGame:
         (battle_setup.c Task_BattleStart -> ClearPoisonStepCounter). A
         refusal ends the episode."""
         from .battle import Refused
+        from .battle_start import BattleStart
         bag = {slot["item"]: slot["quantity"] for slot in self.bag["items"]}
+        start = BattleStart.capture(self, bag)
         self.battles += 1
         self.poison_steps = 0
         try:
@@ -1925,6 +1931,8 @@ class SimGame:
         except Refused as exc:
             raise SimUnsupported(f"battle: {exc}") from exc
         self.battle = battle
+        start.finish(battle)
+        self.battle_start = start
         self.battle_outcome = 0
         self.battle_lines = list(battle.opening_lines)
         self.battle_ui = "text"
@@ -2181,6 +2189,8 @@ class SimGame:
             self.battle_lines = self.battle.act(choice)
         except Refused as exc:
             raise SimUnsupported(f"battle: {exc}") from exc
+        if self.battle_start is not None:
+            self.battle_start.prefix.append(choice)
         self._sync_party()  # HP, PP and exp reach gPlayerParty in battle
         self.battle_ui = "text"
         self.battle_page, self.battle_pages = None, []

@@ -60,12 +60,14 @@ from sim_key import (Key, acceptable, hindsight_acceptable,  # noqa: E402
                      quest_progress, stem_prompt)
 
 from pokellmon.output import ToolCall  # noqa: E402
+from pokellmon.oracle import rule_battle  # noqa: E402
 from pokellmon.sim.battle import Refused  # noqa: E402
 from pokellmon.sim.game import SimEpisodeEnd, SimGame, SimUnsupported  # noqa: E402
 from pokellmon.sim.quest import BADGE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.runner import (ScriptedExecutor, SimRunner,  # noqa: E402
-                                  SnapshotInBattle, sim_config)
+                                  SnapshotInBattle, battle_player_name,
+                                  sim_config)
 from pokellmon.sim.worldgen import (generate_world, register,  # noqa: E402
                                     training_seeds, unregister)
 
@@ -216,13 +218,16 @@ def world_setting(seed: int) -> bool:
 def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
               out_dir: Path = WORLDS, log=print,
               key_decisions: bool = True, teacher_class: type = Teacher,
-              game_kwargs: dict | None = None) -> dict:
+              game_kwargs: dict | None = None,
+              battle_player=None) -> dict:
     """Play one world; write its decisions and summary to out_dir/seed.jsonl.
 
     ``teacher_class`` lets an eval swap the planner's reply source (it must
     subclass ``Teacher``); the default is the training path's own.
     ``game_kwargs`` are extra ``SimGame`` options (an eval's simulator
-    settings); the training path passes none.
+    settings); the training path passes none. ``battle_player`` is the
+    callable that plays battle menus (default ``oracle.rule_battle``); its
+    name is recorded in the world summary.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     final = out_dir / f"{seed}.jsonl"
@@ -236,6 +241,7 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
     try:
         game = SimGame(world, Rng(world.seed), **(game_kwargs or {}))
         teacher = teacher_class(game, call)
+        teacher.battle_player = battle_player or rule_battle
         sim = SimRunner(game, policy=teacher, config=sim_config(MAX_STEPS))
         sim.start()
         harness = sim.harness
@@ -300,6 +306,7 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
             stop = f"provider error: {exc}"
         summary = {"kind": "world", "seed": seed, "battle_gates": gates,
                    "first_stage_starter": True, "stop": stop, "steps": harness.step,
+                   "battle_player": battle_player_name(teacher.battle_player),
                    "decisions": counts["decisions"],
                    "battles": game.battles,
                    "quest_flags": sorted(game.quest_flags),

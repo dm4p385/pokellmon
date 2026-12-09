@@ -32,6 +32,13 @@ through the HP tie-break, only through the wins test.
     judge(actions, draws_by_action)                        # eval v3's E1 rules
     play_solver(scenario, ...) / play_policy(scenario, ...) # whole battles
 
+An episode can use the solver as its battle player: ``live_choice(battle,
+start)`` values a live menu from the battle's ``BattleStart`` record (the
+factory plus the choices so far), under the named ``FAST_CONFIGS`` setting (few
+paired draws, depth 1, a per-decision time cap and a per-battle budget with the
+heal rule as fallback); ``battle_call`` is that player for the harness. The
+accepted default (DRAWS, DEPTH) is unchanged.
+
     .venv/bin/python spike/battle_solver.py time [N] [DEPTH]
 """
 from __future__ import annotations
@@ -52,6 +59,7 @@ from gen_sft_battle import (KEY_DRAWS, action_id, build_battle, key_margin,  # n
                             key_offsets, make_scenario, rule_choice)
 
 from pokellmon.data import MOVES, SPECIES, type_multiplier  # noqa: E402
+from pokellmon.output import ToolCall  # noqa: E402
 from pokellmon.sim import battle as sim  # noqa: E402
 from pokellmon.sim.game import SimUnsupported  # noqa: E402
 
@@ -65,6 +73,27 @@ DEPTH = 2               # player decisions expanded, the root action included
 MAX_TURNS = 400         # acts in one draw before it is unfinished
 MAX_PROMPT_STEPS = 60   # send-out / shift answers before a draw is abandoned
 WIN_OUTCOMES = ("won", "caught")
+
+# A named fast setting for use inside an episode (docs/whiteout-diagnosis.md):
+# fewer paired offsets, one player decision expanded, a per-decision time cap
+# after which the caller falls back to the heal rule, and a shorter per-draw
+# turn cap so one long draw cannot dominate. The accepted default above
+# (DRAWS, DEPTH) is unchanged; solve_battle's defaults still read them.
+FAST_CONFIGS = {
+    "fast": {"draws": 10, "depth": 1, "policies": ("greedy", "heal"),
+             "time_cap": 0.3, "battle_cap": 30.0, "max_turns": 150},
+}
+# Counters of the in-episode player's last runs (a spike tool reads them to
+# report how often the deadline cut a decision).
+LIVE_STATS = {"calls": 0, "timeouts": 0, "cached": 0, "different": 0,
+              "seconds": 0.0}
+# The actions the harness can actually carry out inside an episode: the
+# battle BAG screen is not ported, so an item can never be played there.
+HARNESS_ACTIONS = ("fight", "switch", "run")
+
+
+class SolverTimeout(Exception):
+    """The deadline passed; the caller falls back to the heal rule."""
 
 # The fixed portfolio of leaf policies.
 PORTFOLIO = ("greedy", "heal", "status", "setup")
@@ -592,13 +621,18 @@ def _node(factory, prefix, offset: int, path: tuple, depth_left: int,
 
 def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
                  depth: int = DEPTH, policies=PORTFOLIO,
-                 offsets=None, workers: int = 1) -> dict:
+                 offsets=None, workers: int = 1,
+                 deadline: float | None = None,
+                 max_turns: int = MAX_TURNS) -> dict:
     """Value every offered action of the state at ``prefix``.
 
     Returns ``unsupported`` when the prefix cannot be replayed, or when some
     offered action has no finishable draw at all.  Otherwise ``draws`` maps
     each action (key v2's spelling) to its N draws and ``judge``'s fields
-    (scores, rank, best, wrong, informative) rank them.
+    (scores, rank, best, wrong, informative) rank them.  ``deadline`` (a
+    ``time.monotonic`` instant) raises ``SolverTimeout`` between offsets
+    instead of finishing: the partial draws are discarded.  ``max_turns`` is
+    the act cap of one draw.
     """
     offsets = tuple(key_offsets(draws)) if offsets is None else tuple(offsets)
     policies = tuple(policies)
@@ -612,20 +646,28 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
     if not raw:
         return {"unsupported": "the battle waits on nothing"}
     ctx = _Ctx(hp_at_decision=[mon.hp for mon in root.battle.party],
-               policies=policies)
+               policies=policies, max_turns=max_turns)
+
+    def expire() -> None:
+        if deadline is not None and time.monotonic() > deadline:
+            raise SolverTimeout("the decision's time cap passed")
+
     names = [action_id(choice) for choice in raw]
     taken: dict[str, list[dict]] = {}
     if depth <= 0:
         # Depth 0 expands no decision: every action gets the same draws (the
         # portfolio on the state itself), so only the menu order decides.
-        rows = [_portfolio(battle_factory, prefix, offset, (), ctx)
-                for offset in offsets]
+        rows = []
+        for offset in offsets:
+            expire()
+            rows.append(_portfolio(battle_factory, prefix, offset, (), ctx))
         taken = {name: list(rows) for name in names}
         judged = judge(names, taken)
         return {"draws": len(offsets), "depth": depth,
                 "policies": list(policies), "actions": names,
                 **judged, "draws_by_action": taken}
     for choice, name in zip(raw, names):
+        expire()
         if workers > 1 and offsets:
             chunk = max(1, len(offsets) // workers)
             pieces = [offsets[i:i + chunk] for i in range(0, len(offsets), chunk)]
@@ -635,8 +677,11 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
                                     (choice,)) for piece in pieces]
                 rows = [draw for job in jobs for draw in job.result()]
         else:
-            rows = [_node(battle_factory, prefix, offset, (choice,), depth - 1,
-                          ctx) for offset in offsets]
+            rows = []
+            for offset in offsets:
+                expire()
+                rows.append(_node(battle_factory, prefix, offset, (choice,),
+                                  depth - 1, ctx))
         errors = [row for row in rows if row.get("error")]
         if len(errors) == len(rows):
             return {"unsupported": f"{name}: {errors[0]['error']}"}
@@ -688,17 +733,17 @@ def _finish_draw(walk: _Walk, ctx: _Ctx) -> dict:
 
 def play_policy(scenario: dict, policy: str = "heal", draws: int = DRAWS,
                 depth: int = DEPTH, max_decisions: int = 40,
-                record: list | None = None) -> dict:
+                record: list | None = None, policies=PORTFOLIO) -> dict:
     """Play a whole battle with one arm and return its metrics.
 
     ``policy`` is a portfolio name (a fixed policy at every decision),
     ``"random"`` (uniform over the offered actions at every menu, seeded by
     the scenario) or ``"solver"`` (the solver's best action at every menu
-    decision).  The battle is the scenario's own; metrics: outcome, whether
-    it won, the fought-HP fraction (mons ever on the field, final HP over HP
-    at the start, capped at 1), items used and turns.  ``record`` (solver
-    only) collects each menu decision: index, the prefix before it, the
-    solver's action and the rule's.
+    decision, over ``policies``).  The battle is the scenario's own; metrics:
+    outcome, whether it won, the fought-HP fraction (mons ever on the field,
+    final HP over HP at the start, capped at 1), items used and turns.
+    ``record`` (solver only) collects each menu decision: index, the prefix
+    before it, the solver's action and the rule's.
     """
     battle = build_battle(scenario)
     hp_at_start = [mon.hp for mon in battle.party]
@@ -717,7 +762,7 @@ def play_policy(scenario: dict, policy: str = "heal", draws: int = DRAWS,
             if (policy == "solver" and decisions < max_decisions
                     and _is_menu(battle)):
                 result = solve_state(scenario, prefix, draws=draws,
-                                     depth=depth)
+                                     depth=depth, policies=policies)
                 if "best" not in result:
                     choice = rule_choice(battle)  # unsupported: the rule
                     unsupported += 1
@@ -756,6 +801,121 @@ def play_policy(scenario: dict, policy: str = "heal", draws: int = DRAWS,
             min(1.0, hp / base) if base else 0.0, "items": walk.items,
             "turns": walk.acts, "decisions": decisions,
             "unsupported": unsupported, "error": error}
+
+
+# -- in-episode battle player -------------------------------------------------
+
+def choice_call(choice: str | None, battle) -> ToolCall | None:
+    """A Battle choice string as the harness tool call that makes it."""
+    if not choice:
+        return None
+    kind, _, rest = choice.partition(":")
+    if kind == "fight":
+        return ToolCall("fight", [1 if rest == "struggle" else int(rest) + 1])
+    if kind == "item":
+        name, _, target = rest.partition(":")
+        if target and int(target) != battle.active_index[0]:
+            return ToolCall("use_item", [name, int(target) + 1])
+        return ToolCall("use_item", [name])
+    if kind == "switch":
+        return ToolCall("switch", [int(rest) + 1])
+    if kind == "run":
+        return ToolCall("run", [])
+    return None
+
+
+def game_of(policy):
+    """The SimGame behind a harness policy (ScriptedExecutor or Teacher)."""
+    game = getattr(policy, "game", None)
+    if game is None:
+        runner = getattr(policy, "runner", None)
+        game = getattr(getattr(runner, "emu", None), "sim_game", None)
+    return game
+
+
+def live_choice(battle, start, config: str = "fast",
+                allowed: tuple = HARNESS_ACTIONS,
+                policies=PORTFOLIO) -> str | None:
+    """The solver's best allowed action at a live battle menu, or None.
+
+    ``start`` is the battle's ``BattleStart`` (sim.battle_start): the factory
+    plus the choices so far replay the battle exactly.  The decision is
+    cached on it by prefix and settings.  None means: not a menu, the replay
+    does not match the live choices, no action is allowed, or the deadline
+    passed (``FAST_CONFIGS[config]["time_cap"]``).
+    """
+    settings = FAST_CONFIGS[config]
+    if battle is None or start is None:
+        return None
+    cache = start.__dict__.setdefault("solver_cache", {})
+    key = (tuple(start.prefix), config, tuple(allowed), tuple(policies),
+           settings["draws"], settings["depth"], settings["max_turns"])
+    if key in cache:
+        action = cache[key]
+        LIVE_STATS["cached"] += 1
+    else:
+        spent = start.__dict__.setdefault("solver_seconds", 0.0)
+        if spent >= settings.get("battle_cap", float("inf")):
+            return None
+        LIVE_STATS["calls"] += 1
+        started = time.monotonic()
+        try:
+            cap = settings["time_cap"]
+            result = solve_battle(
+                start.factory, tuple(start.prefix), draws=settings["draws"],
+                depth=settings["depth"],
+                policies=settings.get("policies", PORTFOLIO),
+                deadline=None if cap is None else time.monotonic() + cap,
+                max_turns=settings["max_turns"])
+        except SolverTimeout:
+            LIVE_STATS["timeouts"] += 1
+            return None
+        finally:
+            elapsed = time.monotonic() - started
+            LIVE_STATS["seconds"] += elapsed
+            start.solver_seconds = spent + elapsed
+        if "best" not in result:
+            return None
+        live = {action_id(choice) for choice in battle.choices()}
+        if set(result["actions"]) != live:
+            return None
+        action = next((name for name in result["rank"]
+                       if name.split(":")[0] in allowed), None)
+        if action is None:
+            return None
+        rule = rule_choice(battle)
+        if rule is not None and action != action_id(rule):
+            LIVE_STATS["different"] += 1
+        cache[key] = action
+    return next((choice for choice in battle.choices()
+                 if action_id(choice) == action), None)
+
+
+def _battle_call(policy, obs, config: str) -> ToolCall | None:
+    if obs.situation not in ("battle_menu", "battle_moves"):
+        return None
+    game = game_of(policy)
+    battle = getattr(game, "battle", None)
+    if battle is None:
+        return None
+    choice = live_choice(battle, getattr(game, "battle_start", None),
+                         config=config)
+    if choice is None:
+        # The fallback: the heal rule, with an item replaced by the rule (the
+        # battle BAG screen is not ported inside an episode).
+        choice = _heal(battle, _PolicyState())
+        if choice is not None and choice.startswith("item:"):
+            choice = rule_choice(battle)
+    return choice_call(choice, battle)
+
+
+def battle_call(policy, obs) -> ToolCall | None:
+    """The fast solver as an in-episode battle player (the harness calls it
+    at battle menus); falls back to the heal rule on a timeout."""
+    return _battle_call(policy, obs, "fast")
+
+
+battle_call.battle_name = "solver_fast"
 
 
 # -- timing ----------------------------------------------------------------

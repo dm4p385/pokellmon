@@ -250,6 +250,42 @@ def model_run_end() -> str:
         unregister(world)
 
 
+def battle_player_setting() -> dict:
+    """A world played twice: the default battle player is the rule and is
+    recorded, a custom one is called at battle menus and recorded, one that
+    decides as the rule does gives the same trajectory, and the recorded
+    battle start replays to the same choices and party."""
+    from pokellmon.oracle import rule_battle
+    seed = next(seed for seed in range(50)
+                if play_world(generate_world(seed))["battles"])
+    default = play_world(generate_world(seed))
+    calls = []
+    exact = []
+
+    def custom(policy, obs):
+        calls.append(obs.situation)
+        if obs.situation in ("battle_menu", "battle_moves"):
+            game = policy.runner.emu.sim_game
+            replay = game.battle_start.factory()
+            for choice in game.battle_start.prefix:
+                replay.act(choice)
+            exact.append(
+                sorted(game.battle.choices()) == sorted(replay.choices())
+                and [mon.hp for mon in game.battle.party]
+                == [mon.hp for mon in replay.party])
+        return rule_battle(policy, obs)
+
+    custom.battle_name = "check-rule"
+    other = play_world(generate_world(seed), battle_player=custom)
+    same = ([row["call"] for row in default["rows"]]
+            == [row["call"] for row in other["rows"]]
+            and default["stop"] == other["stop"])
+    return {"seed": seed, "default": default["battle_player"],
+            "custom": other["battle_player"], "calls": len(calls),
+            "replay_exact": bool(exact) and all(exact),
+            "same_trajectory": same}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, default=200)
@@ -359,6 +395,13 @@ def main() -> int:
             and results.get("wild", "").startswith("ok: selected RUN"))
     ok &= good
     print(f"{'PASS' if good else 'FAIL'} run_tool: {results}")
+
+    setting = battle_player_setting()
+    good = (setting["default"] == "rule_battle"
+            and setting["custom"] == "check-rule" and setting["calls"] > 0
+            and setting["replay_exact"] and setting["same_trajectory"])
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} battle_player_setting: {setting}")
 
     local = trajectories()
     remote = []

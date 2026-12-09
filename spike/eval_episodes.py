@@ -40,11 +40,12 @@ Arms:
   Modal endpoint and is run by the parent, not here.
 
 Battle players (``--battle``, recorded in every world line): ``rule_battle``
-(the oracle's rule, the default) or ``solver``, which loads
-``spike/battle_solver.py`` (a callable ``battle_call(policy, obs)``, or
-``solve``/``choose``) and fails clearly when that file is not in the tree.
-``--continue-after-whiteout`` is recorded in every world line and passed to
-``SimGame`` only when its constructor has that option (the whiteout
+(the oracle's rule, the default) or ``solver_fast``, the battle solver's named
+fast setting (``battle_solver.FAST_CONFIGS``: fewer paired draws, depth 1, a
+per-decision time cap with the heal rule as fallback), loaded from
+``spike/battle_solver.py`` and failing clearly when that file is not in the
+tree. ``--continue-after-whiteout`` is recorded in every world line and passed
+to ``SimGame`` only when its constructor has that option (the whiteout
 continuation port); otherwise the world line says it was requested but not
 applied.
 
@@ -87,7 +88,7 @@ from eval_decisions import ARMS, ask, first_label  # noqa: E402
 
 from pokellmon.llm import LLMPolicy  # noqa: E402
 from pokellmon.oracle import rule_battle  # noqa: E402
-from pokellmon.output import ToolCall, validate_planner_reply  # noqa: E402
+from pokellmon.output import validate_planner_reply  # noqa: E402
 from pokellmon.sim.game import SimEpisodeEnd, SimGame  # noqa: E402
 from pokellmon.sim.quest import BADGE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
@@ -111,7 +112,7 @@ KIND_RANK = {"npc": 0, "sign": 1, "door": 2, "exit": 3, "region": 4}
 # interval is the 2.5% and 97.5% quantiles of the resampled means.
 BOOTSTRAP = 10_000
 BOOTSTRAP_SEED = 0
-BATTLE_PLAYERS = ("rule_battle", "solver")
+BATTLE_PLAYERS = ("rule_battle", "solver_fast")
 SOLVER_PATH = ROOT / "spike" / "battle_solver.py"
 # The runner's refusal of a call that serves something other than the target.
 OFF_PLAN = "error: the target is "
@@ -123,20 +124,16 @@ def load_battle_player(name: str):
     """A callable ``(policy, obs) -> ToolCall | None`` for battle menus."""
     if name == "rule_battle":
         return rule_battle
-    if name == "solver":
+    if name == "solver_fast":
         if not SOLVER_PATH.exists():
             raise SystemExit(
-                f"battle player 'solver' needs {SOLVER_PATH}, which is not in "
-                "this tree; use --battle rule_battle")
+                f"battle player 'solver_fast' needs {SOLVER_PATH}, which is "
+                "not in this tree; use --battle rule_battle")
         spec = importlib.util.spec_from_file_location("battle_solver",
                                                       SOLVER_PATH)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for attribute in ("battle_call", "solve", "choose"):
-            if hasattr(module, attribute):
-                return getattr(module, attribute)
-        raise SystemExit(f"{SOLVER_PATH} defines none of battle_call, solve, "
-                         "choose")
+        return module.battle_call
     raise SystemExit(f"unknown battle player {name!r}: "
                      f"{', '.join(BATTLE_PLAYERS)}")
 
@@ -163,7 +160,6 @@ class Arm:
 
     name = ""
     teacher: "EpisodeTeacher | None" = None
-    battle_player = rule_battle
 
     def prepare(self, teacher: "EpisodeTeacher") -> None:
         """Set up this decision's replies; called once per planner call."""
@@ -402,12 +398,7 @@ class EpisodeTeacher(gen.Teacher):
         return LLMPolicy.plan(self, obs)
 
     def act(self, obs):
-        player = getattr(self.arm, "battle_player", None)
-        if player is not None and obs.situation in ("battle_menu",
-                                                    "battle_moves"):
-            call = player(self, obs) or ToolCall("fight", [1])
-        else:
-            call = super().act(obs)
+        call = super().act(obs)
         if obs.situation == "choice" and call.name == "choose" and call.args:
             self.choices[str(call.args[0]).lower()] += 1
         return call
@@ -548,14 +539,15 @@ def play_one(arm: Arm, seed: int, out_dir: Path = OUT,
     final = folder / f"{seed}.jsonl"
     if final.exists():
         return {"seed": seed, "stop": "kept (file exists)"}
-    arm.battle_player = load_battle_player(battle_player)
     game_kwargs, applied = sim_options(continue_after_whiteout)
     staging = Path(tempfile.mkdtemp(prefix=f"e3_{arm.name}_{seed}_"))
     try:
         summary = gen.play_seed(seed, call=arm, max_decisions=max_decisions,
                                 out_dir=staging, log=log, key_decisions=False,
                                 teacher_class=EpisodeTeacher,
-                                game_kwargs=game_kwargs)
+                                game_kwargs=game_kwargs,
+                                battle_player=load_battle_player(
+                                    battle_player))
         produced = staging / f"{seed}.jsonl"
         if not produced.exists():
             # A provider failure: nothing scored, replayed on the next run.
