@@ -39,7 +39,7 @@ import gen_sft_battle as GEN  # noqa: E402
 
 CALIBRATION = ("random", "rule", "heal", "solver")
 POLICY = {"random": "random", "rule": "greedy", "heal": "heal", "solver": "solver"}
-CV = "e5-v3"  # key part of every cache entry; bump when this module's output changes
+CV = "e5-v4"  # key part of every cache entry; bump when this module's output changes
 
 ARM_LABELS = {
     "qwen": ("Qwen 3.5 9B (prompted)", "model",
@@ -595,9 +595,9 @@ class E5Adapter(Adapter):
                       ("outcome", "won", "turns", "items", "invalid", "decisions", "error")]
             checks.append(self._check("fought_hp", battle["fought_hp"], rep["result"]["fought_hp"], 1e-6))
             matches, total = rep["prompt_matches"]
-            checks.append({"name": "prompt hashes (rebuilt vs recorded prompt_sha)",
-                           "recorded": f"{total} recorded", "replayed": f"{matches} match",
-                           "ok": matches == total})
+            checks.append({"name": "prompt hashes match recorded prompt_sha (informational: prompts are "
+                                   "rebuilt at HEAD)", "recorded": f"{total} recorded",
+                           "replayed": f"{matches} match", "ok": matches == total})
             checks.append({"name": "recorded decisions all consumed", "recorded": f"{len(stored)} rows",
                            "replayed": f"{rep['result']['decisions']} used", "ok": not rep["ran_out"] and
                            len(stored) >= rep["result"]["decisions"]})
@@ -625,7 +625,13 @@ class E5Adapter(Adapter):
                 recorded["flags"].append(f"duplicate battle row ({len(dup)} commits: "
                                          + ", ".join(b["commit"] for b in dup) + ")")
             commit = battle["commit"]
-        ok = all(c["ok"] for c in checks)
+        # a prompt-hash difference means the prompt text drifted since the run (the battle itself replays
+        # exactly): it is shown, per step, as a caveat and does not fail the replay
+        ok = all(c["ok"] for c in checks if not c["name"].startswith("prompt hashes"))
+        if arm not in CALIBRATION and not all(c["ok"] for c in checks if c["name"].startswith("prompt hashes")):
+            notes.append("The recorded prompt text can no longer be rebuilt byte for byte (prompt code changed "
+                         f"since commit {battle['commit']}): decisions, outcomes and states replay exactly, "
+                         "but the prompts shown are HEAD's rebuild, marked per step.")
         timeline = {"sid": self.sid, "case_id": str(seed), "arm": arm,
                     "verified": {"ok": ok, "checks": checks}, "commit": commit, "recorded": recorded,
                     "steps": rep["steps"], "notes": notes, "_decisions": rep["decisions"]}

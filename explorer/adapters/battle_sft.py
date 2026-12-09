@@ -28,7 +28,7 @@ from .base import Adapter, NotFound
 
 import gen_sft_battle as GEN  # noqa: E402
 
-CV = "sft-v2"
+CV = "sft-v7"
 
 CLAIR = {"sft_battle_solver": ROOT / "scratch" / "research" / "clair_ordinary.json",
          "sft_battle_solver_hard": ROOT / "scratch" / "research" / "clair_hard.json"}
@@ -370,27 +370,35 @@ class SftAdapter(Adapter):
         total = len(decisions)
         offered_ok = sum(1 for r in sidecar if r["offered"] == r["actions"])
         prefix_ok = sum(1 for r in sidecar if r["prefix"] == r["row"]["choices_before"])
+        res = rep["result"]
         checks = [
-            {"name": "decision steps replayed", "recorded": f"{total} rows", "replayed": f"{len(sidecar)} steps",
-             "ok": len(sidecar) == total},
+            {"name": "stored decisions found as decision steps", "recorded": f"{total} rows",
+             "replayed": f"{len(sidecar)} steps", "ok": len(sidecar) == total},
             {"name": "prompts byte-identical to the stored prompt", "recorded": f"{total}",
              "replayed": f"{ok_prompts} identical", "ok": ok_prompts == total},
+            {"name": "decision counter equals the stored `index` (unstored decisions are skipped)",
+             "recorded": f"{res['index_total']}", "replayed": f"{res['index_ok']} equal",
+             "ok": res["index_ok"] == res["index_total"] == total},
             {"name": "offered actions equal the stored `actions`", "recorded": f"{total}",
              "replayed": f"{offered_ok} equal", "ok": offered_ok == total},
             {"name": "battle prefix equals stored choices_before", "recorded": f"{total}",
              "replayed": f"{prefix_ok} equal", "ok": prefix_ok == total},
-            {"name": "replay error", "recorded": "none", "replayed": rep["result"]["error"] or "none",
-             "ok": not rep["result"]["error"]}]
+            self._stop_check(c["battle"].get("stop") or "", res)]
         last = decisions[-1] if decisions else None
         steps = len(last["replies_before"]) + 1 if last else 0
+        n_unstored = res["decisions"] - total
         recorded = {"outcome": f"{len(decisions)} labelled decisions, stopped: {c['battle'].get('stop')}",
                     "ok": None, "steps": steps, "bad_steps": 0, "flags": []}
-        notes = ["Rebuilt with gen_sft_battle.replay_prompt's own settings: the stored scenario, then the stored "
+        notes = ["Rebuilt with gen_sft_battle.replay_prompt's settings: the stored scenario, then the stored "
                  "replies fed through the harness (scripted turns included); each decision's prompt is compared "
-                 "byte for byte with the stored one.",
-                 "The label is the solver's best action; nothing here is a model's reply. The dataset labels at "
-                 f"most 8 decisions per battle (stop: {c['battle'].get('stop')}), so the battle is not played to "
-                 "its end.",
+                 "byte for byte with the stored one. The stub world behind the prompt uses worldgen version 1 "
+                 "(these sets predate version 2, which only renames the stub room).",
+                 "The label is the solver's best action; nothing here is a model's reply. The generator labels "
+                 "every menu decision (at most 8) and follows the label, but WRITES only informative ones: "
+                 f"{n_unstored} decision(s) in this replay were labelled and played but not stored (their prompt "
+                 "is rebuilt, and no solver values exist). After the last recorded reply the replay continues "
+                 "with the scripted rule's replies until the next unstored decision, the end, or a refusal "
+                 f"(recorded stop: {c['battle'].get('stop')}); the battle is never played to its end here.",
                  "screen_text is composed from the simulator's text box and HUD (no pixel renderer). Reasoning: "
                  "none (a solver label has no reasoning)."]
         for step in rep["steps"]:
@@ -399,6 +407,40 @@ class SftAdapter(Adapter):
         return {"sid": self.sid, "case_id": str(sc["seed"]), "arm": "label",
                 "verified": {"ok": all(x["ok"] for x in checks), "checks": checks}, "commit": None,
                 "recorded": recorded, "steps": rep["steps"], "notes": notes, "_decisions": sidecar}
+
+    @staticmethod
+    def _stop_check(stop: str, result: dict) -> dict:
+        """Where the replay ends against the generator's recorded stop reason.
+
+        The generator stops on: a refusal ("refused: X"), the battle ending ("battle over (n)"), the harness
+        asking its planner ("runner planner"), the decision cap, or a wall-clock cap. The replay can only
+        follow the recorded replies (plus scripted ones): if it reaches an end, that end must agree with the
+        recorded stop; if it first meets a decision whose label was not stored, the end is beyond what the
+        data holds and the check passes as 'not verifiable' (said so in the row)."""
+        end, error = result["end"], result["error"]
+        kind = end["kind"]
+        replayed = end.get("text") or kind
+        beyond = kind == "next decision not stored"
+        if stop.startswith("refused: "):
+            want = stop[len("refused: "):]
+            ok = (kind in ("refused", "error") and want in error) or beyond
+            expect = f"a refusal containing '{want}'"
+        elif stop.startswith("battle over"):
+            ok = (kind == "battle over" and f"({end.get('outcome')})" in stop) or beyond
+            expect = f"the battle over ({stop})"
+        elif stop.startswith("runner "):
+            ok = (kind == "planner" and not error) or beyond
+            expect = f"the harness's {stop.split()[1]} turn"
+        elif stop == "decision cap":
+            ok = kind == "decision cap" or beyond
+            expect = "the decision cap"
+        else:
+            ok = beyond
+            expect = f"a decision beyond the stored ones ({stop}: wall-clock, not replayable)"
+        if beyond and ok:
+            replayed += " (end not verifiable from the stored data)"
+        return {"name": f"end of the replay vs the recorded stop '{stop}'", "recorded": expect,
+                "replayed": replayed, "ok": bool(ok)}
 
     def _join(self, timeline: dict) -> None:
         """Judgements (stored solver scores + honest values) joined at request time."""

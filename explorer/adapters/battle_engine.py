@@ -614,69 +614,124 @@ def slim_solve(result: dict) -> dict:
 
 # -- SFT sets: replay_prompt with a step per harness turn ------------------------------------
 
-def replay_sft(scenario: dict, decisions: list[dict], source_file: str) -> dict:
+SFT_WORLDGEN_VERSION = 1
+CONTINUE_STEPS = 120   # scripted turns replayed after the last recorded reply
+
+
+def replay_sft(scenario: dict, decisions: list[dict], source_file: str,
+               worldgen_version: int = SFT_WORLDGEN_VERSION) -> dict:
     """Rebuild a stored SFT battle: feed the recorded replies, compare each
-    decision's prompt with the stored one byte for byte."""
+    decision's prompt with the stored one byte for byte.
+
+    How the dataset was written (gen_sft_battle.play_solver_seed): the solver
+    labels EVERY menu decision (up to 8) and the battle follows the label, but
+    only INFORMATIVE decisions are written. So ``replies_before`` holds the
+    labels of unstored decisions too, and the decision counter (``index``) skips
+    them. Those turns are rebuilt here as decisions without a stored prompt or
+    values. After the last recorded reply the replay goes on with the scripted
+    rule's replies (what the generator did on non-decision turns) until the next
+    decision (its label was not stored), the battle ends, or the simulator
+    refuses.
+
+    The prompt carries the stub world of ``generate_world(seed)``. The SFT
+    battle sets were written before worldgen version 2, so version 1 is what
+    reproduces their prompts byte for byte (version 2 changes only the stub
+    room's name and map: verified on both datasets)."""
     seed = scenario["seed"]
     decisions = sorted(decisions, key=lambda r: r["index"])
     replies = list(decisions[-1]["replies_before"]) + [decisions[-1]["raw"]] if decisions else []
     with LOCK:
-        world = generate_world(seed)
+        world = generate_world(seed, worldgen_version=worldgen_version)
         register(world)
         steps: list[dict] = []
         sidecar: list[dict] = []
-        checks = {"prompt_ok": 0, "prompt_total": 0, "mismatch": []}
+        checks = {"prompt_ok": 0, "prompt_total": 0, "index_ok": 0, "index_total": 0}
         error = ""
+        cur_pos = None
+        end = {"kind": "recorded replies used up"}
         sim_runner = game = battle_ref = None
         log = None
         by_len = {len(r["replies_before"]): r for r in decisions}
+        dec_i = 0
         try:
             sim_runner, game = GEN.open_runner(scenario, world)
             battle_ref = game.battle
             with ActLog(game.battle) as log:
                 turn = sim_runner.next_turn()
                 previous_lines = list(battle_ref.opening_lines)
-                k = 0
-                for position, reply in enumerate(replies):
+                position = 0
+                while True:
+                    cur_pos = position
+                    continuing = position >= len(replies)
+                    if continuing and position - len(replies) >= CONTINUE_STEPS:
+                        end = {"kind": "step limit", "text": f"replay stopped after {CONTINUE_STEPS} scripted turns"}
+                        break
                     if turn["kind"] != "executor":
-                        error = f"turn {turn['kind']} before reply {position}"
+                        end = {"kind": "planner" if turn["kind"] == "planner" else turn["kind"],
+                               "text": f"the harness handed the turn to its {turn['kind']}"}
+                        if not continuing:
+                            error = f"turn {turn['kind']} before reply {position}"
                         break
                     st = game.state()
                     situation = st["situation"]
                     decision = GEN.normal_decision(game, situation)
+                    row = by_len.get(position) if not continuing else None
+                    if continuing and decision:
+                        end = {"kind": "next decision not stored",
+                               "text": "the next decision's label was not stored (it was not informative, or "
+                                       "the cap was reached), so the replay cannot go on"}
+                        break
                     n_calls = len(log.calls)
                     prefix = log.choices[:]
                     page = _page_text(game)
                     kind = "party" if situation == "party_menu" else "menu"
                     screen = screen_text(game.battle, st, scenario, page, kind)
                     state_before = battle_state(game.battle, scenario, len(log.calls), previous_lines)
-                    row = by_len.get(position)
-                    if decision and row is not None:
-                        checks["prompt_total"] += 1
-                        ok = turn["prompt"] == row["prompt"]
-                        checks["prompt_ok"] += ok
-                        if not ok:
-                            checks["mismatch"].append(position)
-                        step = _step(len(steps), f"decision {k + 1}", "battle", True, row["prompt"],
-                                     None if ok else "the stored prompt is shown; the replay rendered a "
-                                     "different one at HEAD", screen,
-                                     _reply(row["raw"], row["action"], True),
-                                     "", [], state_before,
-                                     hidden_for_solver(game.battle,
-                                                       row["solver"]["draws"], row["solver"]["depth"]) +
-                                     [dict(HIDDEN_PROMPT_CONTEXT, label="Label source: prompt context")],
-                                     {"file": source_file, "rows": f"seed={seed}, kind=decision, "
-                                      f"index={row['index']}"})
-                        sidecar.append({"step": len(steps), "index": row["index"], "prefix": prefix,
-                                        "actions": row["actions"], "row": row,
-                                        "offered": [GEN.action_id(c) for c in game.battle.choices()]})
-                        k += 1
-                    elif decision:
-                        step = _step(len(steps), "unrecorded decision", "battle", True, None,
-                                     "a menu turn that has no stored decision row", screen,
-                                     _reply(reply, None, None), "", [], state_before, [],
-                                     {"file": source_file, "rows": f"seed={seed}"})
-                        checks["mismatch"].append(position)
+                    if continuing:
+                        reply = GEN.scripted_reply(game, situation)
+                    else:
+                        reply = replies[position]
+                        if (position == len(replies) - 1 and row is not None
+                                and row["raw"].split("(")[0] not in ("fight", "run", "switch")):
+                            # the generator feeds only fight/run/switch labels; an item label (no BAG
+                            # screen) continues with the rule, and the last reply is not stored
+                            reply = GEN.scripted_reply(game, situation)
+                    if decision:
+                        offered = [GEN.action_id(c) for c in game.battle.choices()]
+                        parsed = GEN.label_action(reply)
+                        if row is not None:
+                            checks["prompt_total"] += 1
+                            ok = turn["prompt"] == row["prompt"]
+                            checks["prompt_ok"] += ok
+                            checks["index_total"] += 1
+                            checks["index_ok"] += row["index"] == dec_i
+                            step = _step(len(steps), f"decision {dec_i + 1}", "battle", True, row["prompt"],
+                                         None if ok else "the stored prompt is shown; the replay rendered a "
+                                         "different one at HEAD", screen,
+                                         _reply(row["raw"], row["action"], True), "", [], state_before,
+                                         hidden_for_solver(game.battle, row["solver"]["draws"],
+                                                           row["solver"]["depth"]) +
+                                         [dict(HIDDEN_PROMPT_CONTEXT, label="Label source: prompt context")],
+                                         {"file": source_file,
+                                          "rows": f"seed={seed}, kind=decision, index={row['index']}"})
+                            if reply != row["raw"]:
+                                step["result"]["events"].append({
+                                    "type": "harness",
+                                    "text": f"the label {row['raw']} is an item (the BAG screen is not ported), so the "
+                                            f"generator carried on with the rule's move: {reply}"})
+                            sidecar.append({"step": len(steps), "index": row["index"], "prefix": prefix,
+                                            "actions": row["actions"], "row": row, "offered": offered})
+                        else:
+                            step = _step(len(steps), f"decision {dec_i + 1} (not stored)", "battle", True,
+                                         turn["prompt"],
+                                         "this decision was labelled but not informative, so the dataset did not "
+                                         "store its prompt or values: the prompt shown is the replay's rebuild",
+                                         screen, _reply(reply, parsed, True), "", [], state_before,
+                                         hidden_for_solver(game.battle, 200, 2) +
+                                         [dict(HIDDEN_PROMPT_CONTEXT, label="Label source: prompt context")],
+                                         {"file": source_file, "rows": f"seed={seed}, decision {dec_i} not stored "
+                                          "(not informative)"})
+                        dec_i += 1
                     else:
                         step = _step(len(steps),
                                      f"scripted: {situation_word(situation, game.battle)}", "scripted",
@@ -687,32 +742,42 @@ def replay_sft(scenario: dict, decisions: list[dict], source_file: str) -> dict:
                                      state_before, [], {"file": source_file, "rows": f"seed={seed}, scripted turn"})
                     steps.append(step)
                     sim_runner.apply_executor_reply(reply)
+                    position += 1
                     new_lines = [line for _, lines in log.calls[n_calls:] for line in lines]
                     if new_lines:
                         step["result"]["text"] = lines_text(new_lines)
                         previous_lines = new_lines
                     if game.battle is None:
+                        end = {"kind": "battle over", "outcome": game.battle_outcome,
+                               "text": f"battle over: {OUTCOME_WORDS.get(game.battle_outcome, 'unknown')}"}
+                        break
+                    if dec_i >= GEN.SOLVER_MAX_DECISIONS:  # the generator's own cap, checked after each reply
+                        end = {"kind": "decision cap",
+                               "text": f"decision cap: the generator labels at most {GEN.SOLVER_MAX_DECISIONS} "
+                                       "decisions per battle and stops after the last one's reply"}
                         break
                     turn = sim_runner.next_turn()
         except (SimUnsupported, SimEpisodeEnd) as exc:
             error = f"{type(exc).__name__}: {exc}"
+            end = {"kind": "refused", "text": error}
         except Exception as exc:  # noqa: BLE001
             error = f"{type(exc).__name__}: {exc}"
+            end = {"kind": "error", "text": error}
         finally:
             if sim_runner is not None:
                 sim_runner.close()
             unregister(world)
-        outcome = ("over" if game is not None and game.battle is None else "cap")
-        result = {"decisions": len([s for s in steps if s["decision"]]), "turns": len(steps),
-                  "error": error, "outcome": outcome, "prompt_ok": checks["prompt_ok"],
-                  "prompt_total": checks["prompt_total"]}
+        result = {"decisions": dec_i, "stored": len(decisions), "turns": len(steps),
+                  "error": error, "error_position": cur_pos if error else None, "n_replies": len(replies),
+                  "end": end, "prompt_ok": checks["prompt_ok"], "prompt_total": checks["prompt_total"],
+                  "index_ok": checks["index_ok"], "index_total": checks["index_total"]}
         if battle_ref is not None:
-            closing_note = ("the recorded decisions end here (decision cap): the battle is not played to "
-                            "its end in this dataset" if outcome == "cap" else
-                            f"battle over: {OUTCOME_WORDS.get(getattr(game, 'battle_outcome', 0), 'unknown')}")
             steps.append(_step(len(steps), "recording ends", "auto", False, None, "closing state: no turn follows",
-                               "", _reply(None, None, None), "", [{"type": "outcome", "text": closing_note}],
+                               "", _reply(None, None, None), "",
+                               [{"type": "outcome", "text": end.get("text", end["kind"])}],
                                battle_state(battle_ref, scenario, len(log.calls) if log else 0,
-                                            steps[-1]["result"]["text"].split("\n") if steps else []),
+                                            steps[-1]["result"]["text"].split("\n") if steps else [],
+                                            OUTCOME_WORDS.get(getattr(game, "battle_outcome", 0))
+                                            if end["kind"] == "battle over" else None),
                                [], {"file": source_file, "rows": f"seed={seed}"}))
         return {"steps": steps, "result": result, "decisions": sidecar, "checks": checks}
