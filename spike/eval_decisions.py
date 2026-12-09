@@ -37,6 +37,16 @@ OPENCODE_DIR = Path(os.environ.get("EVAL_OPENCODE_DIR", "/tmp/pokellmon_oc"))
 DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
 SUBQ = "opencode-go/subq-savant-1.4-free"  # free on OpenCode Go
 DEEPSEEK_TIMEOUT = 300
+# Off by default. OPENCODE_SERVER: an `opencode serve` URL every call goes
+# through (one shared server instead of a private one per call, which cost
+# about 2.5 s of CPU each; started in /tmp/pokellmon_oc so it reads the
+# player agent), with its password in the file OPENCODE_PASSWORD_FILE.
+# OPENCODE_HEDGE_S: a call with no reply after that many seconds gets a
+# duplicate, and the first reply wins (the slowest 10% of calls took 62% of
+# the wall time on 2026-12-10).
+OPENCODE_SERVER = os.environ.get("OPENCODE_SERVER", "")
+OPENCODE_PASSWORD_FILE = os.environ.get("OPENCODE_PASSWORD_FILE", "")
+OPENCODE_HEDGE_S = float(os.environ.get("OPENCODE_HEDGE_S", "0"))
 RUNS = ["v027_seed1", "v028_seed1", "v029_seed1_ABORTED", "v029_seed1",
         "v030_seed1_STOPPED", "v030_seed1"]
 # The run's sampling (scratch/serving/run_batch.sh -> live_llm.py).
@@ -303,19 +313,53 @@ def opencode_reply(prompt: str, model: str) -> str:
     # never spends on another one.
     (OPENCODE_DIR / "opencode.json").write_text(
         json.dumps(AGENT_CONFIG | {"small_model": model}))
+    command = ["opencode", "run", "--archived", "--agent", "player",
+               "-m", model, "--format", "json", prompt]
+    env = None
+    if OPENCODE_SERVER:
+        command[2:2] = ["--server", OPENCODE_SERVER]
+        env = os.environ | {"OPENCODE_PASSWORD":
+                            Path(OPENCODE_PASSWORD_FILE).read_text().strip()}
+    else:
+        command[2:2] = ["--standalone"]
+
     # Own process group: on a timeout, killing only the opencode launcher left
     # its child holding the pipe open, and communicate() waited forever.
-    proc = subprocess.Popen(
-        ["opencode", "run", "--standalone", "--archived", "--agent", "player",
-         "-m", model, "--format", "json", prompt],
-        cwd=OPENCODE_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=True)
-    try:
-        stdout, _ = proc.communicate(timeout=DEEPSEEK_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+    def launch() -> subprocess.Popen:
+        return subprocess.Popen(command, cwd=OPENCODE_DIR, env=env,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True,
+                                start_new_session=True)
+
+    def kill(proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         proc.communicate()
-        raise RuntimeError(f"no reply in {DEEPSEEK_TIMEOUT} s") from None
+
+    started = time.monotonic()
+    procs = [launch()]
+    stdout = None
+    while stdout is None:
+        for proc in procs:
+            if proc.poll() is not None:
+                stdout = proc.communicate()[0]
+                procs.remove(proc)
+                break
+        else:
+            waited = time.monotonic() - started
+            if waited > DEEPSEEK_TIMEOUT:
+                for proc in procs:
+                    kill(proc)
+                raise RuntimeError(f"no reply in {DEEPSEEK_TIMEOUT} s")
+            if OPENCODE_HEDGE_S and len(procs) == 1 and \
+                    waited > OPENCODE_HEDGE_S:
+                procs.append(launch())
+            time.sleep(0.2)
+    for proc in procs:
+        kill(proc)
     texts = []
     for line in stdout.splitlines():
         try:
