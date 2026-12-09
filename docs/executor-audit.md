@@ -204,3 +204,41 @@ The conformance talk replay keeps one recorded row apart
 (`TALK_NAV_DIFFERENCES`, `sim_runner_check.py`): its recorded approach stood on
 a tile that had never been seen, which the seen-only navigator refuses.
 
+## Follow-up (2026-12-09): a blocked target is reported, not retried
+
+`spike/nav_seen_only_check.py` showed episode 6008 spending 1494 of its 1500
+steps repeating one `go_to` that the seen-only navigator refuses, and the E3
+oracle fell 0.717 -> 0.603. `ScriptedExecutor.act` now reads the recent tool
+results (the result text only, never map data): when the same target call has
+failed with the same error `NAV_RETRY_LIMIT = 2` times, it returns
+`target_blocked(reason)` instead of the call, so the harness ends the target
+and re-asks the planner with the `target_blocked` trigger, as it does for a
+live model executor. Two is the harness's own related-failure count
+(`runner.py:1410`): one refusal may follow a partial walk that revealed a
+window, while the same refusal twice cannot change over unchanged seen tiles.
+The rule applies only when `enforce_seen` is on; full-map routes are
+unchanged. `WorldPlanner` and E3's `OracleArm` also stop naming a label in
+`failed_targets` (the veto a model's prompt already shows), so the planner
+acts on the trigger instead of re-targeting the same door.
+
+On the audit batch (seeds 6000-6019, both gate settings) the longest run of
+one call with the same error was 1500 before and 9 episodes were over the
+limit; after it is 2, none are over, and all 10 episodes that reach the limit
+were re-asked with `target_blocked`. The three named episodes now stop after
+2-8 steps instead of hitting the 1500-step cap. The E3 rerun
+(`states/eval/episodes_v3b`, 100 worlds, 95% bootstrap CI) is oracle 0.604
+[0.538, 0.668], explorer 0.268 [0.231, 0.304], random 0.156 [0.127, 0.186]:
+paired against `episodes_navfix`, oracle +0.000 [-0.004, +0.005], explorer
+-0.004 [-0.012, +0.000], random -0.001 [-0.004, +0.000]; against the pre-fix
+`episodes_base`, oracle -0.114 [-0.170, -0.066]. The drop is therefore the
+seen-only routes themselves, not the retries: the fix removes the wasted
+decisions, but the oracle still cannot reach a door whose route has never
+been on screen. E7's prompt set is unchanged by this (0/100 worlds differ
+when replayed; the stored set already predates the seen-only fix at 24/100),
+so E7 stays comparable on the stored prompts.
+
+Provider errors in the same evals (E3, E6, E7, planner data) now go through
+one retry rule, `spike/provider_retry.py`: six attempts waiting
+30/60/120/240/300 s, then a `ProviderFailed` that is recorded as unscored,
+never as a model mistake. The reports count them per arm.
+

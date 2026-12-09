@@ -83,7 +83,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(ROOT / "src"))
 
 import gen_sft_planner as gen  # noqa: E402
-from eval_decisions import ARMS, first_label  # noqa: E402
+from eval_decisions import ARMS, ask, first_label  # noqa: E402
 
 from pokellmon.llm import LLMPolicy  # noqa: E402
 from pokellmon.oracle import rule_battle  # noqa: E402
@@ -255,12 +255,16 @@ class OracleArm(Arm):
     name = "oracle"
 
     def plan(self, teacher: "EpisodeTeacher", obs):
-        best = max((teacher.quest_scores or {}).values(),
-                   default=teacher.quest_stay)
+        # A label the harness reported blocked is not named again in this map
+        # visit, the same veto a model's prompt shows (failed_targets).
+        blocked = set(getattr(teacher, "failed_targets", set()) or ())
+        scores = {label: score
+                  for label, score in (teacher.quest_scores or {}).items()
+                  if label not in blocked}
+        best = max(scores.values(), default=teacher.quest_stay)
         if best <= teacher.quest_stay:
             raise StopIteration
-        label = min(label for label, score in teacher.quest_scores.items()
-                    if score == best)
+        label = min(label for label, score in scores.items() if score == best)
         teacher.chats.append({
             "prompt": teacher.planner_prompt or "", "raw": f'set_target("{label}")',
             "repair": False, "name_hits": [], "seconds": 0.0})
@@ -279,7 +283,7 @@ class ModelArm(Arm):
         self.call, self.thinking = ARMS[name]
 
     def __call__(self, prompt: str, role: str, thinking: bool) -> str:
-        return self.call(prompt, role, self.thinking)
+        return ask(self.name, prompt, role, self.thinking)
 
 
 def checklist_labels(prompt: str) -> list[str]:
@@ -904,9 +908,11 @@ def arm_extras(name: str, worlds: dict[int, dict], full: bool) -> str:
     answered = Counter()
     for end in ends:
         answered.update(end.get("choices") or {})
+    provider = sum(len(end.get("provider_errors") or []) for end in ends)
     return (f"  {name}: refusals {refusals} in {refused_worlds} worlds, "
-            f"refusal stops {refusal_stops}; yes/no answered "
-            f"yes {answered.get('yes', 0)} no {answered.get('no', 0)}")
+            f"refusal stops {refusal_stops}; provider errors {provider}; "
+            f"yes/no answered yes {answered.get('yes', 0)} "
+            f"no {answered.get('no', 0)}")
 
 
 def refused_world(entry: dict) -> bool:

@@ -18,6 +18,9 @@ PASS/FAIL lines, exit 1 on any FAIL:
 - no_held_out_species: no Emerald-only species name in any message.
 - not_eval_v2: no prompt equals an eval v2 prompt (any variant) and no
   example's map is a real map.
+- provider_retry: the shared retry rule (provider_retry.retry) retries a
+  fake call that fails N times and then succeeds, waits the documented
+  backoff, and gives up with ProviderFailed after its attempts.
 - key_does_not_perturb (--play-check): one world played by a fixed planner
   with and without the key gives the same prompts and the same end.
 """
@@ -304,6 +307,42 @@ def eval_prompts() -> set[str]:
     return hashes
 
 
+def retry_check(check: Check) -> None:
+    """The shared provider retry: N failures then a success, the documented
+    waits, and a give-up after its attempts."""
+    from provider_retry import ATTEMPTS, BACKOFF, ProviderFailed, retry
+
+    failures = 3
+    calls, waits, errors = [], [], []
+
+    def flaky():
+        calls.append(len(calls))
+        if len(calls) <= failures:
+            raise RuntimeError("provider down")
+        return "reply"
+
+    result = retry(flaky, sleep=waits.append, on_error=errors.append)
+    good = (result == "reply" and len(calls) == failures + 1
+            and waits == list(BACKOFF[:failures])
+            and errors == ["RuntimeError: provider down"] * failures)
+    check.add("provider_retry", good,
+              f"{len(calls)} calls for {failures} failures, waits {waits}, "
+              f"errors {len(errors)}")
+
+    def always():
+        raise RuntimeError("still down")
+
+    tried = []
+    try:
+        retry(always, sleep=lambda _s: tried.append(1))
+    except ProviderFailed:
+        gave_up = len(tried) == ATTEMPTS - 1
+    else:
+        gave_up = False
+    check.add("provider_retry gives up", gave_up,
+              f"ProviderFailed after {len(tried) + 1} attempts")
+
+
 def play_check(check: Check) -> None:
     """The key's rollouts share the world object with the game being
     played; playing with and without them must give the same game."""
@@ -339,6 +378,7 @@ def play_check(check: Check) -> None:
 def main() -> int:
     import gen_sft_planner as gen
     check = Check()
+    retry_check(check)
     if "--play-check" in sys.argv:
         play_check(check)
     if not gen.TRAIN_ALL.exists():

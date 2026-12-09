@@ -55,6 +55,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from eval_decisions import ARMS, first_label, location  # noqa: E402
+from provider_retry import ProviderFailed, retry  # noqa: E402
 from sim_key import (Key, acceptable, hindsight_acceptable,  # noqa: E402
                      quest_progress, stem_prompt)
 
@@ -104,8 +105,8 @@ MAX_DECISIONS = int(os.environ.get("SFT_MAX_DECISIONS", 20))
 # set needs 50+ worlds, and 8 still covers the stages of a typical episode
 # (start town, routes, gate, gym), taken evenly over the episode.
 PER_WORLD_CAP = 8
-PROVIDER_ATTEMPTS = 6
-PROVIDER_BACKOFF = (5, 15, 30, 60, 120)
+# Provider errors are retried by the shared rule (provider_retry): the same
+# attempts and waits as E3, E6 and E7, and never scored as a model mistake.
 REPAIR_MARK = "\n\n== REJECTED ==\n"
 # DeepSeek reads "Pokemon FireRed" in the system block and writes FireRed
 # places and people into its notes and objectives ("head to Pewter City for
@@ -121,11 +122,6 @@ NAME_RESAMPLES = 3
 # target" trigger asks the planner again.
 NO_TARGET_STEPS = 3
 DEEPSEEK, DEEPSEEK_THINKING = ARMS[os.environ.get("SFT_TEACHER", "deepseek")]
-
-
-class ProviderFailed(BaseException):
-    """DeepSeek gave no answer after PROVIDER_ATTEMPTS: the world stops; a
-    provider error is never scored."""
 
 
 class Teacher(ScriptedExecutor):
@@ -187,20 +183,15 @@ class Teacher(ScriptedExecutor):
         return text
 
     def _ask(self, prompt: str) -> str:
-        """One DeepSeek reply; provider errors and empty replies retried."""
-        for attempt in range(PROVIDER_ATTEMPTS):
-            try:
-                text = self.call(prompt, "planner", DEEPSEEK_THINKING)
-            except Exception as exc:  # noqa: BLE001 - a provider error
-                self.provider_errors.append(str(exc)[:200])
-            else:
-                if text.strip():
-                    return text
+        """One DeepSeek reply; provider errors and empty replies retried by
+        the shared rule (provider_retry), and counted here."""
+        def note(error: str) -> None:
+            if error == "empty reply":
                 self.empty_replies += 1
-                self.provider_errors.append("empty reply")
-            if attempt < len(PROVIDER_BACKOFF):
-                time.sleep(PROVIDER_BACKOFF[attempt])
-        raise ProviderFailed(self.provider_errors[-1])
+            self.provider_errors.append(error)
+
+        return retry(self.call, prompt, "planner", DEEPSEEK_THINKING,
+                     accept=lambda text: bool(text.strip()), on_error=note)
 
     def act(self, obs):
         if obs.situation == "free":
