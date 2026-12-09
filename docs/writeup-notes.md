@@ -144,3 +144,31 @@ replies and 18% of its E3 planner replies were invalid.
   state); a rule oracle for easy cases and as a calibration arm; a new eval
   E8 (catching judgement, badge rate primary). Planned for a later training
   round, not SFT v1.
+
+## Eval gaps (open, 2026-12-10)
+
+Reviewed with the user; none is amended into eval-v3 yet.
+
+1. **E3-full never run.** Every E3 number is plain E3 (the model plans; a
+   scripted executor walks, the fast solver battles). E3-full (first 40
+   worlds, the model as planner and executor) is the only offline measure
+   of the agent as it plays live. Added to the run list (user, 2026-12-10).
+2. **E7 is 97% free movement** (388 of 400 prompts); dialogue, menus,
+   yes/no, party and items have 12.
+3. **No isolated healing / Pokemon Center eval** (only inside E3).
+4. **No catching eval** (E8 designed, after SFT v1).
+5. **Live milestones M1-M4 and cost per milestone** (the original plan's
+   headline) not measured in the v3 era; E6 (40 episodes) is the proxy.
+6. **E1-hard** named secondary in Amendment 3, not computed.
+
+## SubQ throughput (2026-12-10)
+
+Calls were not slow (median 21 s), but the tail was: p90 150 s, p99
+1,121 s, and the slowest 10% of calls held 62% of the wall time. Each call
+also started a private opencode server (`--standalone`, about 2.5 s of CPU),
+and 40 at once loaded the 10-core dev machine to a load average of 73, slowing the
+simulators and the agents' checks too. Fix (`fc5a8bd`, off by default):
+one shared `opencode serve` for every call (0.2 s of CPU per call) and
+hedging (a duplicate call after 90 s, first reply wins). Possible bias to
+note: hedging keeps the faster of two replies, which may favour shorter
+answers.
