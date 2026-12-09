@@ -221,10 +221,12 @@ class ScriptedExecutor(LLMPolicy):
     executor); ``spike/sim_runner_check.py`` checks the two agree on every
     recorded rollout. Keep them in sync."""
 
-    def __init__(self, label: str, answer: str = "yes") -> None:
+    def __init__(self, label: str, answer: str = "yes",
+                 battle_player=None) -> None:
         super().__init__("forced", "", "forced")
         self.label = label
         self.answer = answer
+        self.battle_player = battle_player or rule_battle
         self.runner: Runner | None = None
         self.forced = False
         self.refused = ""
@@ -299,7 +301,7 @@ class ScriptedExecutor(LLMPolicy):
         if situation == "naming":
             return ToolCall("type_name", [NICKNAME])
         if situation in ("battle_menu", "battle_moves"):
-            return rule_battle(self, obs) or ToolCall("fight", [1])
+            return self.battle_player(self, obs) or ToolCall("fight", [1])
         if situation == "party_menu" and self.runner is not None:
             game = getattr(self.runner.emu, "sim_game", None)
             screen = getattr(game, "screen", None) if game is not None else None
@@ -540,7 +542,14 @@ class SnapshotInBattle(SimUnsupported):
     run's ``final_ram_hash``), not a game mechanic."""
 
 
-def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
+def battle_player_name(player) -> str:
+    """The setting's name, recorded in every output that played a battle."""
+    return (getattr(player, "battle_name", None)
+            or getattr(player, "__name__", None) or repr(player))
+
+
+def play_world(world, max_steps: int = PLAY_STEPS,
+               battle_player=None) -> dict:
     """Play a generated world with ``WorldPlanner`` until the badge, the
     step cap, a whiteout or a refusal. Refusals are caught by name
     (``SimUnsupported``, ``battle.Refused``), as is ``SimEpisodeEnd``;
@@ -554,6 +563,8 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
     try:
         game = SimGame(world, Rng(world.seed))
         policy = WorldPlanner(game)
+        if battle_player is not None:
+            policy.battle_player = battle_player
         sim = SimRunner(game, policy=policy, config=sim_config(max_steps))
         sim.start()
         snapshot_in_battle = False
@@ -579,6 +590,7 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
             stop = f"refused: {exc}"
         rows = sim.harness.rows
         return {"stop": stop, "snapshot_in_battle": snapshot_in_battle,
+                "battle_player": battle_player_name(policy.battle_player),
                 "steps": sim.harness.step,
                 "battles": game.battles,
                 # gBattleOutcome: the last battle's result (1 won, 2 lost,
@@ -602,5 +614,5 @@ def play_world(world, max_steps: int = PLAY_STEPS) -> dict:
 
 __all__ = ["SimRunner", "SimEmu", "SimNav", "ScriptedExecutor",
            "BridgePolicy", "WorldPlanner", "SimUnsupported", "SimEpisodeEnd",
-           "SnapshotInBattle",
+           "SnapshotInBattle", "battle_player_name",
            "read_state", "sim_config", "play_world", "DIRS", "INTERRUPTS"]

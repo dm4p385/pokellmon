@@ -149,7 +149,7 @@ def main() -> int:
     solver_error = ""
     if not ee.SOLVER_PATH.exists():
         try:
-            ee.load_battle_player("solver")
+            ee.load_battle_player("solver_fast")
         except SystemExit as exc:
             solver_error = str(exc)
     check("settings_recorded",
