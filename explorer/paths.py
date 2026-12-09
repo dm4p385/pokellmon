@@ -18,7 +18,10 @@ for extra in (ROOT / "src", ROOT / "spike"):
 
 def rel(path: Path | str) -> str:
     """Repo-relative path for SourceRef.file."""
-    try:
-        return str(Path(path).resolve().relative_to(ROOT))
-    except ValueError:
-        return str(path)
+    p = Path(path)
+    for candidate in (p, p.resolve()):  # states/ may be a symlink to another checkout
+        try:
+            return str(candidate.relative_to(ROOT))
+        except ValueError:
+            continue
+    return str(path)
