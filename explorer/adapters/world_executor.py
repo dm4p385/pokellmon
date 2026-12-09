@@ -49,6 +49,8 @@ class ExecutorPoints(Adapter):
         self.question = cfg["question"]
         self.public = True
         self._loaded = False
+        self._loaded_sig = ""
+        self._checked = 0.0
         self.points: dict[str, dict] = {}
         self.arm_rows: dict[str, dict[str, dict]] = {}
         self.worlds: dict[int, dict] = {}
@@ -82,8 +84,16 @@ class ExecutorPoints(Adapter):
 
     # -- loading ------------------------------------------------------------------
     def _load(self) -> None:
-        if self._loaded:
+        """Load; reload when the files changed (checked every 5 s) so a source
+        still being written never serves old data."""
+        now = time.monotonic()
+        if self._loaded and now - self._checked < 5:
             return
+        sig = self._signature()
+        self._checked = now
+        if self._loaded and sig == self._loaded_sig:
+            return
+        self._loaded_sig = sig
         cfg = self.cfg
         points = {}
         for path in sorted(cfg["prompts"].glob("*.jsonl")):
@@ -206,7 +216,8 @@ class ExecutorPoints(Adapter):
         return signature(files)
 
     def summary(self) -> dict:
-        sig = self._signature()
+        self._load()
+        sig = self._loaded_sig
         if self._summary is None or self._summary.get("_sig") != sig:
             out = cache.cached((f"summary-{CV}", self.sid, sig), self._build_summary)
             self._summary = dict(out, _sig=sig)
@@ -224,9 +235,9 @@ class ExecutorPoints(Adapter):
                 "public": True, "n_cases": len(self.points), "arms": arms}
 
     def page(self) -> dict:
-        sig = self._signature()
+        self._load()
+        sig = self._loaded_sig
         if self._page is None or self._page.get("_sig") != sig:
-            self._load()
             out = cache.cached((f"page-{CV}", self.sid, sig), lambda: {
                 "summary": self.summary(), "explain": self.cfg_explain(),
                 "comparisons": self._comparisons(), "breakdowns": self._breakdowns(),

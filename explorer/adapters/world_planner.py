@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import cache, paths
 from .. import world_replay as wr
-from ..world_common import (CV, doc_section, head_commit, ref, rel, short, stat,
+from ..world_common import (CV, cached_if, read_cached, doc_section, head_commit, ref, rel, short, stat,
                             verdict, wilson)
 from ..world_data import chain_length, map_key, world_json, build_world
 from .base import Adapter, NotFound
@@ -59,6 +59,9 @@ class PlannerWorlds(Adapter):
         self.question = cfg["question"]
         self.public = True
         self._data: dict | None = None
+        self._checked = 0.0
+        self._loaded_sig = ""
+        self._unverified: dict = {}
         self._summary: dict | None = None
         self._page: dict | None = None
         self._meta: dict[int, dict] = {}
@@ -69,7 +72,14 @@ class PlannerWorlds(Adapter):
         return root / arm["dir"] if self.cfg["layout"] == "e3" else root / "worlds"
 
     def _load(self) -> dict:
-        if self._data is not None:
+        """Read the files; re-read when they changed (checked every 5 s), so a
+        still-running source (E3 SubQ, planner_subq_v3) never serves old data."""
+        now = time.monotonic()
+        if self._data is not None and now - self._checked < 5:
+            return self._data
+        sig = self._signature()
+        self._checked = now
+        if self._data is not None and sig == self._loaded_sig:
             return self._data
         data: dict[str, dict[int, dict]] = {}
         for arm in self.cfg["arms"]:
@@ -91,7 +101,7 @@ class PlannerWorlds(Adapter):
                 worlds[int(end["seed"])] = {"world": end, "decisions": decisions,
                                             "file": path}
             data[arm["id"]] = worlds
-        self._data = data
+        self._data, self._loaded_sig = data, sig
         return data
 
     def _arms(self) -> list[dict]:
@@ -200,7 +210,8 @@ class PlannerWorlds(Adapter):
                         commit=", ".join(commits) or None), lo, hi)
 
     def summary(self) -> dict:
-        sig = self._signature()
+        self._load()
+        sig = self._loaded_sig
         if self._summary is not None and self._summary.get("_sig") == sig:
             return {k: v for k, v in self._summary.items() if k != "_sig"}
         out = cache.cached((f"summary-{CV}", self.sid, sig), self._build_summary)
@@ -221,7 +232,8 @@ class PlannerWorlds(Adapter):
 
     # -- page ---------------------------------------------------------------------
     def page(self) -> dict:
-        sig = self._signature()
+        self._load()
+        sig = self._loaded_sig
         if self._page is not None and self._page.get("_sig") == sig:
             return {k: v for k, v in self._page.items() if k != "_sig"}
         page = cache.cached((f"page-{CV}", self.sid, sig), self._build_page)
@@ -441,8 +453,9 @@ class PlannerWorlds(Adapter):
         entry = self._load().get(arm, {}).get(seed)
         if entry is None:
             raise NotFound(f"arm {arm} has no episode for world {seed}")
-        return cache.cached((f"timeline-{CV}", self.sid, case_id, arm),
-                            lambda: self._build_timeline(seed, arm, entry))
+        return cached_if((f"timeline-{CV}", self.sid, case_id, arm),
+                         lambda: self._build_timeline(seed, arm, entry),
+                         keep=lambda t: t["verified"]["ok"], memory=self._unverified)
 
     def stored_replies(self, entry: dict) -> list[dict]:
         out = []
@@ -461,19 +474,27 @@ class PlannerWorlds(Adapter):
             end["decisions"] if end.get("stop") == "decision cap" else 100)
         best = None
         attempts = 0
-        for attempt in range(3):
+        log_parts = (f"battlelog-{CV}", self.sid, str(seed), arm)
+        stored = read_cached(log_parts)
+        stored_log = list(stored["calls"]) if stored and stored.get("calls") else None
+        for attempt in range(2):
             attempts += 1
+            # A verified earlier run's battle calls are fed back exactly, which
+            # makes every later rebuild deterministic (record, then replay).
             res = wr.run_planner_world(
                 seed, arm, replies=replies,
                 worldgen_version=p["worldgen_version"],
                 first_stage_starter=p["first_stage_starter"],
-                battle_name=p["battle_name"], max_decisions=max_decisions)
+                battle_name=p["battle_name"], max_decisions=max_decisions,
+                battle_log=list(stored_log) if stored_log and attempt == 0 else None,
+                uncapped=attempt == 0)
             verified = self.verify(entry, res)
             score = sum(c["ok"] for c in verified["checks"])
             if best is None or score > best[0]:
                 best = (score, res, verified)
-            if verified["ok"] or not res["battle_log"]:
-                break  # exact, or no battle: another attempt cannot differ
+            if verified["ok"] or not (res["battle_log"] and p["battle_name"] == "solver_fast"):
+                break  # exact, or no wall-clock-capped battle: another attempt cannot differ
+            stored_log = None  # a stale log that no longer fits: record afresh
         _, res, verified = best
         world = build_world(seed, battle_gates=p["battle_gates"],
                             first_stage_starter=p["first_stage_starter"],
@@ -487,18 +508,31 @@ class PlannerWorlds(Adapter):
         steps = wr.contract_steps(res["steps"], drows, world, arm=arm,
                                   hide_oracle=(arm == "oracle"),
                                   source_file=source_file)
-        if res["battle_log"]:
-            cache.cached((f"battlelog-{CV}", self.sid, str(seed), arm),
-                         lambda: {"calls": res["battle_log"]})
+        harness_steps = [raw["harness_step"] for raw in res["steps"]]
+        indexes = [st["i"] for st in steps]
+        ok_numbering = indexes == harness_steps == list(range(len(steps)))
+        verified["checks"].append({
+            "name": "step numbering equals harness steps",
+            "recorded": f"{len(harness_steps)} harness steps, first {harness_steps[:1]}, "
+                        f"last {harness_steps[-1:]}",
+            "replayed": f"{len(indexes)} Steps, first {indexes[:1]}, last {indexes[-1:]}",
+            "ok": ok_numbering})
+        verified["ok"] = verified["ok"] and ok_numbering
+        if res["battle_log"] and verified["ok"]:
+            # only a run that matched the recording may become the record
+            cache.cached(log_parts, lambda: {"calls": res["battle_log"]})
         notes = self._notes(arm, p, res, entry)
         if attempts > 1:
-            notes.append(f"The replay was run {attempts} times"
-                         + (" and the last matched the recording." if verified["ok"] else
-                            ": the fast battle solver has a wall-clock cap, so a replay "
-                            "can differ from the recorded run (no battle calls were stored "
-                            "when it was recorded). The closest replay is shown with a red "
-                            "banner; its numbers are a faithful simulation but not the "
-                            "recorded run's.") )
+            notes.append(
+                "The replay was run twice, first without the fast battle solver's "
+                "wall-clock cap (so CPU load cannot change it), then with the cap "
+                "as recorded"
+                + (": the last matched the recording." if verified["ok"] else
+                   ". Neither matched: the solver's wall-clock cap (0.3 s a decision) "
+                   "makes a run on a busy machine differ, and no battle calls were "
+                   "stored when this one was recorded, so it cannot be reproduced "
+                   "exactly. The closest replay is shown with a red banner: a faithful "
+                   "simulation, but not the recorded run."))
         recorded = self.arm_case(seed, arm)
         commit = end.get("commit")
         return {"sid": self.sid, "case_id": str(seed), "arm": arm,
@@ -533,10 +567,10 @@ class PlannerWorlds(Adapter):
                      "stood on when the prompt was rendered; a step that ends on another "
                      "map shows only the tiles on that map). The prompt is the text the "
                      "arm saw BEFORE the step.")
-        if res["battle_log"]:
+        if res["battle_log"] and p["battle_name"] == "solver_fast":
             notes.append(f"{len(res['battle_log'])} battle calls were logged on this "
-                         "replay (the fast solver has a wall-clock cap, so a "
-                         "later replay could differ under load).")
+                         "replay (a verified replay's log is reused so that rebuilding "
+                         "it later gives the same run).")
         if entry["world"].get("provider_errors"):
             notes.append(f"{len(entry['world']['provider_errors'])} provider errors "
                          "were retried while recording (never scored).")
@@ -586,6 +620,8 @@ class PlannerWorlds(Adapter):
             seq("planner prompt text of each decision",
                 lambda d: hashlib.sha1((d.get("prompt") or "").encode()).hexdigest()[:10],
                 full, rows)
+            if not checks[-1]["ok"]:
+                self.explain_prompt_drift(checks[-1], full, rows)
             if all("quest_scores" in d for d in full):
                 seq("exact quest scores at each decision",
                     lambda d: json.dumps(d.get("quest_scores"), sort_keys=True),
@@ -598,6 +634,26 @@ class PlannerWorlds(Adapter):
         check("quest flags at the end", sorted(end.get("quest_flags") or []),
               sorted(summary.get("quest_flags") or []))
         return {"ok": all(c["ok"] for c in checks), "checks": checks}
+
+    @staticmethod
+    def explain_prompt_drift(check: dict, full: list[dict], rows: list[dict]) -> None:
+        """Name the first differing prompt line: the recorded prompt is what is
+        shown, but the current code renders it differently, so the replay is
+        not the recorded run's byte-for-byte."""
+        for k, (a, b) in enumerate(zip(full, rows)):
+            old_lines, new_lines = (a.get("prompt") or "").splitlines(), \
+                (b.get("prompt") or "").splitlines()
+            line = next((i for i, (x, y) in enumerate(zip(old_lines, new_lines))
+                         if x != y), min(len(old_lines), len(new_lines)))
+            if old_lines != new_lines:
+                got = new_lines[line] if line < len(new_lines) else "(no such line)"
+                was = old_lines[line] if line < len(old_lines) else "(no such line)"
+                check["recorded"] += (f"; decision {k + 1} line {line + 1}: "
+                                      f"{short(was, 80)}")
+                check["replayed"] += (f"; same line now: {short(got, 80)} (the code that "
+                                      "renders the prompt changed since it was recorded; "
+                                      "the recorded text is what the timeline shows)")
+                return
 
     def full_rows(self, entry: dict) -> list[dict]:
         rows = [json.loads(line) for line in entry["file"].read_text().splitlines()]

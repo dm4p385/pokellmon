@@ -257,10 +257,31 @@ def battle_player(name: str):
     return _PLAYERS[name]
 
 
+@contextlib.contextmanager
+def uncapped_solver(base, enabled: bool):
+    """Run the fast solver without its wall-clock caps (0.3 s a decision, 30 s
+    a battle). A cap that fires makes the solver fall back to the heal rule, so
+    under CPU load a replay would drift from a run recorded on an idle machine;
+    without the cap the replay does not depend on load. Only for the duration
+    of one replay (the caller holds REPLAY_LOCK)."""
+    configs = getattr(base, "__globals__", {}).get("FAST_CONFIGS")
+    if not enabled or not configs or "fast" not in configs:
+        yield
+        return
+    saved = dict(configs["fast"])
+    configs["fast"].update(time_cap=None, battle_cap=float("inf"))
+    try:
+        yield
+    finally:
+        configs["fast"].clear()
+        configs["fast"].update(saved)
+
+
 def run_planner_world(seed: int, arm: str, *, replies: list[dict] | None,
                       worldgen_version: int, first_stage_starter: bool,
                       battle_name: str, max_decisions: int,
-                      battle_log: list | None = None) -> dict:
+                      battle_log: list | None = None,
+                      uncapped: bool = False) -> dict:
     """Replay one world. Returns the collector's steps, the rows play_seed
     wrote (decisions with prompt and quest scores, then the world line) and
     the battle call log."""
@@ -271,7 +292,7 @@ def run_planner_world(seed: int, arm: str, *, replies: list[dict] | None,
         player = ex.replayed_battles(list(battle_log), base)
     else:
         player = ex.recorded_battles(base, log)
-    with REPLAY_LOCK:
+    with REPLAY_LOCK, uncapped_solver(base, uncapped and not battle_log):
         original = gen.generate_world
         def patched(seed, battle_gates=False, **kw):
             return original(seed, battle_gates=battle_gates,

@@ -88,7 +88,7 @@ def short(text: str, limit: int = 90) -> str:
 
 
 # Bumped when this backend's output changes; part of every cache key it writes.
-CV = "w2"
+CV = "w3"
 
 
 def signature(files) -> str:
@@ -99,3 +99,39 @@ def signature(files) -> str:
         st = Path(f).stat()
         h.update(f"{f}:{st.st_size}:{st.st_mtime_ns}".encode())
     return h.hexdigest()[:10]
+
+
+def cached_if(parts, build, keep, memory: dict | None = None, ttl: float = 120.0):
+    """Like ``cache.cached`` but only writes ``build()``'s value when
+    ``keep(value)``. A value that is not kept (a replay that failed
+    verification, perhaps from load-dependent drift) is held in ``memory`` for
+    ``ttl`` seconds so a refresh retries it instead of serving it for good."""
+    import json
+    import time
+    from . import cache
+    path = cache._path(parts)
+    if path.exists():
+        with open(path) as fh:
+            return json.load(fh)
+    key = str(path)
+    if memory is not None:
+        hit = memory.get(key)
+        if hit and time.monotonic() - hit[0] < ttl:
+            return hit[1]
+    value = build()
+    if keep(value):
+        cache.cached(parts, lambda: value)
+    elif memory is not None:
+        memory[key] = (time.monotonic(), value)
+    return value
+
+
+def read_cached(parts):
+    """The cached JSON for ``parts`` or None."""
+    import json
+    from . import cache
+    path = cache._path(parts)
+    if path.exists():
+        with open(path) as fh:
+            return json.load(fh)
+    return None
