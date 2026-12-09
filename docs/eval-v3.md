@@ -233,3 +233,44 @@ rescored or rerun under these rules; no threshold above changes.
   40 decisions with the scripted executor and `rule_battle`; metric:
   checkpoints reached (`docs/milestones.md`) with CIs. Live milestone runs
   stay the end-to-end demonstration.
+
+## Amendment 2 (2026-12-09, before any 9B arm is scored on v3)
+
+Made by Claude during the user's absence under their standing instruction to
+decide and record; for review. No threshold changes.
+
+### Code changes that forced reruns
+
+- **Seen-only navigation** (`d210b7b`, `docs/executor-audit.md`): paths now
+  cross only tiles that have been on screen (audit: 84 unseen walking steps
+  -> 0). **Blocked targets** (`817d67b`): the scripted executor reports
+  `target_blocked` after two identical "no known path" errors instead of
+  retrying until the target expires. Both change E3, E3-full, E6 and E7
+  trajectories, so every arm is rerun on this code: E3 cheap arms at
+  `fa83b19` (same `src/` and E3 code as `817d67b`), SubQ and later arms at
+  `817d67b` or a later commit with the same E3 code. Results from before are
+  archived (`episodes_base`, `episodes_navfix`, `episodes/subq_prenav_43`,
+  `fr_episodes/*_prenav`) and not compared with the new ones.
+- The E3 oracle falls from 0.717 to 0.604 under seen-only routing: after a
+  block it stops when no label beats staying put. It stays the documented
+  oracle (a ceiling for the planner, not a perfect player).
+- **E7** prompts are rebuilt at `817d67b` (`states/eval/executor_v3b`); the
+  stored set predates the navigation fix (24/100 worlds differ).
+- **Provider errors** retry 6 times with waits of 30/60/120/240/300 s
+  (`spike/provider_retry.py`), are never scored and are counted per arm. The
+  first E6 SubQ run lost 20/40 episodes to free-provider timeouts and ran on a
+  different commit from the random arm; both E6 arms are rerun.
+
+### Battles
+
+- **E3 keeps `rule_battle`** as its battle player. The solver costs about
+  2.1 s per decision with a heavy tail (one battle took 52 minutes), which is
+  too slow inside 100 episodes of up to 60 decisions.
+- **No whiteout continuation.** The post-whiteout warp and healer cutscene
+  timing is not measured, so the simulator cannot match the emulator; the
+  option stays refused and episodes end at a whiteout.
+- **E1** is rekeyed in the simulator with 40 paired draws (the real
+  snapshots' offsets); 26 of 96 points are dropped as unsupported by the
+  simulator (counted).
+- **E2** keeps the same 449 states and prompts; stored replies are rescored.
+- **E5** uses seeds 910000-910399 (400, not 500) for the solver arm's cost.
