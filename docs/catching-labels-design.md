@@ -1,0 +1,471 @@
+# Catching labels: throw, fight or weaken
+
+Design doc, written 2026-12-10 on branch `t3/catching-labels-design`. No
+simulator code. It assumes the catching port (another agent) exists and that
+the ported ball mechanics are exact against emulator recordings; this doc does
+not re-derive them. Every label here is computed in the simulator on generated
+worlds: no FireRed state is ever training data (`docs/eval-v3.md`, common
+rules).
+
+## Summary
+
+- A caught mon is worth something only through the next boss: in the
+  whiteout diagnosis, the gym leader is the dominant cause of lost episodes
+  and the player's loss rate falls steeply with party size (76% lost with one
+  mon in the v1 sample; 47.6% with two and 21.2% with three in v2;
+  `docs/whiteout-diagnosis.md`). So catching should be valued in
+  **badge-probability units**, not in "battle won" units.
+- The catch decision is a battle decision (throw / weaken then throw /
+  attack / run / switch), so it belongs in the battle situation, next to the
+  solver, not in the planner's quest-target labels.
+- Recommended: a **catch-aware solver** for the tactical decision, with the
+  one strategic term (what a caught mon is worth) **calibrated by paired
+  episode rollouts**; the **rule oracle** only for easy cases and as the E8
+  calibration arm; **teacher labels deferred** until E8 shows the solver
+  labels are not enough.
+- Minimal first version: pre-register E8 first, then one team-value
+  parameter, the analytic catch chance from pret, 50-100 training worlds and
+  a margin filter. Stop and reassess before scaling.
+
+## 1. The decision structure in FireRed's early game
+
+### 1.1 Where the decision sits
+
+In the harness, a wild encounter is a **battle situation**: the model (the
+executor in live runs) sees the battle prompt and picks one tool call
+(`fight(slot)`, `switch(slot)`, `use_item(item, target)`, `run()`), and code
+carries it out. The planner decides where to go; it does not decide whether to
+throw a ball. This is the same split as `docs/situation-spec.md`: the model
+owns the battle decision, code owns movement and menus.
+
+| Decision point | What the prompt shows | Options | Who decides in the harness | Eval | Data source |
+|---|---|---|---|---|---|
+| A wild battle starts | species, level, enemy HP %, status, your party and HP, bag, your moves | fight, ball, run, switch, potion | model (executor); solver/rule as calibration | E8 (new) | generated worlds |
+| Each turn of a catchable battle | as above, updated | as above | model | E8 | generated worlds |
+| After a failed ball | enemy HP %, balls left | throw again, weaken, attack, run | model | E8 | generated worlds |
+| After a catch | new mon (species, level, HP, status), party count | keep as is, switch it in, heal later | model/harness (party screen) | E8 secondary | generated worlds |
+| Whether to go looking for catches | map, grass, party, balls | route choice | planner | E3 (quest progress) | generated worlds |
+
+The last row is out of scope for v1: the quest grammar has no "catch a mon"
+flag (`src/pokellmon/sim/quest.py`), so a catch is never a quest step and the
+planner's outcome credit cannot see it directly. Catching is an action that
+changes the **party**, which changes the last battle of the quest, the gym.
+
+### 1.2 Mechanics that matter
+
+**The throw.** pret `pokefirered`, `src/battle_script_commands.c`,
+`Cmd_handleballthrow`
+(<https://github.com/pret/pokefirered/blob/master/src/battle_script_commands.c>).
+The game computes, all in integer arithmetic:
+
+```
+a = (catchRate * ballMultiplier / 10) * (3*maxHP - 2*HP) / (3*maxHP)
+if status is sleep or freeze:  a *= 2
+if status is poison, burn, paralysis or toxic:  a = a * 15 / 10
+
+caught if a > 254
+else b = 1048560 / floor(sqrt(floor(sqrt(floor(16711680 / a)))))
+     P(catch) = (b / 65536)^4
+```
+
+- `catchRate` is the species' base catch rate (`src/data/pokemon/species_info.h`,
+  `.catchRate`): Pidgey and Rattata 255, Mankey and Pikachu 190, Metapod and
+  Kakuna 120, Butterfree, Beedrill, the starters and Onix 45.
+- `ballMultiplier` is in tenths: Poké Ball 10, Great Ball 15, Ultra Ball 20
+  (`sBallCatchBonuses` in the same file). Conditional balls (Net, Nest, Timer
+  ...) are a switch in the same function, 10 to 40; only the three plain balls
+  matter early.
+- The four shake checks are `BALL_3_SHAKES_SUCCESS` in
+  `include/battle_controllers.h`, an enum whose value is 4
+  (<https://github.com/pret/pokefirered/blob/master/include/battle_controllers.h>).
+  This is worth stating because the commonly quoted Gen III-IV formula also
+  uses four checks; the pret loop is the authority for FireRed.
+- Cross-check, independent sources:
+  <https://pokemon.fandom.com/wiki/Catch_rate>,
+  <https://www.dragonflycave.com/mechanics/gen-iii-iv-capturing>,
+  <https://www.smogon.com/ingame/guides/capture_mechanics>,
+  <https://infinitycalculator.com/gaming/pokemon-catch-rate-calculator>.
+  They agree on the formula and the `a/255` approximation of the final
+  probability. Bulbapedia's
+  <https://bulbapedia.bulbagarden.net/wiki/Catch_rate> is the standard page
+  but refuses automated fetches (403), so it is not cited as read.
+
+Illustrative probabilities (Poké Ball, no status, `maxHP = 20`; the integer
+steps quantise them, so exact numbers for a real mon differ a little):
+
+| species (catch rate) | full HP | half HP | quarter HP | 1 HP | asleep at half |
+|---|---:|---:|---:|---:|---:|
+| Pidgey/Rattata (255) | 33.7% | 78.5% | 100% | 100% | 100% |
+| Mankey/Pikachu (190) | 28.0% | 50.3% | 62.4% | 78.5% | 100% |
+| Metapod/Kakuna (120) | 16.8% | 33.7% | 41.0% | 50.3% | 78.5% |
+| Butterfree/starter (45) | 6.2% | 12.3% | 16.8% | 19.8% | 28.0% |
+
+The shape matters for labelling: for common species, one or two hits of
+damage already saturate the catch chance; for rare species, weakening and
+status are the only way to make a throw worthwhile, and even then a catch is
+a coin flip at best. A Great Ball (1.5x) multiplies `a`, not the final
+probability.
+
+**Other mechanics that shape the decision** (all from pret sources above
+unless marked):
+
+- **Trainer battles refuse balls** (`Cmd_handleballthrow`: the trainer branch
+  jumps to `BattleScript_TrainerBallBlock`). The gym is a trainer battle, so
+  a catch can only pay off later.
+- **A failed ball costs the turn**: the shake script ends with
+  `finishaction` (`data/battle_scripts_2.s`), so the wild mon still acts.
+- **A successful catch gives no EXP**: `BattleScript_SuccessBallThrow` sets
+  `gBattleOutcome = B_OUTCOME_CAUGHT` and finishes; there is no `getexp`.
+- **The caught mon is the enemy party mon**: HP, status and held item are
+  kept (`Cmd_givecaughtmon` calls `GiveMonToPlayer(&gEnemyParty[...])`). A
+  target weakened to 1 HP joins at 1 HP. If the party is full it goes to the
+  PC; the simulator has no PC, so the port has to decide what a full-party
+  catch does (open question for the port, not for this doc).
+- **Ball supply is finite.** Poké Ball 200, Great Ball 600, Ultra Ball 1200,
+  Potion 300 (`src/data/items.json`). Oak gives 5 with the Pokédex, and 5 more
+  after the Route 22 rival if you have none
+  (`data/maps/PalletTown_ProfessorOaksLab/scripts.inc`); Viridian Mart sells
+  Poké Balls, Potions, Antidotes and Paralyze Heals
+  (`data/maps/ViridianCity_Mart/scripts.inc`). In the generated worlds there
+  are **no shops and no money** (`src/pokellmon/sim/worldgen.py`; `money` is 0),
+  and balls can only arrive as gift items (`GIFT_ITEMS` already lists
+  `POKé BALL`). So in training worlds ball scarcity is set by worldgen, and
+  the design has to say what it is.
+- **The early wild pool is thin.** FireRed land encounters
+  (`src/data/wild_encounters.json`): Route 1 Pidgey/Rattata L2-5, Route 2 the
+  same plus Caterpie/Weedle L4-5, Route 22 Rattata/Mankey/Spearow L2-5,
+  Viridian Forest Caterpie/Weedle/Metapod/Kakuna/Pikachu L3-6. Nidoran is not
+  in any of those: in FireRed it is on Route 3, beyond Pewter (whether the
+  badge is strictly required to get there is not checked here), so the
+  Nidoran Double Kick answer is not reliably available before Brock.
+- **Brock** has Geodude L12 and Onix L14 (`src/data/trainer_parties.h`,
+  `sParty_LeaderBrock`). Rock/Ground takes 4x from Grass and Water, 2x from
+  Fighting and Ground, 0x from Electric (the project's type chart,
+  `pokellmon.data.type_multiplier`). Useful pre-Brock catches: **Mankey**
+  (Low Kick at L6; Onix weighs 210 kg, so Low Kick is 120 BP on it, 40 on
+  Geodude at 20 kg, `pokedex_entries.h` and `sWeightToDamageTable`),
+  **Caterpie to Butterfree** (Confusion at L10, Sleep Powder at L15, both in
+  `src/data/pokemon/level_up_learnsets.h`), and a second body in general.
+  Pikachu is useless against Brock.
+- **The catching tutorial** in Viridian City is a scripted
+  `StartOldManTutorialBattle` (`data/maps/ViridianCity/scripts.inc`): a
+  one-off story event, never training data under the project's data rules
+  (`docs/milestones.md`).
+
+### 1.3 What makes a catch good
+
+Decompose the value of a caught mon into terms the prompt can actually show
+(the information rule: the model sees only what a player has seen):
+
+1. **A warm body.** Party size is the factor the whiteout diagnosis points at
+   most strongly in the gym outcome (47.6% of two-mon leader starts lost vs
+   21.2% of three-mon starts, v2 worlds; correlation, not proof of cause).
+   This term is fully observable (party screen).
+2. **Level and moves.** The caught mon joins at the wild's level (2-8 in
+   generated worlds; `WORLD_MAX_LEVEL = 8`), with the moves it knows at that
+   level. The leader is `top + 2` levels, so a caught mon is roughly at parity.
+   Observable once caught; the species and level are shown in the battle.
+3. **Its HP and status.** Kept from the battle: a mon caught at 20% HP and
+   poisoned needs a Potion or a Center before it is worth anything. Visible.
+4. **Type coverage.** Useful, but the gym leader's species are hidden until
+   the gym battle. A coverage label computed from the leader's party is
+   therefore **not learnable from the prompt**, and training on it would teach
+   superstition. Either the team-value term uses only observable features
+   (party types seen so far, duplicate-type penalties), or the world gives an
+   in-game source of the gym's type before the catch (a sign, an NPC line), as
+   the information rule allows. This doc assumes the latter is a worldgen
+   decision to make, not something the labeler may smuggle in.
+5. **Costs.** One ball (200 in the real game; a gift in worlds), the turns
+   spent, the HP the wild mon took from you, the potion to repair the caught
+   mon, and the lost EXP from not knocking it out (catching gives none).
+
+The catch rate itself is hidden (a species property the game never shows);
+the model can only reason from species, level, HP % and status. The labeler
+may use the true values, but the margin filter should drop decisions where
+the hidden details decide the label (the same idea as the planner key's
+hindsight veto).
+
+## 2. Candidate labelling methods
+
+Shared frame. A label at a decision state `s` is the best action
+`a* = argmax_a U(a)` under a utility `U` over end states, kept only when the
+decision is **informative** (the best beats the second by a margin, so draw
+noise cannot flip it). This is `play-solver`'s "informative" filter applied
+to a different objective. The action ids are the harness's own tool calls
+(`fight:1`, `item:POKé BALL`, `run`), as in the existing battle data.
+
+### (a) Catch-aware solver extension
+
+**How labels are computed.** Extend `spike/battle_solver.py`'s search with
+the ball action and change the leaf value from the win rank to a scalar:
+
+```
+U(end) = P_badge(party, bag) - ball_price * balls_used - hp_weight * hp_lost
+```
+
+- `P_badge` is a small value function of the party and bag after the battle
+  (party size, levels relative to the leader, HP fraction, type diversity,
+  potions and balls left). It is the crux: a heuristic table in v1, fitted to
+  simulated gym battles or paired rollouts later.
+- A ball action `b` (multiplier `m`) is valued analytically instead of by
+  extra draws:
+  `Q(b) = P_catch * P_badge(party + caught) + (1 - P_catch) * V(after failed ball) - ball_price`,
+  with `P_catch` from pret's formula (section 1.2) and `V(after failed ball)`
+  the solver's value of the state after the enemy's free turn. No RNG draw is
+  needed to decide the catch itself; the shake RNG only realises it.
+- The search already expands two player decisions at the accepted default
+  (`DEPTH = 2`), which is exactly enough to compare "weaken then throw" with
+  "throw now" and "attack twice". The fast in-episode setting (depth 1, 10
+  draws, `FAST_CONFIGS["fast"]`) is not enough for labels; use depth 2 with a
+  moderate draw count (30 is a starting point; check the variance as in
+  `docs/battle-key-v2.md`).
+
+**Cost.** In-episode the fast solver costs 0.131 s per call; over a 400-world
+v1 sample that was 1.45 s per world against 0.26 s for the rule (v2 worlds
+are longer: 0.56 s per world with the rule; `docs/whiteout-diagnosis.md`). A
+depth-2, 30-draw solver costs roughly 3 s per decision (the accepted
+100-draw depth-2 setting is 9.7 s/decision). Adding one ball
+action is a small fraction of that (the catch-success branch ends the battle
+immediately; the failure branch is one more turn). 300 labels: about
+10-30 minutes of CPU, parallel over worlds. The one-time cost is fitting
+`P_badge`.
+
+**Risks.** The utility weights are the whole ballgame: a high caught-mon value
+plus free balls labels "catch everything", and a low one labels "never
+catch". The margin filter hides but does not remove this. `P_badge` based on
+hidden leader data is unlearnable (section 1.3). The solver's potion gate
+(`docs/eval-v3.md`, Amendment 1) is about healing items and does not transfer
+to balls: ball actions need their own rank, by `U`. The draws already count a
+`caught` outcome as a win (`WIN_OUTCOMES`); under `U` the two are separated,
+because a win brings EXP and a catch brings a mon.
+
+**FireRed-state rule.** Runs only in the simulator on generated worlds; the
+prompts are generated-world prompts. Fine.
+
+### (b) Paired episode credit
+
+**How labels are computed.** From a saved decision state (ball in the bag,
+wild battle), branch with the same world seed and RNG position:
+
+- A: throw the ball now (then continue with the solver/scripted policy);
+- B: never throw (fight or run);
+- C: weaken below a third, then throw.
+
+Play each branch to the episode end (badge, whiteout, decision cap) with the
+quest-oracle planner and scripted executor, and compare the paired outcomes
+(quest progress fraction, badge, whiteout). Credit the catch when the paired
+difference is positive over many seeds. This is the planner's outcome credit
+(`spike/gen_sft_planner.py`, `OUTCOME_WINDOW = 8`) moved from quest flags to
+episode outcomes, because a catch is not a quest flag.
+
+**Cost.** A v2 episode costs 0.56 s with the rule and about 1.45 s with the
+fast solver. Three branches x 20 paired seeds x 100 decisions is 6000 episode
+segments, roughly 1-3 hours of CPU; a class-level grid (20-40 decisions) is
+20-40 minutes. Much cheaper than the solver's one-time calibration but noisy.
+
+**Risks.** Variance: quest progress has about six steps and the badge is
+binary, so a single catch's effect is buried unless hundreds of pairs are
+pooled per class. The oracle planner does not catch and may not use the caught
+mon well, which biases the catch branch down. Branch streams diverge after
+the first different action, so pairing only holds up to the branch point.
+
+**FireRed-state rule.** Same as (a): synthetic worlds only.
+
+### (c) Rule oracle
+
+**How labels are computed.** A hand-written policy with explicit thresholds,
+e.g.:
+
+- catch only when `party < 3` (or `party < guaranteed gym party`) and the
+  species is not a duplicate of a party member's type;
+- throw a Poké Ball at `HP <= 1/3` (or `<= 1/2` when the species' catch rate is
+  high), a Great Ball only when `P_catch` is low;
+- status first if a status move is available;
+- keep one ball in reserve when no shop exists;
+- never in trainer battles (illegal anyway).
+
+Only decisions where the rule is confident are labelled; ambiguous ones are
+dropped.
+
+**Cost.** Milliseconds. It is also the E8 calibration arm.
+
+**Risks.** Myopic and hand-set: the project already saw a rule key teach
+potion spam (`docs/writeup-notes.md`). It encodes the designer's answer and
+cannot value "weaken then throw" against the risk of a KO. It should never be
+the only label source (the project's rule: if code solves it perfectly, do not
+train on it).
+
+**FireRed-state rule.** Fine if the thresholds come from mechanics, not
+from walkthrough memory; applied to generated worlds.
+
+### (d) Teacher labels filtered by outcome
+
+**How labels are computed.** SubQ reads the rendered battle prompt (with the
+ball actions in the menu) and picks an action; keep it only when a replay
+shows it led to a catch or a better paired outcome. This is the current
+teacher pipeline for executor and planner data.
+
+**Cost.** SubQ is free but slow: 12-26 s per call at 4 parallel, 45-70 s at
+20 (`docs/writeup-notes.md`); 300 labels is about 12-30 minutes of wall time
+plus cheap replay filtering.
+
+**Risks.** The teacher's catching judgement is not measured yet (E8 would
+measure it), and outcome filtering throws away most samples. It may repeat
+FireRed walkthrough lore; prompts are generated-world prompts, so that is a
+style problem, not a state-leak problem.
+
+**FireRed-state rule.** Fine: generated-world prompts only.
+
+### Comparison
+
+| | labels | cost per 300 | variance | covers | hacking risk | FireRed states |
+|---|---|---|---|---|---|---|
+| (a) solver | tactical best action under `U` | 10-30 min CPU + calibration | low | throw/weaken/attack/run/ball choice | high if `U` is hand-set | no |
+| (b) paired credit | aggregate value of a catch class | 20 min - 3 h CPU | high | the strategic term | medium (noise, oracle bias) | no |
+| (c) rule | easy cases | seconds | none | obvious cases only | myopic by construction | no |
+| (d) teacher + filter | judgement cases | 12-30 min wall + replay | medium | anything the teacher knows | teacher bias | no |
+
+## 3. E8 catching judgement and pre-registration
+
+**Question.** Does an arm choose when to catch well enough to build a better
+team and win more gyms, with balls and turns accounted?
+
+- **Worlds:** 200 held-out worlds, seeds 900200-900399 (unused by E3's
+  900000-900099 and E7's 900100-900199; confirm against every generator
+  before use). A worldgen version 3 setting `catch_enabled` with a guaranteed
+  5-ball gift before the first grass; a scarcity variant (2 balls) is a
+  secondary setting. Every world, episode and data line records the setting,
+  as `worldgen_version` does now.
+- **Play:** the quest-oracle planner and the scripted executor, as E3, so the
+  arm owns only battle actions (fight, switch, item, ball, run). Whiteouts
+  end the episode, as in E3. This isolates catching judgement from
+  navigation.
+- **Arms:** never-catch; always-catch (throw on the first turn of every wild
+  battle until the balls are gone); the catch rule; the solver-utility
+  player; SubQ; the prompted 9B; the SFT 9B.
+- **Metrics:** badge rate (primary); gym entry rate and gym win rate among
+  entries; catches per ball; balls thrown per episode; whiteout rate; quest
+  progress; and at gym entry the team components (party size, mean level gap
+  to the leader, count of super-effective moves, mean HP fraction), reported
+  separately, not as one composite.
+- **Primary test:** badge rate, paired over worlds against never-catch,
+  bootstrap 10,000 resamples, seed 0; an arm wins only when the 95% CI of the
+  paired difference excludes 0. Secondary: gym win rate among entries.
+- **Informative worlds:** worlds where never-catch and always-catch differ in
+  badge or gym outcome; report the full set and the informative subset.
+- **Calibration:** never/always/rule bound the problem; if the solver-utility
+  arm is no better than the rule, the labeler adds nothing.
+- **Leakage:** E8 seeds are held out (`worldgen.EVAL_SEEDS`) and no FireRed
+  state is involved.
+
+**Draft Amendment 5** (to be added to `docs/eval-v3.md` before any E8 arm is
+scored):
+
+> ## Amendment 5 (2026-12-10, before any E8 arm is scored)
+>
+> E8 catching judgement (simulator, held-out worlds). Worlds: 200 held-out
+> worlds, seeds 900200-900399, worldgen version 3 with `catch_enabled` and a
+> guaranteed 5-ball gift before the first grass (the scarcity variant, 2
+> balls, is secondary). Play: the quest-oracle planner and the scripted
+> executor, as E3; the arm owns every battle action. Arms: never-catch,
+> always-catch, the catch rule, the solver-utility player, SubQ, the prompted
+> 9B, the SFT 9B. Primary: badge rate, paired over worlds against
+> never-catch (bootstrap, 10,000 resamples, seed 0). Secondary: gym entry and
+> win rates, catches per ball, balls per episode, whiteout rate, quest
+> progress, team components at gym entry. Informative worlds: never and
+> always differ in badge or gym outcome. No FireRed states; E8 seeds are held
+> out from every data generator.
+
+**Cost.** 200 worlds x 7 arms at 0.5-1.5 s per world is under an hour of CPU;
+the model arms are the expensive ones (about 1800 battle calls per arm, at
+SubQ's 20-worker throughput a bit over an hour each), so run the model arms on
+100 worlds if needed and say so.
+
+## 4. Recommendation and minimal first version
+
+**Recommendation: (a) for the label, (b) to calibrate its one strategic
+parameter, (c) for easy cases and as the E8 arm, (d) deferred.**
+
+The reason is the shape of the problem: the tactical part (throw now vs weaken
+vs attack) is exactly what the solver already does well, but its win-rank is
+the wrong objective once a ball is an option. The strategic part (is this mon
+worth a ball at all) is a long-horizon question the solver cannot see, and the
+only honest way to price it in this project is paired episode outcomes. The
+rule is the sanity floor; the teacher is a fallback if E8 shows the solver
+labels underperform.
+
+**Minimal first version**
+
+1. Pre-register E8 (Amendment 5) before scoring anything.
+2. After the catching port lands: add the ball action to the episode battle
+   screen and to the solver's action set; compute `P_catch` with pret's exact
+   integer formula and check it against 10,000 simulated throws at fixed
+   states (red/green: the empirical rate inside the Monte Carlo CI). Never
+   reimplement the ball logic in the labeler; call the ported battle.
+3. Define `U` with one team-value parameter `v` (a warm body at level `L`,
+   HP `h`), calibrated by paired rollouts on 30-50 training worlds: branch
+   "catch the first wild mon" vs "never", and regress the paired badge/quest
+   outcome on the party change. Take the median `v`; do not add a
+   type-coverage term until a world exposes the gym type in-game.
+4. Label 50-100 training worlds at depth 2 with 30 draws; keep informative
+   decisions with a utility margin (start at 0.1 in badge-probability units),
+   cap 8 per world and dedupe prompts, as the planner pipeline does. Audit 50
+   labels by replay.
+5. Train the 9B and run E8. Gate before scaling labels: the SFT arm beats
+   never-catch and the rule on badge rate with a CI excluding 0, and the
+   solver-utility arm is at least the rule. Otherwise stop and fix the
+   utility, not the data volume.
+
+**What would change the recommendation**
+
+- If paired rollouts put `v` near 0 (catching does not move the badge), the
+  whole catching exercise reduces to "do not catch", and the doc should say
+  so rather than manufacture labels.
+- If always-catch wins E8 by a lot, ball scarcity in worlds is fake; fix
+  worldgen (fewer balls, more expensive throws) before labelling.
+- If SubQ beats the solver-utility arm on E8 by a CI-separated margin, use
+  teacher labels filtered by outcome (d) as the main source.
+
+## Open questions
+
+- What does a full-party catch do in the simulator? pret sends the mon to the
+  PC (`Cmd_givecaughtmon`); the simulator has no PC.
+- Does worldgen give balls at all in v2 worlds? Balls are one of seven gift
+  items and there are no shops, so catch-enabled worlds need a deliberate
+  supply setting.
+- Is the gym's type observable before the gym? If not, type-coverage labels
+  are unlearnable and must stay out of `U`.
+- How many draws are needed for a stable ball-vs-fight ranking at depth 2?
+  (The battle key's variance study is the template.)
+- Does the ported battle expose the caught outcome to the episode runner
+  (`WIN_OUTCOMES` already lists `"caught"`), and how is the caught mon added
+  to the party mid-episode?
+
+## Sources
+
+pret `pokefirered` (read 2026-12-10, master):
+`src/battle_script_commands.c` (`Cmd_handleballthrow`, `sBallCatchBonuses`,
+`Cmd_givecaughtmon`), `include/battle_controllers.h` (`BALL_3_SHAKES_SUCCESS`),
+`data/battle_scripts_2.s` (ball scripts), `src/data/items.json` (prices),
+`src/data/pokemon/species_info.h` (catch rates),
+`src/data/pokemon/level_up_learnsets.h`,
+`src/data/trainer_parties.h` (`sParty_LeaderBrock`),
+`src/data/wild_encounters.json`,
+`data/maps/PalletTown_ProfessorOaksLab/scripts.inc`,
+`data/maps/ViridianCity_Mart/scripts.inc`,
+`data/maps/ViridianCity/scripts.inc`.
+
+Web: <https://pokemon.fandom.com/wiki/Catch_rate>,
+<https://www.dragonflycave.com/mechanics/gen-iii-iv-capturing>,
+<https://www.smogon.com/ingame/guides/capture_mechanics>,
+<https://infinitycalculator.com/gaming/pokemon-catch-rate-calculator>
+(formula cross-check; Bulbapedia's catch page returned 403 and was not
+read).
+
+Project: `docs/whiteout-diagnosis.md` (timings, party-size losses),
+`docs/eval-v3.md` (Amendments 1-4, held-out seeds, calibration arms),
+`docs/writeup-notes.md` (SubQ throughput, potion-spam lesson),
+`docs/battle-key-v2.md` (rank and draws), `docs/milestones.md` (data rules),
+`spike/battle_solver.py`, `spike/gen_sft_battle.py`,
+`spike/gen_sft_planner.py`, `spike/sim_key.py`,
+`src/pokellmon/sim/{battle,game,quest,worldgen}.py`.
