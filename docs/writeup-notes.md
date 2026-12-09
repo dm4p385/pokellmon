@@ -176,3 +176,22 @@ one shared `opencode serve` for every call (0.2 s of CPU per call) and
 hedging (a duplicate call after 90 s, first reply wins). Possible bias to
 note: hedging keeps the faster of two replies, which may favour shorter
 answers.
+
+## Executor data v3 and the solver clairvoyance check (2026-12-10)
+
+- Executor v3 (agent, merged `d561d7a`): 600 version-2 worlds, stratified by
+  situation, 2,364 prompts, 2,118 kept by SubQ (89.6%). go_to falls from
+  74-76% of kept rows to 45%; choose 26%, talk_to 22%. A first scan suggested
+  the 435 `choose("no")` labels declined gifts; parsing the newest TEXT READ
+  entry shows every one answers "give a nickname?" and every `yes` accepts a
+  gift mon: the labels are right, but nickname-no is one trivial pattern in
+  16% of executor rows (cap it in the mix). No sign/menu/dialogue prompts:
+  the harness auto-advances dialogue.
+- Clairvoyance check, ordinary battle set (269 decisions, 200 draws): with
+  the same draws at depth 1, picking the leaf policy per draw (clairvoyant)
+  vs one policy per action by its mean (honest) changes the best action in
+  18.2% of decisions and makes the clairvoyant pick significantly worse in
+  4.1%; mean inflation 2.2 win-rate points per action, max 29. Against the
+  stored depth-2 labels the honest depth-1 pick differs in 42.8% and calls
+  the stored label significantly worse in 13.4%, but that comparison mixes
+  depth with clairvoyance (depth 1 cannot value two-step plans).
