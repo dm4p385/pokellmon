@@ -648,9 +648,12 @@ class PlannerWorlds(Adapter):
             if old_lines != new_lines:
                 got = new_lines[line] if line < len(new_lines) else "(no such line)"
                 was = old_lines[line] if line < len(old_lines) else "(no such line)"
+                col = next((i for i, (x, y) in enumerate(zip(was, got)) if x != y),
+                           min(len(was), len(got)))
+                start = max(0, col - 30)  # show from just before the first differing character
                 check["recorded"] += (f"; decision {k + 1} line {line + 1}: "
-                                      f"{short(was, 80)}")
-                check["replayed"] += (f"; same line now: {short(got, 80)} (the code that "
+                                      f"...{short(was[start:], 80)}")
+                check["replayed"] += (f"; same line now: ...{short(got[start:], 80)} (the code that "
                                       "renders the prompt changed since it was recorded; "
                                       "the recorded text is what the timeline shows)")
                 return
