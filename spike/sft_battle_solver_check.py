@@ -19,6 +19,10 @@ PASS/FAIL lines, exit 1 on any FAIL:
 - resumability: a battle interrupted after its first decision (the solver
   raises) leaves no final file; a rerun replays it and writes the same
   decisions as a clean run.
+- strategic_export: synthetic decision records (no simulation) check the
+  export flags: run-only is not strategic, a wrong fight action is, an
+  HP-only label is flagged and a significant win lead is not, and the
+  run-only sample is capped at 20% and deterministic.
 
 Nothing is written outside temp folders.
 """
@@ -172,6 +176,74 @@ def potion_gate() -> None:
            f"label {gated['best']}")
 
 
+# -- the strategic export ----------------------------------------------------
+
+def synthetic(seed: int, index: int = 0, label: str = "fight:1",
+              wins: dict | None = None, wrong: dict | None = None,
+              hp: dict | None = None, draws: int = 200) -> dict:
+    """A solver decision record shaped like the stored ones, no simulation:
+    per-action wins (default: the fighting actions win every draw), fought HP
+    and the solver's wrong map."""
+    wins = wins or {"fight:1": draws, "fight:2": draws, "run": 0}
+    hp = hp or {}
+    scores = {action: {"draws": draws, "wins": won,
+                       "hp": hp.get(action, 0.5),
+                       "win_rate": won / draws}
+              for action, won in wins.items()}
+    return {"kind": "decision", "seed": seed, "index": index,
+            "actions": list(scores), "action": label,
+            "label": gen.render_action(label), "kept": True,
+            "informative": bool(wrong),
+            "solver": {"draws": draws, "scores": scores,
+                       "wrong": wrong or {}, "best": label,
+                       "label_best": label}}
+
+
+def strategic_export() -> None:
+    run_wrong = {"run": {"wins": {}}}
+    # Only run is wrong: teaches "do not run", not strategy.
+    flags = gen.decision_flags(synthetic(1, wrong=run_wrong))
+    report("strategic (run only)", not flags["strategic"]
+           and flags["run_only"], str(flags))
+    # A fight action is wrong: a real choice.
+    flags = gen.decision_flags(synthetic(
+        2, wrong={"fight:2": {"wins": {}}, **run_wrong}))
+    report("strategic (fight wrong)", flags["strategic"]
+           and not flags["run_only"], str(flags))
+    # Every fighting action wins 200/200 and the label is the highest HP:
+    # the pick is HP-only.
+    flags = gen.decision_flags(synthetic(
+        3, label="switch:2", wins={"fight:1": 200, "fight:2": 200,
+                                   "switch:2": 200, "run": 0},
+        hp={"fight:1": 0.83, "fight:2": 0.85, "switch:2": 0.90},
+        wrong=run_wrong))
+    report("hp_only_pick (HP decides)", flags["hp_only_pick"], str(flags))
+    # The label wins 100 draws more than the next action: a real win lead.
+    flags = gen.decision_flags(synthetic(
+        4, wins={"fight:1": 200, "fight:2": 100, "run": 0},
+        wrong=run_wrong))
+    report("hp_only_pick (wins decide)", not flags["hp_only_pick"], str(flags))
+    # 8 strategic and 20 run-only records: at most 20% of the file is
+    # run-only, sorted by (seed, index) and taken every k-th, so the same
+    # input in any order gives the same file.
+    records = ([synthetic(seed, wrong={"fight:2": {"wins": {}}})
+                for seed in range(8)]
+               + [synthetic(seed, wrong=run_wrong)
+                  for seed in range(100, 120)])
+    first = gen.strategic_train_set(records)
+    again = gen.strategic_train_set(list(reversed(records)))
+    picked = [d["seed"] for d in first
+              if gen.decision_flags(d)["run_only"]]
+    share = len(picked) / max(1, len(first))
+    report("strategic cap (20%)",
+           len(picked) == 2 and share <= gen.RUN_ONLY_SHARE
+           and picked == [100, 110]
+           and [d["seed"] for d in first] == [d["seed"] for d in again],
+           f"{len(picked)} run-only of {len(first)} ({share:.0%}), picked "
+           f"{picked}, deterministic "
+           f"{[d['seed'] for d in first] == [d['seed'] for d in again]}")
+
+
 # -- resumability ------------------------------------------------------------
 
 def _decisions(lines: list[str]) -> list[dict]:
@@ -227,6 +299,7 @@ def resumability() -> None:
 if __name__ == "__main__":
     label_check()
     potion_gate()
+    strategic_export()
     resumability()
     failed = [name for name, ok in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

@@ -19,7 +19,8 @@ only.
     report-key [WORKERS]        action mix, informative share, win rates
     report / report-solver      kept rate, informative share, action mix
     export / export-solver      chat JSONL: train.jsonl (informative, the
-                                main set) and train_all.jsonl (the rest too)
+                                main set) and train_all.jsonl (the rest too);
+                                the solver also writes train_strategic.jsonl
 
 The key has two versions: v1 (above, ``docs/eval-battle-v2.md``, kept for the
 saved DeepSeek run) and v2 (``docs/battle-key-v2.md``: 100 draws, wins first,
@@ -43,6 +44,12 @@ only informative decisions are written. Output goes to its own folder,
 the key's. ``SOLVER_DRAWS`` (200) and ``SOLVER_DEPTH`` (2) are the solver
 settings; a battle over ``SOLVER_TIME_CAP`` seconds is stopped between
 decisions and counted as skipped.
+
+``export-solver`` also derives, at export time only, whether a decision is
+``strategic`` (a non-run action is wrong), ``run_only`` (only run is wrong)
+and ``hp_only_pick`` (the label is not provably ahead on wins), and writes
+``train_strategic.jsonl``: every strategic decision plus run-only decisions
+capped at ``RUN_ONLY_SHARE`` of that file.
 
 A scenario is one battle; up to ``MAX_DECISIONS`` prompts are keyed per
 battle. Output (git-ignored): states/sft/battle/scenarios/<seed>.jsonl (one
@@ -448,6 +455,11 @@ SOLVER_TRAIN = SOLVER_DIR / "train.jsonl"
 SOLVER_TRAIN_META = SOLVER_DIR / "train_meta.jsonl"
 SOLVER_TRAIN_ALL = SOLVER_DIR / "train_all.jsonl"
 SOLVER_TRAIN_ALL_META = SOLVER_DIR / "train_all_meta.jsonl"
+SOLVER_TRAIN_STRATEGIC = SOLVER_DIR / "train_strategic.jsonl"
+# The strategic set's rule: run-only decisions are at most this share of
+# train_strategic.jsonl, so "do not run" examples cannot drown strategy.
+RUN_ONLY_SHARE = 0.20
+ACTION_KINDS = ("fight", "switch", "item", "run")
 # The solver's settings: 200 paired offsets (eval v3's E2 draw count, the
 # accepted configuration) and the solver's default depth of 2.
 SOLVER_DRAWS = 200
@@ -1692,6 +1704,77 @@ def load_solver(folder: Path | None = None) -> tuple[list[dict], list[dict]]:
     return decisions, battles
 
 
+def decision_flags(record: dict) -> dict:
+    """The export-time view of one decision, derived from the stored solver
+    verdict (the scenario files are never rewritten):
+
+    - ``strategic``: some legal action other than run is wrong under eval
+      v3's rule.
+    - ``run_only``: the only wrong actions are run.
+    - ``hp_only_pick``: the label's win rate is not significantly higher
+      than some other non-wrong action, so the ranking's fought-HP tie-break
+      (or a later key) is what picked it. The rule's exact sign test needs the
+      paired draws, which are not stored; from the stored win counts alone the
+      rule provably cannot reject when the win-rate gap is under ``WIN_GAP``
+      (the gap test fails first), and when even the most significant pairing
+      the margins allow (p = 2 ** -delta, every discordant draw won by the
+      label) is not below ``ALPHA``. A larger lead may or may not be
+      significant, so it is not flagged.
+    """
+    from battle_solver import ALPHA, WIN_GAP
+    solver = record.get("solver") or {}
+    scores = solver.get("scores") or {}
+    wrong = solver.get("wrong") or {}
+    actions = record.get("actions") or list(scores)
+    label = record.get("action") or solver.get("label_best")
+    strategic = any(action != "run" for action in wrong)
+    run_only = bool(wrong) and all(action == "run" for action in wrong)
+    hp_only = False
+    if label in scores:
+        draws = scores[label].get("draws") or 0
+        for action in actions:
+            if action == label or action in wrong or action not in scores:
+                continue
+            delta = (scores[label].get("wins", 0)
+                     - scores[action].get("wins", 0))
+            gap = delta / draws if draws else 0.0
+            if gap < WIN_GAP - 1e-12 or 2.0 ** -max(0, delta) >= ALPHA:
+                hp_only = True
+                break
+    return {"strategic": strategic, "run_only": run_only,
+            "hp_only_pick": hp_only}
+
+
+def _run_only_sample(rows: list[dict], cap: int) -> list[dict]:
+    """Every k-th run-only decision, sorted by (seed, index), with
+    k = ceil(len / cap): deterministic, spread over the whole set, at most
+    ``cap`` of them."""
+    rows = sorted(rows, key=lambda r: (r["seed"], r["index"]))
+    if cap <= 0:
+        return []
+    k = max(1, -(-len(rows) // cap))
+    return rows[::k]
+
+
+def strategic_train_set(decisions: list[dict]) -> list[dict]:
+    """train_strategic: every strategic decision plus run-only decisions
+    sampled to at most ``RUN_ONLY_SHARE`` of the file. With S strategic ones
+    the run-only cap is S * share / (1 - share), so run-only stays at or
+    under the share of the whole file."""
+    flagged = [(record, decision_flags(record)) for record in decisions]
+    strategic = [record for record, flags in flagged if flags["strategic"]]
+    run_only = [record for record, flags in flagged if flags["run_only"]]
+    cap = int(len(strategic) * RUN_ONLY_SHARE / (1 - RUN_ONLY_SHARE))
+    chosen = strategic + _run_only_sample(run_only, cap)
+    return sorted(chosen, key=lambda r: (r["seed"], r["index"]))
+
+
+def action_mix(decisions: list[dict]) -> dict:
+    """Counts of fight, switch, item and run labels (all four, zero included)."""
+    counts = Counter((d.get("action") or "").split(":")[0] for d in decisions)
+    return {kind: counts.get(kind, 0) for kind in ACTION_KINDS}
+
+
 def _spread(values: list[float]) -> str:
     if not values:
         return "n/a"
@@ -1725,6 +1808,23 @@ def report_solver() -> None:
                   for b in battles)
     print(f"skipped over the time cap: {skipped}/{len(battles)} "
           f"({skipped / max(1, len(battles)):.1%})")
+    flags = [decision_flags(d) for d in decisions]
+    strategic = sum(f["strategic"] for f in flags)
+    run_only = sum(f["run_only"] for f in flags)
+    hp_only = sum(f["hp_only_pick"] for f in flags)
+    hp_strategic = sum(f["hp_only_pick"] and f["strategic"] for f in flags)
+    print(f"derived: total {len(decisions)}, strategic {strategic}, "
+          f"run_only {run_only}, hp_only_pick {hp_only} "
+          f"(within strategic {hp_strategic}/{strategic})")
+    main = [d for d in decisions if d.get("informative")]
+    train = strategic_train_set(select(decisions))
+    for name, rows in (("informative", main), ("train_strategic", train)):
+        mix = action_mix(rows)
+        count = len(rows)
+        print(f"action mix ({name}): " + ", ".join(
+            f"{kind} {n} ({n / max(1, count):.0%})" for kind, n in mix.items())
+            + f"; item share {mix['item']}/{count} "
+              f"({mix['item'] / max(1, count):.0%})")
     mix = Counter(d["action"].split(":")[0] for d in decisions)
     total = sum(mix.values())
     print("action mix (labels):", {a: f"{n} ({n / max(1, total):.0%})"
@@ -1758,15 +1858,22 @@ def _solver_meta(record: dict) -> dict:
 
 
 def export_solver() -> None:
-    """The solver set as chat JSONL, in the same format as ``export``."""
+    """The solver set as chat JSONL, in the same format as ``export``, plus
+    train_strategic.jsonl: every strategic decision and a capped, deterministic
+    sample of the run-only ones."""
     decisions, _ = load_solver()
     chosen = select(decisions)
     main = [d for d in chosen if d["informative"]]
     write_chat(main, SOLVER_TRAIN, SOLVER_TRAIN_META, _solver_meta)
     write_chat(chosen, SOLVER_TRAIN_ALL, SOLVER_TRAIN_ALL_META, _solver_meta)
+    strategic = strategic_train_set(chosen)
+    with SOLVER_TRAIN_STRATEGIC.open("w") as out:
+        for record in strategic:
+            out.write(json.dumps(chat_row(record)) + "\n")
     print(f"wrote {len(main)} informative examples to {SOLVER_TRAIN} (+ "
-          f"{SOLVER_TRAIN_META.name}) and the full set of {len(chosen)} to "
-          f"{SOLVER_TRAIN_ALL} (+ {SOLVER_TRAIN_ALL_META.name})")
+          f"{SOLVER_TRAIN_META.name}), the full set of {len(chosen)} to "
+          f"{SOLVER_TRAIN_ALL} (+ {SOLVER_TRAIN_ALL_META.name}) and "
+          f"{len(strategic)} strategic examples to {SOLVER_TRAIN_STRATEGIC}")
 
 
 if __name__ == "__main__":
