@@ -533,6 +533,16 @@ class PlannerWorlds(Adapter):
                    "stored when this one was recorded, so it cannot be reproduced "
                    "exactly. The closest replay is shown with a red banner: a faithful "
                    "simulation, but not the recorded run."))
+        failed = [c["name"] for c in verified["checks"] if not c["ok"]]
+        if failed and set(failed) <= {"planner prompt text of each decision"}:
+            notes.append("NOT FULLY VERIFIED: the replay played the same decisions to "
+                         "the same end as the recording; only the re-rendered prompt "
+                         "text differs. The recorded prompts are the ones shown.")
+        elif failed:
+            notes.append("NOT THE RECORDED RUN: the replay left the recorded trajectory "
+                         f"(failed checks: {', '.join(failed)}). Everything shown is "
+                         "re-simulated by today's code and the recorded replies; the "
+                         f"recorded episode itself is in {rel(entry['file'])}.")
         recorded = self.arm_case(seed, arm)
         commit = end.get("commit")
         return {"sid": self.sid, "case_id": str(seed), "arm": arm,
