@@ -7,10 +7,16 @@
   behind unseen tiles has no distance until the tiles are seen.
 - determinism: the same world gives the same executor turns and the same
   candidate effects twice.
+- stratified: quotas on a hand-made turn list (a failed call, a non-walk
+  screen, a talk and an unseen area each kept; walks at most half), a
+  walk-heavy selection rejected by the same rule, and on real worlds the
+  selection is deterministic, default mode still equals the old even spread,
+  and the walk share holds.
 - eval_seed_guard: the SFT sampler refuses held-out eval seeds.
 """
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -147,6 +153,75 @@ def seed_guard_case() -> tuple[bool, str]:
     return False, "900100 was accepted"
 
 
+def fake_turn(step: int, situation: str = "free", kind: str = "region",
+              failed: bool = False) -> dict:
+    return {"step": step, "situation": situation,
+            "target": {"kind": kind} if kind else None,
+            "last_failed": failed}
+
+
+def stratified_case() -> tuple[bool, str]:
+    """Quotas on a list with every group, and the same rule rejecting a
+    walk-heavy pick (a check that cannot go red is not a check)."""
+    turns = ([fake_turn(step, kind="door") for step in range(12)]
+             + [fake_turn(20, kind="region"), fake_turn(21, kind="region"),
+                fake_turn(22, kind="region")]
+             + [fake_turn(30, kind="npc"), fake_turn(31, kind="sign")]
+             + [fake_turn(40, situation="dialogue"),
+                fake_turn(41, situation="choice"),
+                fake_turn(42, situation="menu")]
+             + [fake_turn(50, kind="npc", failed=True)])
+    count = 4
+    picked = sft.stratified_turns(turns, count)
+
+    def good(selected: list[dict]) -> bool:
+        groups = [sft.turn_group(turn)[0] for turn in selected]
+        steps = [turn["step"] for turn in selected]
+        return (len(selected) <= count and len(set(steps)) == len(steps)
+                and all(groups.count(group) >= 1 for group in
+                        ("failed", "screen", "talk", "area"))
+                and sum(group in sft.WALK_GROUPS for group in groups)
+                <= int(count * sft.WALK_SHARE))
+
+    green = good(picked)
+    red = not good(turns[:4])  # four walks: no quotas, over the walk share
+    # A pool with only walks and areas: the walk cap must hold even when the
+    # quotas leave free slots (this is the case a walk-share change breaks).
+    walks = ([fake_turn(step, kind="door") for step in range(8)]
+             + [fake_turn(20, kind="region")])
+    picked_walks = sft.stratified_turns(walks, count)
+    walk_groups = [sft.turn_group(turn)[0] for turn in picked_walks]
+    share = sum(group in sft.WALK_GROUPS for group in walk_groups)
+    share_ok = share <= int(count * sft.WALK_SHARE) and len(picked_walks) < count
+    groups = [sft.turn_group(turn)[0] for turn in picked]
+    return green and red and share_ok, (
+        f"{groups} from {len(turns)} turns; walk-heavy pick rejected: {red}; "
+        f"walk-only pool kept {walk_groups} (share {share})")
+
+
+def selection_case(seeds=(6000, 6001, 6002)) -> tuple[bool, str]:
+    """On real worlds: deterministic, default mode is the old even spread,
+    and the walk share holds."""
+    ok = True
+    details = []
+    for seed in seeds:
+        turns = base.play_seed(seed)["turns"]
+        for count in (1, 2, 4):
+            picked = sft.stratified_turns(turns, count)
+            same = picked == sft.stratified_turns(turns, count)
+            default = ([json.dumps(turn, sort_keys=True) for turn in
+                        sft.select_turns(turns, count)]
+                       == [json.dumps(turn, sort_keys=True) for turn in
+                           base.evenly(turns, count)])
+            groups = [sft.turn_group(turn)[0] for turn in picked]
+            walks = sum(group in sft.WALK_GROUPS for group in groups)
+            quota = walks <= int(count * sft.WALK_SHARE)
+            ok = ok and same and default and quota
+            details.append(f"{seed}/{count}: same {same}, default {default}, "
+                           f"walks {walks}")
+    return ok, "; ".join(details)
+
+
 def main() -> int:
     ok = True
     print("progress_rule:")
@@ -163,6 +238,12 @@ def main() -> int:
     ok &= good
     print(f"{'PASS' if good else 'FAIL'} determinism: {detail}")
     shutil.rmtree(folder, ignore_errors=True)
+    good, detail = stratified_case()
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} stratified: {detail}")
+    good, detail = selection_case()
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} selection: {detail}")
     good, detail = seed_guard_case()
     ok &= good
     print(f"{'PASS' if good else 'FAIL'} eval_seed_guard: {detail}")

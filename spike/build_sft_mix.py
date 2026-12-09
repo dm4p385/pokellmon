@@ -23,8 +23,11 @@ Sources and defaults (each can be capped; the default is all of it):
   train_strategic.jsonl (solver-labelled, non-run wrong actions plus a capped
   run-only share); ``informative`` is train.jsonl; ``all`` is train_all.jsonl.
 - executor: states/sft/executor_v1, train.jsonl (accepted calls that made
-  progress). ``--executor-source executor_subq_v1`` reads the SubQ-teacher set
-  instead (same export format).
+  progress). ``--executor-source`` takes one or more SubQ-teacher sets instead
+  (same export format), comma separated, e.g.
+  ``executor_subq_v1,executor_subq_v2,executor_subq_v3``. ``--executor-max-goto-share``
+  caps go_to at that share of the executor rows by dropping go_to examples
+  evenly (unset: no cap).
 
 Then it:
 
@@ -218,6 +221,31 @@ def is_val(source: str, seed: int, pct: int) -> bool:
     return int(digest.hexdigest(), 16) % 100 < pct
 
 
+def cap_goto(rows: list[dict], share: float | None) -> tuple[list[dict], dict]:
+    """Drop go_to executor examples evenly until at most ``share`` of the
+    executor rows are go_to (None or 1: no cap; 0: no go_to at all).
+
+    Keeps the pool's spread: an even draw over the go_to rows in source order,
+    the same rule as the per-source cap.
+    """
+    goto = [row for row in rows
+            if row["source"] == "executor" and row["label_kind"] == "go_to"]
+    total = sum(1 for row in rows if row["source"] == "executor")
+    before = len(goto)
+    if share is None or share >= 1 or not goto:
+        return rows, {"before": before, "after": before,
+                      "total": total, "cap": share}
+    others = total - before
+    keep = int(others * share / (1 - share))
+    kept = evenly(goto, keep)
+    kept_ids = {id(row) for row in kept}
+    kept_ids |= {id(row) for row in rows
+                 if row["source"] != "executor" or row["label_kind"] != "go_to"}
+    rows = [row for row in rows if id(row) in kept_ids]
+    return rows, {"before": before, "after": len(kept),
+                  "total": total - (before - len(kept)), "cap": share}
+
+
 # -- tokenizer --------------------------------------------------------------
 
 def load_tokenizer(name: str, hf_home: Path, thinking: bool):
@@ -298,12 +326,14 @@ def main() -> int:
     parser.add_argument("--battle-set",
                         choices=("strategic", "informative", "all"),
                         default="strategic")
-    parser.add_argument("--executor-source",
-                        choices=("executor_v1", "executor_subq_v1"),
-                        default="executor_v1",
-                        help="executor data folder under states/sft")
-    parser.add_argument("--executor-dir", type=Path,
-                        help="overrides --executor-source")
+    parser.add_argument("--executor-source", default="executor_v1",
+                        help="executor data folder(s) under states/sft, "
+                             "comma separated")
+    parser.add_argument("--executor-dir", type=Path, action="append",
+                        help="overrides --executor-source (repeatable)")
+    parser.add_argument("--executor-max-goto-share", type=float, default=None,
+                        metavar="SHARE",
+                        help="cap go_to at this share of the executor rows")
     cap = lambda text: None if text == "all" else int(text)  # noqa: E731
     parser.add_argument("--planner-cap", type=cap, default=None,
                         metavar="N|all")
@@ -326,8 +356,12 @@ def main() -> int:
 
     planner_dirs = args.planner_dir or [ROOT / "states" / "sft" /
                                        "planner_subq_v2"]
-    executor_dir = args.executor_dir or (ROOT / "states" / "sft" /
-                                         args.executor_source)
+    executor_dirs = args.executor_dir or [
+        ROOT / "states" / "sft" / name.strip()
+        for name in args.executor_source.split(",") if name.strip()]
+    for folder in executor_dirs:
+        if not folder.is_dir():
+            raise SystemExit(f"no executor data folder {folder}")
     if args.include_planner_v1:
         planner_dirs.append(ROOT / "states" / "sft" / "planner_subq_v1")
     scratch = ROOT / "scratch" / "sft_mix" / args.out.name
@@ -346,11 +380,12 @@ def main() -> int:
                "SFT_BATTLE_SOLVER_DIR", ("scenarios",), args.reuse_export)
     rows += battle_examples(args.battle_dir, work, args.battle_set)
     origins.append(("battle", args.battle_dir))
-    work = scratch / "export" / executor_dir.name
-    run_export("gen_sft_executor.py", "export", executor_dir, work,
-               "SFT_EXECUTOR_OUT", ("prompts",), args.reuse_export)
-    rows += executor_examples(executor_dir, work)
-    origins.append(("executor", executor_dir))
+    for executor_dir in executor_dirs:
+        work = scratch / "export" / executor_dir.name
+        run_export("gen_sft_executor.py", "export", executor_dir, work,
+                   "SFT_EXECUTOR_OUT", ("prompts",), args.reuse_export)
+        rows += executor_examples(executor_dir, work)
+        origins.append(("executor", executor_dir))
 
     available = Counter(row["source"] for row in rows)
     rows, duplicates = dedupe(rows)
@@ -368,6 +403,7 @@ def main() -> int:
         capped_counts[source] = (len(pool), len(chosen))
         capped += chosen
     rows = capped
+    rows, goto = cap_goto(rows, args.executor_max_goto_share)
 
     for row in rows:
         row["split"] = ("val" if is_val(row["source"], row["seed"],
@@ -436,6 +472,11 @@ def main() -> int:
         f"seeds: {len({(r['source'], r['seed']) for r in rows})} distinct, "
         f"train {len({(r['source'], r['seed']) for r in train})}, "
         f"val {len({(r['source'], r['seed']) for r in val})}")
+    if goto["cap"] is not None:
+        share = goto["after"] / max(1, goto["total"])
+        lines.append(f"executor go_to cap {goto['cap']:.0%}: "
+                     f"{goto['before']} go_to -> {goto['after']} "
+                     f"({share:.1%} of {goto['total']} executor rows)")
     lines.append("")
     for source in SOURCE_ORDER:
         part = [row for row in rows if row["source"] == source]

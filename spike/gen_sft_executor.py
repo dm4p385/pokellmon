@@ -17,12 +17,24 @@ when asked). ``label`` relabels an existing prompts folder (default
 ``states/sft/executor_v1``) into OUT, reusing its prompts and snapshots
 without touching it.
 
-    play SEED_RANGE [WORKERS]   e.g. play 6000-6019 4
+    play SEED_RANGE [WORKERS] [--select even|stratified] [--per-world K]
+         [--only-target]
     label [SOURCE] [--workers N] [--verify N]
-    report                      kept and full counts, situations, stops,
+    report [SOURCE ...]          kept and full counts, situations, stops,
                                 teacher agreement and tool mix
-    examples [N]                teacher right/scripted wrong and the reverse
+    examples [N] [CALL]         teacher right/scripted wrong and the reverse,
+                                or N kept examples of one tool (CALL)
     export [--fallback scripted] chat JSONL: train.jsonl and train_meta.jsonl
+
+``--select stratified`` samples up to K turns a world by executor situation
+instead of evenly: the situation of a turn is read from what the harness
+shows (the target's kind: person, sign, door, edge or unseen area; the screen:
+free walk, dialogue, yes/no box, menu; and whether the last call failed), and
+quotas reserve slots for the rare ones (a failed call to recover from, a
+non-walk screen, a talk, an unseen area) before walks fill the rest, at most
+half of the slots. ``--only-target`` replays just the scripted call at each
+sampled turn, which is all the label step needs; the default replays every
+candidate call as before.
 
 Eval seeds are refused (``worldgen.training_seeds``: 900000-999999 are held
 out), so no training example comes from a world the evals use. Output
@@ -35,7 +47,7 @@ import json
 import os
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, \
     as_completed
 from functools import partial
@@ -65,6 +77,16 @@ WORKERS = int(os.environ.get("SFT_EXECUTOR_WORKERS", "4"))
 EFFECT_KEYS = ("accepted", "progress", "correct", "reason", "result",
                "situation_before", "situation_after", "distance_before",
                "distance_after", "reached", "stop")
+# Stratified sampling: the target kinds grouped as the executor's jobs, the
+# quota buckets reserved first (in this order), and the most slots walks may
+# take (walks and unseen areas together, since the scripted call for both is
+# go_to).
+TARGET_GROUPS = {"npc": "person", "sign": "sign", "door": "door",
+                 "exit": "edge", "edge": "edge", "region": "area"}
+STRATIFIED_QUOTAS = (("failed", 1), ("screen", 1), ("talk", 1), ("area", 1))
+WALK_GROUPS = ("walk", "area")
+WALK_SHARE = 0.5
+STRATIFIED_PER_WORLD = 4
 
 
 def parse_seeds(text: str) -> list[int]:
@@ -83,6 +105,88 @@ def option(args: list[str], name: str, default):
 
 def call_name(call: str) -> str:
     return call.split("(", 1)[0]
+
+
+# -- choosing which executor turns to keep ----------------------------------
+
+
+def turn_group(turn: dict) -> tuple[str, str]:
+    """(quota group, situation name) of one executor turn.
+
+    The situation is read from what the harness shows: the screen (free walk,
+    dialogue, yes/no box, menu, ...) or, on a free walk, the target's kind
+    (person, sign, door, edge, unseen area). A turn after a failed call is its
+    own group, the recovery moment. ``group`` is what the quotas count;
+    ``name`` is the finer label kept in the data and the report.
+    """
+    situation = str(turn.get("situation") or "")
+    if turn.get("last_failed"):
+        return "failed", f"{situation or 'turn'}_failed"
+    if situation != "free":
+        return "screen", situation or "other_screen"
+    kind = (turn.get("target") or {}).get("kind")
+    name = TARGET_GROUPS.get(kind or "", "other")
+    if name in ("person", "sign"):
+        return "talk", name
+    if name == "area":
+        return "area", name
+    return "walk", name
+
+
+def stratified_groups(turns: list[dict]) -> dict[str, list[int]]:
+    pools: dict[str, list[int]] = defaultdict(list)
+    for index, turn in enumerate(turns):
+        pools[turn_group(turn)[0]].append(index)
+    return pools
+
+
+def stratified_turns(turns: list[dict], count: int) -> list[dict]:
+    """Up to ``count`` turns a world, spread over the executor situations.
+
+    Quotas are filled first (a failed call, a non-walk screen, a talk, an
+    unseen area), each from an even spread over its pool; walks (and unseen
+    areas, whose scripted call is also go_to) then take at most half the
+    slots. Leftover slots go to the non-walk groups before more walks, so a
+    world with only walk turns keeps half its slots empty rather than
+    flooding the set. Deterministic: episode order and equal spreads only.
+    """
+    if count <= 0:
+        return []
+    pools = stratified_groups(turns)
+    chosen: list[int] = []
+
+    def take(group: str, number: int) -> None:
+        if number <= 0:
+            return
+        free = [index for index in pools.get(group, []) if index not in chosen]
+        chosen.extend(base.evenly(free, number))
+
+    for group, quota in STRATIFIED_QUOTAS:
+        if len(chosen) >= count:
+            break
+        take(group, min(quota, count - len(chosen)))
+    walks = sum(1 for index in chosen if turn_group(turns[index])[0]
+                in WALK_GROUPS)
+    take("walk", min(int(count * WALK_SHARE) - walks, count - len(chosen)))
+    for group in ("screen", "talk", "failed", "area"):
+        if len(chosen) >= count:
+            break
+        room = count - len(chosen)
+        if group in WALK_GROUPS:
+            walks = sum(1 for index in chosen if turn_group(turns[index])[0]
+                        in WALK_GROUPS)
+            room = min(room, int(count * WALK_SHARE) - walks)
+        take(group, room)
+    return [turns[index] for index in sorted(chosen)]
+
+
+def select_turns(turns: list[dict], count: int, select: str = "even") -> list:
+    """The kept turns under a named sampling mode (default: evenly)."""
+    if select == "stratified":
+        return stratified_turns(turns, count)
+    if select != "even":
+        raise ValueError(f"no sampling mode {select!r}: even or stratified")
+    return base.evenly(turns, count)
 
 
 # -- teachers ----------------------------------------------------------------
@@ -186,14 +290,23 @@ def default_battle_player():
     return battle_call
 
 
-def play_seed(seed: int, count: int) -> dict:
+def play_seed(seed: int, count: int, select: str = "even",
+              only_target: bool = False) -> dict:
     """Sample one world and write its decisions (kept flag per prompt)."""
     path = PROMPTS / f"{seed}.jsonl"
     if path.exists():
         return {"seed": seed, "skip": True}
-    episode, records = base.sample_seed(seed, count, SNAP,
-                                        battle_player=default_battle_player())
+    episode, records = base.sample_seed(
+        seed, count, SNAP, battle_player=default_battle_player(),
+        select=None if select == "even" else (
+            lambda turns, number: select_turns(turns, number, select)),
+        only_target=only_target)
+    by_step = {turn["step"]: turn for turn in episode["turns"]}
     for record in records:
+        if select != "even":
+            turn = by_step.get(record["step"], {})
+            record["last_failed"] = bool(turn.get("last_failed"))
+            record["exec_group"], record["exec_situation"] = turn_group(record)
         effect = record["candidates"].get(record["call"])
         record["kept"] = bool(effect and effect["correct"])
         record["kept_reason"] = effect["reason"] if effect else "no candidate"
@@ -208,6 +321,9 @@ def play_seed(seed: int, count: int) -> dict:
                "selected": len(records),
                "situations": dict(Counter(r["situation"] for r in records)),
                "kept": sum(record["kept"] for record in records)}
+    if select != "even":
+        summary.update(sampling=select, per_world=count, exec_situations=dict(
+            Counter(r["exec_situation"] for r in records)))
     if TEACHER != "scripted":
         summary.update(teacher=TEACHER, scripted_kept=sum(
             bool(record.get("scripted_kept")) for record in records),
@@ -223,17 +339,20 @@ def play_seed(seed: int, count: int) -> dict:
             "kept": sum(record["kept"] for record in records)}
 
 
-def play(seeds: list[int], workers: int = 1) -> None:
+def play(seeds: list[int], workers: int = 1, select: str = "even",
+         per_world: int | None = None, only_target: bool = False) -> None:
     if TEACHER != "scripted" and workers > 1:
         raise SystemExit("a teacher run asks the provider from one process; "
                          f"use 1 worker, not {workers}")
-    count = base.per_world(seeds)
+    count = per_world or (base.per_world(seeds) if select == "even"
+                          else STRATIFIED_PER_WORLD)
     todo = [seed for seed in seeds if not (PROMPTS / f"{seed}.jsonl").exists()]
     print(f"{len(seeds) - len(todo)} done, {len(todo)} to play, "
-          f"{count} turns a world, {workers} workers", flush=True)
+          f"{count} turns a world ({select}), {workers} workers", flush=True)
     if workers > 1:
         with ProcessPoolExecutor(workers) as pool:
-            futures = [pool.submit(play_seed, seed, count) for seed in todo]
+            futures = [pool.submit(play_seed, seed, count, select, only_target)
+                       for seed in todo]
             for future in futures:
                 result = future.result()
                 print(f"seed {result['seed']}: {result.get('stop')} "
@@ -242,7 +361,7 @@ def play(seeds: list[int], workers: int = 1) -> None:
     else:
         for seed in todo:
             started = time.monotonic()
-            result = play_seed(seed, count)
+            result = play_seed(seed, count, select, only_target)
             print(f"seed {result['seed']}: {result.get('stop')} "
                   f"turns {result.get('turns')} kept {result.get('kept')} "
                   f"({time.monotonic() - started:.0f} s)", flush=True)
@@ -387,56 +506,103 @@ def label(source: Path = SOURCE, workers: int = WORKERS,
 # -- reading, report and export ---------------------------------------------
 
 
-def load() -> tuple[list[dict], list[dict]]:
+def load_folder(folder: Path) -> tuple[list[dict], list[dict]]:
+    """(decisions, worlds) of one prompts folder or data folder."""
+    prompts = folder / "prompts" if (folder / "prompts").is_dir() else folder
     decisions, worlds = [], []
-    for path in sorted(PROMPTS.glob("*.jsonl")):
+    for path in sorted(prompts.glob("*.jsonl")):
         for row in map(json.loads, path.read_text().splitlines()):
             (worlds if row.get("kind") == "world" else decisions).append(row)
     return decisions, worlds
 
 
-def report() -> None:
-    decisions, worlds = load()
-    kept = [row for row in decisions if row.get("kept")]
-    print(f"executor set: {len(kept)} kept of {len(decisions)} decisions "
-          f"from {len(worlds)} worlds")
-    print("situations:", dict(Counter(row["situation"] for row in decisions)))
-    print("kept situations:", dict(Counter(row["situation"] for row in kept)))
-    print("calls kept:", dict(Counter(call_name(row["call"])
-                                      for row in kept).most_common()))
-    print("reasons:", dict(Counter(
-        row.get("kept_reason", "") for row in decisions
-        if not row.get("kept")).most_common(8)))
-    print("stops:", dict(Counter(
-        str(world.get("stop", "")).split(" [")[0][:60]
-        for world in worlds).most_common()))
-    teacher = [row for row in decisions if row.get("teacher")]
-    if not teacher:
-        return
-    total = len(teacher)
-    errors = [row for row in teacher if row.get("teacher_error")]
-    parsed = [row for row in teacher if row.get("teacher_call")]
-    kept_by = [row for row in teacher if row.get("label_source")]
-    scripted = [row for row in teacher if row.get("scripted_kept")]
-    agree = [row for row in parsed
-             if row["teacher_call"] == row["scripted_call"]]
-    print(f"\nteacher {dict(Counter(row['teacher'] for row in teacher))}:")
-    print(f"  provider errors: {len(errors)}/{total} (never labelled)")
-    print(f"  kept: teacher {len(kept_by)}/{total} "
-          f"({len(kept_by) / total:.1%}), scripted on the same prompts "
-          f"{len(scripted)}/{total} ({len(scripted) / total:.1%})")
-    print(f"  agreement: {len(agree)}/{len(parsed)} parsed "
-          f"({len(agree) / max(1, len(parsed)):.1%})")
-    for name, rows in (("teacher calls", parsed), ("teacher kept", kept_by)):
-        print(f"  {name}:", dict(Counter(call_name(row["teacher_call"])
-                                         for row in rows).most_common()))
-    print("  scripted calls:", dict(Counter(
-        call_name(row["scripted_call"]) for row in teacher).most_common()))
+def load() -> tuple[list[dict], list[dict]]:
+    return load_folder(OUT)
 
 
-def examples(count: int = 3) -> None:
+def exec_situation(row: dict) -> str:
+    """The stored stratified situation, or the same rule on older rows."""
+    if row.get("exec_situation"):
+        return row["exec_situation"]
+    return turn_group({"situation": row.get("situation", ""),
+                       "target": row.get("target"),
+                       "last_failed": row.get("last_failed", False)})[1]
+
+
+def row_call(row: dict) -> str:
+    """The label a row exports: the teacher's kept call, or the scripted one."""
+    if row.get("kept"):
+        return row.get("teacher_call") or row.get("call") or ""
+    return ""
+
+
+def folder_of(text: str) -> Path:
+    path = Path(text)
+    if path.is_dir():
+        return path
+    candidate = ROOT / "states" / "sft" / text
+    if candidate.is_dir():
+        return candidate
+    raise SystemExit(f"no data folder {text}")
+
+
+def report(folders: list[Path] | None = None) -> None:
+    for folder in folders or [OUT]:
+        decisions, worlds = load_folder(folder)
+        kept = [row for row in decisions if row.get("kept")]
+        print(f"\n== {folder}")
+        print(f"executor set: {len(kept)} kept of {len(decisions)} decisions "
+              f"from {len(worlds)} worlds")
+        counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+        for row in decisions:
+            cell = counts[exec_situation(row)]
+            cell[0] += 1
+            cell[1] += 1 if row.get("kept") else 0
+        for name, (total, good) in sorted(
+                counts.items(), key=lambda item: (-item[1][0], item[0])):
+            print(f"  {name:16} {good:5}/{total:5} kept {good / total:6.1%}")
+        print("  kept calls:", dict(Counter(call_name(row_call(row))
+                                           for row in kept).most_common()))
+        print("  stops:", dict(Counter(
+            str(world.get("stop", "")).split(" [")[0][:60]
+            for world in worlds).most_common(6)))
+        teacher = [row for row in decisions if row.get("teacher")]
+        if teacher:
+            errors = sum(bool(row.get("teacher_error")) for row in teacher)
+            print(f"  provider errors: {errors}/{len(teacher)}")
+
+
+def print_row(row: dict) -> None:
+    target = row.get("target") or {}
+    print(f"  {row['id']} seed {row['seed']} step {row['step']} "
+          f"{row['situation']} at {row['map']} {row['position']} "
+          f"target {target.get('label')} ({target.get('kind')})")
+    print(f"    scripted: {row.get('scripted_call') or row.get('call')} "
+          f"({row.get('scripted_reason') or row.get('kept_reason', '')})")
+    reply = row.get("teacher_call") or f"raw {row.get('reply')!r}"
+    print(f"    {row.get('teacher')}: {reply} "
+          f"({'kept' if row.get('kept') else 'not kept'}: "
+          f"{row.get('kept_reason', '')}"
+          + (f"; {row['parse_error']}" if row.get("parse_error") else "") + ")")
+    text = row["prompt"]
+    for marker in ("TARGET:", "Situation:", "TEXT READ"):
+        line = next((line for line in text.splitlines()
+                     if line.startswith(marker)), "")
+        if line:
+            print(f"    {line[:180]}")
+
+
+def examples(count: int = 3, call: str = "") -> None:
     decisions, _ = load()
     rows = [row for row in decisions if row.get("teacher")]
+    if call:
+        pool = [row for row in rows
+                if call_name(row.get("teacher_call") or "") == call]
+        kept = [row for row in pool if row.get("kept")]
+        print(f"\n{call}: {len(kept)} kept of {len(pool)} teacher calls")
+        for row in (kept or pool)[:count]:
+            print_row(row)
+        return
     pools = (("teacher right, scripted wrong",
               [row for row in rows if row["kept"]
                and not row.get("scripted_kept")]),
@@ -446,23 +612,7 @@ def examples(count: int = 3) -> None:
     for title, pool in pools:
         print(f"\n{title}: {len(pool)}")
         for row in pool[:count]:
-            target = row.get("target") or {}
-            print(f"  {row['id']} seed {row['seed']} step {row['step']} "
-                  f"{row['situation']} at {row['map']} {row['position']} "
-                  f"target {target.get('label')} ({target.get('kind')})")
-            print(f"    scripted: {row['scripted_call']} "
-                  f"({row.get('scripted_reason', '')})")
-            reply = row["teacher_call"] or f"raw {row.get('reply')!r}"
-            print(f"    {row['teacher']}: {reply} "
-                  f"({row.get('kept_reason', '')}"
-                  + (f"; {row['parse_error']}" if row.get("parse_error")
-                     else "") + ")")
-            text = row["prompt"]
-            for marker in ("TARGET:", "Situation:", "TEXT READ"):
-                line = next((line for line in text.splitlines()
-                             if line.startswith(marker)), "")
-                if line:
-                    print(f"    {line[:180]}")
+            print_row(row)
 
 
 def label_of(row: dict, fallback: str = "") -> tuple[str, str]:
@@ -521,8 +671,12 @@ def main() -> None:
         if TEACHER != "scripted":
             print(f"teacher {TEACHER}: prompts are labelled as sampled",
                   flush=True)
-        play(parse_seeds(args[1]),
-             int(args[2]) if len(args) > 2 else 1)
+        workers = int(args[2]) if len(args) > 2 and args[2].isdigit() else 1
+        per_world = option(args, "--per-world", None)
+        play(parse_seeds(args[1]), int(option(args, "--workers", workers)),
+             option(args, "--select", "even"),
+             int(per_world) if per_world else None,
+             "--only-target" in args)
     elif command == "label":
         source = Path(args[1]) if len(args) > 1 and not args[1].startswith(
             "--") else SOURCE
@@ -531,9 +685,13 @@ def main() -> None:
     elif command == "export":
         export(option(args, "--fallback", ""))
     elif command == "examples":
-        examples(int(args[1]) if len(args) > 1 else 3)
+        count = int(args[1]) if len(args) > 1 and args[1].isdigit() else 3
+        call = next((item for item in args[1:] if not item.isdigit()), "")
+        examples(count, call)
     else:
-        report()
+        folders = [folder_of(item) for item in args[1:]
+                   if not item.startswith("--")]
+        report(folders or None)
 
 
 if __name__ == "__main__":

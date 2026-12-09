@@ -19,6 +19,8 @@ caught too:
   sft_data_check's comparison. Planted: the first eval v2 prompt.
 - split_disjoint: no (source, seed) in both train and val. Planted: one row
   copied into the other split.
+- executor_goto (with --max-goto-share): go_to is at most that share of the
+  executor rows. Planted: enough go_to rows to pass the limit.
 """
 from __future__ import annotations
 
@@ -164,6 +166,16 @@ def split_audit(rows: list[dict]) -> list:
     return sorted(train & val)
 
 
+def goto_share_audit(rows: list[dict], limit: float = 0.5) -> list:
+    """go_to executor rows when they exceed ``limit`` of the executor rows."""
+    executor = [row for row in rows if row["source"] == "executor"]
+    goto = [row for row in executor
+            if row["meta"].get("label_kind") == "go_to"]
+    if executor and len(goto) / len(executor) > limit:
+        return goto
+    return []
+
+
 # -- the check harness -------------------------------------------------------
 
 class Check:
@@ -176,14 +188,15 @@ class Check:
 
 
 def planted(check: Check, label: str, audit, rows: list[dict],
-            bad: dict, say=lambda found: str(found[:3])) -> None:
+            bad, say=lambda found: str(found[:3])) -> None:
     """The audit must find nothing in the mix and something in mix + bad."""
+    extra = bad if isinstance(bad, list) else [bad]
     real = audit(rows)
-    red = audit(rows + [bad])
+    red = audit(rows + extra)
     check.add(label, not real and bool(red),
               f"{len(real)} in the mix"
               + (f" {say(real)}" if real else "")
-              + f"; planted row: "
+              + f"; planted row(s): "
               + (say(red) if red else "MISSED (the check is broken)"))
 
 
@@ -199,6 +212,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--mix", type=Path,
                         default=ROOT / "states" / "sft" / "mix" / "v1")
+    parser.add_argument("--max-goto-share", type=float, default=None,
+                        metavar="SHARE",
+                        help="also audit go_to's share of executor rows")
     args = parser.parse_args()
     rows = load(args.mix)
     check = Check()
@@ -219,6 +235,20 @@ def main() -> int:
     planted(check, "split_disjoint", split_audit, rows,
             dict(rows[0], split=other) if rows else
             {"source": "planner", "seed": 0, "split": "train"})
+    limit = args.max_goto_share
+    if limit is not None and limit < 1:
+        executor = [row for row in rows if row["source"] == "executor"]
+        goto = [row for row in executor
+                if row["meta"].get("label_kind") == "go_to"]
+        others = len(executor) - len(goto)
+        need = max(1, int(others * limit / (1 - limit)) - len(goto) + 1)
+        bad = goto[0] if goto else {
+            "source": "executor", "seed": 0, "split": "train",
+            "prompt": "probe", "reply": 'go_to("N1")',
+            "meta": {"label_kind": "go_to"}}
+        planted(check, "executor_goto",
+                lambda rs: goto_share_audit(rs, limit), rows, [bad] * need,
+                say=lambda found: f"{len(found)} go_to rows")
     print(f"{len(rows)} rows: "
           f"{sum(row['split'] == 'train' for row in rows)} train, "
           f"{sum(row['split'] == 'val' for row in rows)} val")

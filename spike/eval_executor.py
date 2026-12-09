@@ -121,6 +121,30 @@ def per_world(seeds: list[int]) -> int:
 # -- playing one world -------------------------------------------------------
 
 
+def recorded_battles(player, log: list):
+    """The battle player, logging each call it returns for an exact replay."""
+    def recorded(policy, obs):
+        call = player(policy, obs)
+        log.append(call.render() if call is not None else "")
+        return call
+    recorded.battle_name = battle_player_name(player)
+    return recorded
+
+
+def replayed_battles(log: list, player):
+    """The logged battle calls in order, then the player itself if the log
+    runs out (a different trajectory, never expected)."""
+    calls = iter(log)
+
+    def replayed(policy, obs):
+        text = next(calls, None)
+        if text is None:
+            return player(policy, obs)
+        return parse_tool_call(text) if text else None
+    replayed.battle_name = battle_player_name(player)
+    return replayed
+
+
 def samplable(obs, state: dict, target) -> bool:
     """A turn the live harness hands to the model executor."""
     if state.get("in_battle") or obs.situation in BATTLE_SITUATIONS:
@@ -144,6 +168,10 @@ class CollectingPlanner(WorldPlanner):
         state = read_state(self.runner.emu)
         target = self.runner.target
         if samplable(obs, state, target):
+            last = next((item for item in reversed(self.runner.recent_calls)
+                         if not item.get("auto")), None)
+            failed = bool(last and str(last.get("result") or "").startswith(
+                "error:"))
             call = super().act(obs)
             self.turns.append({
                 "step": self.runner.step,
@@ -155,6 +183,7 @@ class CollectingPlanner(WorldPlanner):
                 "position": [state["x"], state["y"]],
                 "text": state.get("text") or "",
                 "target": target.to_dict() if target is not None else None,
+                "last_failed": failed,
                 "call": call.render(),
             })
             return call
@@ -162,16 +191,20 @@ class CollectingPlanner(WorldPlanner):
 
 
 def play_seed(seed: int, limit: int = PLAY_STEPS,
-              battle_player=None) -> dict:
+              battle_player=None, battle_log: list | None = None) -> dict:
     """One scripted episode; the executor turns it was asked. ``battle_player``
     plays the battle menus (default the oracle's ``rule_battle``; the data
-    generators pass the fast solver)."""
+    generators pass the fast solver). ``battle_log`` collects each battle call
+    so ``capture_seed`` can replay the same episode exactly: the solver's
+    wall-clock cap makes a second play differ under CPU load."""
     world = generate_world(seed, battle_gates=world_setting(seed))
     register(world)
     try:
         game = SimGame(world, Rng(world.seed))
         policy = CollectingPlanner(game)
-        policy.battle_player = battle_player or rule_battle
+        player = battle_player or rule_battle
+        policy.battle_player = (recorded_battles(player, battle_log)
+                                if battle_log is not None else player)
         sim = SimRunner(game, policy=policy, config=sim_config(limit))
         sim.start()
         stop = ""
@@ -632,11 +665,21 @@ def prompt_rows(seed: int) -> list[dict]:
 
 
 def sample_seed(seed: int, count: int, snap_dir: Path,
-                battle_player=None) -> tuple[dict, list[dict]]:
-    """Play one world, keep ``count`` executor turns evenly spaced, save their
-    state and replay every candidate call. Returns the episode and records."""
-    episode = play_seed(seed, battle_player=battle_player)
-    chosen = evenly(episode["turns"], count)
+                battle_player=None, select=None,
+                only_target: bool = False) -> tuple[dict, list[dict]]:
+    """Play one world, keep up to ``count`` executor turns, save their state
+    and replay candidate calls. Returns the episode and records.
+
+    ``select`` picks the kept turns from the episode's (turns, count); the
+    default is ``evenly`` (unchanged). ``only_target`` replays just the
+    scripted call at each turn: enough for its own verdict, since a teacher's
+    call is replayed by the label step itself."""
+    battle_log = [] if battle_player is not None else None
+    episode = play_seed(seed, battle_player=battle_player,
+                        battle_log=battle_log)
+    chosen = (select or evenly)(episode["turns"], count)
+    if battle_log is not None:
+        battle_player = replayed_battles(battle_log, battle_player)
     records = capture_seed(seed, chosen, snap_dir, battle_player=battle_player)
     world = generate_world(seed, battle_gates=world_setting(seed))
     register(world)
@@ -658,8 +701,10 @@ def sample_seed(seed: int, count: int, snap_dir: Path,
                 raise RuntimeError(f"{record['id']}: the prompt re-rendered "
                                    "from the saved state differs")
             effects = {}
-            for call in candidates(obs, sim.harness.target, state,
-                                   sim.harness.world):
+            calls = ([record["call"]] if only_target
+                     else candidates(obs, sim.harness.target, state,
+                                     sim.harness.world))
+            for call in calls:
                 effects[call] = replay(seed, stem, call, world)
             record["candidates"] = effects
             sim.close()
