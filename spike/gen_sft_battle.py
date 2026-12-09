@@ -779,12 +779,13 @@ def new_game(scenario: dict, world) -> SimGame:
     return game
 
 
-def open_runner(scenario: dict, world,
-                max_turns: int = MAX_TURNS) -> tuple[SimRunner, SimGame]:
+def open_runner(scenario: dict, world, max_turns: int = MAX_TURNS,
+                battle_stall: bool = True) -> tuple[SimRunner, SimGame]:
     """A SimRunner on the scenario's battle, at its first prompt."""
     game = new_game(scenario, world)
-    sim_runner = SimRunner(game, policy=BridgePolicy(),
-                           config=sim_config(max_turns))
+    config = sim_config(max_turns)
+    config.battle_stall = battle_stall
+    sim_runner = SimRunner(game, policy=BridgePolicy(), config=config)
     sim_runner.start()
     # Mid-run: the battle is already under way, so the start and no-target
     # planner triggers must not fire (a standalone battle has no target).

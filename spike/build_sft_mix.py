@@ -120,6 +120,19 @@ def example(source: str, origin: str, seed: int, ident: str, step: int,
             "prompt": prompt, "reply": reply, "extra": extra or {}}
 
 
+BATTLE_LINE = ("enemy HP", "battle ended", "switched to")
+
+
+def battle_stall(trigger: str, prompt: str) -> bool:
+    """A stall replan raised by repeated battle moves (eval-v3 Amendment 5:
+    the live harness counts them, so the planner was told of a stall that
+    was a battle): one of the last 4 RECENT lines is a battle result."""
+    if trigger != "stall":
+        return False
+    recent = prompt.rsplit("== RECENT ==", 1)[-1].strip().splitlines()[-4:]
+    return any(word in line for line in recent for word in BATTLE_LINE)
+
+
 def planner_examples(live: Path, work: Path, setname: str) -> list[dict]:
     from gen_sft_planner import label_kind
     if setname == "main":
@@ -130,15 +143,19 @@ def planner_examples(live: Path, work: Path, setname: str) -> list[dict]:
     if len(rows) != len(metas):
         raise SystemExit(f"{train}: {len(rows)} examples but "
                          f"{len(metas)} meta")
-    out = []
+    out, stalls = [], 0
     for row, m in zip(rows, metas):
         prompt, reply = chat_example(row)
+        if battle_stall(m["trigger"], prompt):
+            stalls += 1
+            continue
         out.append(example(
             "planner", live.name, m["seed"], f"world:{m['seed']}", m["step"],
             m["trigger"], label_kind({"label": m["label"], "prompt": prompt}),
             prompt, reply,
             {"credited": m.get("credited"), "map": m.get("map"),
              "label": m.get("label")}))
+    print(f"{live.name}: {stalls} battle-stall planner rows dropped")
     return out
 
 

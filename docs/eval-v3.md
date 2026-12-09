@@ -325,3 +325,33 @@ threshold changes.
   900000-900099, `states/eval/episodes_v4`): oracle 0.658 [0.599, 0.716],
   explorer 0.356 [0.322, 0.391], random 0.194 [0.162, 0.227]. Earlier E3
   results are archived and not compared (version 1 worlds, `rule_battle`).
+
+## Amendment 5 (2026-12-10, E5 battles do not end on a stall replan)
+
+Found in the first 9B E5 run (416 of 500 seeds before the budget stop): 98
+of the 9B's battles ended "unfinished" because the harness's
+repeated-signature stall trigger (one signature 4 times in 12 decisions)
+counted battle moves, asked the planner mid-battle, and E5's loop treats any
+planner turn as the end of the battle. It fired even while the enemy's HP
+was falling (seed 910011: TACKLE, 1 HP a turn). The calibration arms play
+the battle simulator directly and never meet the trigger, so the scoring was
+unfair to every LLM arm. No threshold changes.
+
+- `RunConfig.battle_stall` (default on: the live harness and all data
+  generators are unchanged) says whether decisions made in battle count
+  toward the stall trigger. E5 turns it off for every LLM arm
+  (`eval_battle_whole.open_runner(..., battle_stall=False)`), so a battle
+  ends only on a win, a loss, a run, a catch or a refusal.
+- Battles that ended on the stall replan are archived
+  (`states/eval/battle_whole/results_qwen_stalled.jsonl`) and replayed: the
+  stored decisions replay deterministically and the model is asked from the
+  first decision after the old stop. Battles that ended any other way are
+  unaffected (the trigger never fired in them) and are kept.
+- Reported alongside: a whiteout (`SimEpisodeEnd`) is a loss; a simulator
+  refusal (party-screen fade after a switch, the battle BAG) is counted per
+  arm and is a loss in the win rate, as before (refusals follow from the
+  arm's own choices). The 9B had 30 refusals in 416 battles.
+- Live runs (E6) keep the trigger on for every arm. The planner SFT data
+  holds a few credited rows (4 at this writing) whose stall trigger came from
+  repeated battle moves (a battle result in the last 4 RECENT lines);
+  the mix builder drops them (no regeneration).

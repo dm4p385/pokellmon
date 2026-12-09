@@ -209,7 +209,8 @@ def play_model(seed: int, arm: str, path: Path, sample: int = 0) -> dict:
     outcome = "unfinished"
     try:
         sim_runner, game = open_runner(scenario, world,
-                                       max_turns=MAX_MODEL_TURNS)
+                                       max_turns=MAX_MODEL_TURNS,
+                                       battle_stall=False)
         hp_at_start = [mon.hp for mon in game.mons]
         with ChoiceLog(game.battle), path.open("a") as handle:
             turn = sim_runner.next_turn()

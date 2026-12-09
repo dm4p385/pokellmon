@@ -149,6 +149,10 @@ class RunConfig:
     # Off: the model makes every free-movement call. On: the harness executes
     # the target itself and the model gets no free tools (0.10 section E).
     harness_walks: bool = False
+    # On: battle moves count toward the repeated-signature stall, so four
+    # uses of one move in a battle ask the planner. Off: only decisions out of
+    # battle count (E5 Amendment 5: a whole-battle eval must not end on it).
+    battle_stall: bool = True
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -1557,8 +1561,9 @@ class Runner:
                         "x": before["x"], "y": before["y"],
                         "overworld": before["situation"] == "free",
                         "talk": talk}
-            self.decision_history.append(decision)
-            self.decision_history = self.decision_history[-12:]
+            if self.config.battle_stall or not before["in_battle"]:
+                self.decision_history.append(decision)
+                self.decision_history = self.decision_history[-12:]
             self.loop_history.append({
                 "step": step,
                 "first_visit": self.world.first_visit.get(
