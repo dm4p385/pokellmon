@@ -39,6 +39,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import functools
 import math
+import random
 import sys
 import time
 from dataclasses import dataclass, field
@@ -690,13 +691,14 @@ def play_policy(scenario: dict, policy: str = "heal", draws: int = DRAWS,
                 record: list | None = None) -> dict:
     """Play a whole battle with one arm and return its metrics.
 
-    ``policy`` is a portfolio name (a fixed policy at every decision) or
-    ``"solver"`` (the solver's best action at every menu decision).  The
-    battle is the scenario's own; metrics: outcome, whether it won, the
-    fought-HP fraction (mons ever on the field, final HP over HP at the
-    start, capped at 1), items used and turns.  ``record`` (solver only)
-    collects each menu decision: index, the prefix before it, the solver's
-    action and the rule's.
+    ``policy`` is a portfolio name (a fixed policy at every decision),
+    ``"random"`` (uniform over the offered actions at every menu, seeded by
+    the scenario) or ``"solver"`` (the solver's best action at every menu
+    decision).  The battle is the scenario's own; metrics: outcome, whether
+    it won, the fought-HP fraction (mons ever on the field, final HP over HP
+    at the start, capped at 1), items used and turns.  ``record`` (solver
+    only) collects each menu decision: index, the prefix before it, the
+    solver's action and the rule's.
     """
     battle = build_battle(scenario)
     hp_at_start = [mon.hp for mon in battle.party]
@@ -704,6 +706,7 @@ def play_policy(scenario: dict, policy: str = "heal", draws: int = DRAWS,
     walk.fought.add(battle.active_index[0])
     prefix: list[str] = []
     state = _PolicyState()
+    rng = random.Random(scenario.get("battle_seed", 0))
     decisions = unsupported = 0
     error = ""
     try:
@@ -732,10 +735,13 @@ def play_policy(scenario: dict, policy: str = "heal", draws: int = DRAWS,
                                    "rule": (action_id(rule_pick)
                                             if rule_pick else None)})
             else:
-                choose = POLICIES.get(policy, _greedy)
-                choice = choose(battle, state)
-                if choice is None:
-                    choice = rule_choice(battle)
+                if policy == "random" and _is_menu(battle):
+                    choice = rng.choice(list(battle.choices()))
+                else:
+                    choose = POLICIES.get(policy, _greedy)
+                    choice = choose(battle, state)
+                    if choice is None:
+                        choice = rule_choice(battle)
             if choice is None:
                 error = "the battle waits on nothing"
                 break
