@@ -60,7 +60,6 @@ from sim_key import (Key, acceptable, hindsight_acceptable,  # noqa: E402
                      quest_progress, stem_prompt)
 
 from pokellmon.output import ToolCall  # noqa: E402
-from pokellmon.oracle import rule_battle  # noqa: E402
 from pokellmon.sim.battle import Refused  # noqa: E402
 from pokellmon.sim.game import SimEpisodeEnd, SimGame, SimUnsupported  # noqa: E402
 from pokellmon.sim.quest import BADGE  # noqa: E402
@@ -215,6 +214,14 @@ def world_setting(seed: int) -> bool:
     return seed % 2 == 1
 
 
+def default_battle_player():
+    """The battle player new planner data is generated with: the battle
+    solver's named fast setting (docs/whiteout-diagnosis.md). Imported here so
+    the solver is loaded only when data is actually played."""
+    from battle_solver import battle_call
+    return battle_call
+
+
 def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
               out_dir: Path = WORLDS, log=print,
               key_decisions: bool = True, teacher_class: type = Teacher,
@@ -226,8 +233,8 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
     subclass ``Teacher``); the default is the training path's own.
     ``game_kwargs`` are extra ``SimGame`` options (an eval's simulator
     settings); the training path passes none. ``battle_player`` is the
-    callable that plays battle menus (default ``oracle.rule_battle``); its
-    name is recorded in the world summary.
+    callable that plays battle menus (default ``default_battle_player``, the
+    fast solver); its name is recorded in the world summary.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     final = out_dir / f"{seed}.jsonl"
@@ -241,7 +248,7 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
     try:
         game = SimGame(world, Rng(world.seed), **(game_kwargs or {}))
         teacher = teacher_class(game, call)
-        teacher.battle_player = battle_player or rule_battle
+        teacher.battle_player = battle_player or default_battle_player()
         sim = SimRunner(game, policy=teacher, config=sim_config(MAX_STEPS))
         sim.start()
         harness = sim.harness
@@ -305,7 +312,9 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
         except ProviderFailed as exc:
             stop = f"provider error: {exc}"
         summary = {"kind": "world", "seed": seed, "battle_gates": gates,
-                   "first_stage_starter": True, "stop": stop, "steps": harness.step,
+                   "first_stage_starter": True,
+                   "worldgen_version": world.worldgen_version,
+                   "stop": stop, "steps": harness.step,
                    "battle_player": battle_player_name(teacher.battle_player),
                    "decisions": counts["decisions"],
                    "battles": game.battles,
@@ -338,6 +347,7 @@ def decision(seed, gates, step, row, chats, saved, key, world, pre,
         row.get("planner_rejected", "")
     record = {
         "kind": "decision", "seed": seed, "battle_gates": gates,
+        "worldgen_version": world.worldgen_version,
         "step": step, "map": location(first["prompt"]),
         "trigger": row.get("planner_trigger", ""),
         "prompt": first["prompt"], "raw": first["raw"],

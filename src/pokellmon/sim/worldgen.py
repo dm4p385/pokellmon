@@ -65,6 +65,12 @@ LAND_SPECIES = (
 # 1 for a second mon (6). The leader: 4 + 2, plus 1 (7). A gift: 7. The
 # start party: 5. generate_world refuses a world past it.
 WORLD_MAX_LEVEL = 8
+# The world generator's version. Version 2 (2026-12-09) adds a required gift
+# of a second party mon on the first route and caps the gym leader's team at
+# the party the quest path guarantees. Version 1 is kept so recorded lines
+# replay exactly; generate_world(..., worldgen_version=1).
+WORLDGEN_VERSION = 2
+
 # Worlds generate only species whose every property up to WORLD_MAX_LEVEL is
 # ported (battle.species_allowed), so nothing is refused mid-episode: wild
 # and trainer mons from ENEMY_SPECIES, the start party and gifts from
@@ -336,6 +342,8 @@ class SimWorld:
     respawn: tuple[tuple[int, int], int, int] | None = None
     respawns: dict[tuple[int, int], tuple[tuple[int, int], int, int]] = field(
         default_factory=dict)
+    # The generator version this world was made with (1 before 2026-12-09).
+    worldgen_version: int = 1
 
     def arrival(self, key, tile) -> tuple[tuple[int, int], tuple[int, int]]:
         """Map and standing tile after taking the warp at ``tile``: the
@@ -857,15 +865,25 @@ def training_seeds(seeds: list[int]) -> list[int]:
 
 
 def generate_world(seed: int, battle_gates: bool = False,
-                   first_stage_starter: bool = True) -> SimWorld:
+                   first_stage_starter: bool = True,
+                   worldgen_version: int = WORLDGEN_VERSION) -> SimWorld:
     """One world. ``battle_gates`` adds trainer battle gates (needs Track A's
     battles); without it the only battle is the gym leader's, the goal.
     ``first_stage_starter=False`` draws the start party from all of
     PLAYER_SPECIES, as worlds did before 2026-12-09, so recorded planner data
-    without the flag replays exactly."""
+    without the flag replays exactly. ``worldgen_version=1`` generates as the
+    code did before version 2 (no required second-mon gift, the leader always
+    has two mons), so recorded lines replay exactly; the default is the
+    current version."""
     rng = random.Random(seed)
     names = Names(rng)
     chain = _Chain(rng, names)
+    v2 = worldgen_version >= 2
+    starter = None
+    if v2:
+        # Drawn before the chain so the required gift can avoid its species.
+        starter = rng.choice(STARTER_SPECIES if first_stage_starter
+                             else PLAYER_SPECIES)
     n_towns = rng.choice((2, 3, 3, 4))
 
     towns: list[Area] = []
@@ -946,12 +964,22 @@ def generate_world(seed: int, battle_gates: bool = False,
     sites = [("route", route) for route in routes] + [("gym", gym_town)]
     gate_count = min(len(sites), rng.choice((1, 2, 2, 3, 3)))
     gate_sites = sorted(rng.sample(sites, gate_count), key=lambda item: item[1].index)
+    if v2:
+        # The first gate is on the first route, so the required gift below is
+        # held before every battle gate and before the gym.
+        if not any(where is routes[0] for _, where in gate_sites):
+            gate_sites = sorted([("route", routes[0])] + gate_sites[:-1],
+                                key=lambda item: item[1].index)
     gym_gate: Person | None = None
+    mon_gifts = 0
     for number, (kind, where) in enumerate(gate_sites):
         gid = f"g{number}"
         holders = [town for town in towns
                    if town.index < where.index or (kind == "gym" and town is where)]
-        key_kind = rng.choice(("item", "mon", "fetch", "fetch3"))
+        if v2 and number == 0:
+            key_kind = "mon"
+        else:
+            key_kind = rng.choice(("item", "mon", "fetch", "fetch3"))
         giver_town = rng.choice(holders)
         giver = chain.person("giver")
         gate = chain.person("gate", sets_flag=f"open:{gid}")
@@ -966,9 +994,18 @@ def generate_world(seed: int, battle_gates: bool = False,
             giver.after = say(f"Use that {item} well!")
             need = f"the {item} from {giver.name}"
         elif key_kind == "mon":
-            species = rng.choice(PLAYER_SPECIES)
+            if v2 and number == 0:
+                # The required partner gift: a first-stage species that is
+                # not the starter's, at a plausible early level.
+                pool = [candidate for candidate in STARTER_SPECIES
+                        if candidate != starter] or list(STARTER_SPECIES)
+                species = rng.choice(pool)
+                level = rng.randint(4, 6)
+            else:
+                species = rng.choice(PLAYER_SPECIES)
+                level = rng.randint(4, 7)
             mon = _species_name(species)
-            giver.gives = f"mon:{mon}:{rng.randint(4, 7)}"
+            giver.gives = f"mon:{mon}:{level}"
             giver.lines = say(f"I have a {mon} that needs a good TRAINER.",
                               speaker=voice)
             giver.asks = wrap(f"Would you like to have my {mon}?")[0]
@@ -981,6 +1018,8 @@ def generate_world(seed: int, battle_gates: bool = False,
             giver.gives = f"item:{item}"
             giver.after = say(f"Please take that {item} where it needs to go.")
             need = f"the {item} {giver.name} has"
+        if key_kind == "mon":
+            mon_gifts += 1
         where_giver = place(giver, giver_town, rng.random() < 0.4)
         chain.block(giver_town.index,
                     "receive" if key_kind in ("item", "mon") else "fetch")
@@ -1267,21 +1306,28 @@ def generate_world(seed: int, battle_gates: bool = False,
         start = (towns[0].key, door[0], door[1] + 1)
 
     quest = Quest(chain.order(), chain.steps)
-    species = rng.choice(STARTER_SPECIES if first_stage_starter
-                         else PLAYER_SPECIES)
+    species = (starter if v2 else
+               rng.choice(STARTER_SPECIES if first_stage_starter
+                          else PLAYER_SPECIES))
     world = SimWorld(seed=seed, maps=maps, start=start, people=people,
                      signs=signs, encounters=encounters, heal=heal,
                      quest=quest, arrivals=arrivals,
                      start_party=[(species, 5)], encounter_rates=rates,
                      battle_gates=battle_gates, kinds=kinds,
-                     respawn=(home_key,) + HOME_RESPAWN, respawns=respawns)
+                     respawn=(home_key,) + HOME_RESPAWN, respawns=respawns,
+                     worldgen_version=worldgen_version)
     quest.world = world
     top = max(route.level for route in routes)
     trainers = [(trainer, route.level + 1) for route in routes
                 for trainer in route.trainers]
     if gym_trainer is not None:
         trainers.append((gym_trainer, top + 1))
-    _give_parties(random.Random(f"trainers:{seed}"), trainers, leader, top + 2)
+    # The party the quest path guarantees at the gym: the starter plus every
+    # required mon gift. The leader's team never exceeds it, so the gym stays
+    # a fight the player can win with what the path gives them.
+    guaranteed = len(world.start_party) + mon_gifts
+    _give_parties(random.Random(f"trainers:{seed}"), trainers, leader, top + 2,
+                  leader_count=min(2, guaranteed) if v2 else 2)
     levels = ([high for table in encounters.values() for _, _, high, _ in table]
               + [level for _, level in world.start_party]
               + [level for person in world.people.values()
@@ -1295,10 +1341,11 @@ def generate_world(seed: int, battle_gates: bool = False,
 
 
 def _give_parties(rng: random.Random, trainers: list[tuple[Person, int]],
-                  leader: Person, leader_level: int) -> None:
+                  leader: Person, leader_level: int,
+                  leader_count: int = 2) -> None:
     """Class, AI flags, items and a party of 1-2 mons for every trainer and
-    two for the leader, from ENEMY_SPECIES. A separate generator, so worlds
-    without battle gates keep their layouts."""
+    ``leader_count`` (default two) for the leader, from ENEMY_SPECIES. A
+    separate generator, so worlds without battle gates keep their layouts."""
 
     def party(level: int, count: int) -> tuple[tuple[int, int, int], ...]:
         return tuple((rng.choice(ENEMY_SPECIES), level + index, TRAINER_IV)
@@ -1312,7 +1359,7 @@ def _give_parties(rng: random.Random, trainers: list[tuple[Person, int]],
     leader.trainer_class, leader.female = "LEADER", False
     leader.ai_flags = LEADER_AI_FLAGS
     leader.items = ()
-    leader.party = party(leader_level, 2)
+    leader.party = party(leader_level, leader_count)
 
 
 # -- registering a world with the harness -----------------------------------

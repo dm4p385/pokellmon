@@ -17,6 +17,9 @@ PASS/FAIL lines, exit 1 on any FAIL:
   whiteout continuation setting; an unsupported continuation is recorded as
   requested but not applied; the solver player fails clearly when
   spike/battle_solver.py is absent.
+- battle_default: the default battle player is the fast solver for E3 and
+  both data generators, the rule stays selectable, and the E3 world line
+  records the player and the world version.
 - full_mode: E3-full drives the live model path (planner and executor turns
   through BridgePolicy) and records the executor metrics.
 - eval_seeds: eval_episodes accepts only 900000-999999, its default ranges
@@ -160,6 +163,36 @@ def main() -> int:
           f"battle {end['battle_player']}, continuation "
           f"{end['continue_after_whiteout']} applied {applied}, solver "
           f"error {solver_error[:40]!r}")
+
+    # The default battle player is the fast solver for E3 and for both data
+    # generators, it is recorded in the lines, and the rule stays selectable.
+    import inspect
+    import gen_sft_executor as ge
+    from pokellmon.oracle import rule_battle
+    from pokellmon.sim.runner import battle_player_name
+    e3_default = inspect.signature(ee.play).parameters["battle_player"].default
+    planner_default = battle_player_name(gen.default_battle_player())
+    executor_default = battle_player_name(ge.default_battle_player())
+    rule_name = battle_player_name(rule_battle)
+    folder = Path(tempfile.mkdtemp(prefix="e3check_default_"))
+    try:
+        ee.play_one(ee.make_arm("random"), SEED, out_dir=folder,
+                    max_decisions=1, log=lambda _: None,
+                    battle_player="solver_fast")
+        end = world_of(rows_of(folder, "random", SEED))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    check("battle_default",
+          ee.DEFAULT_BATTLE_PLAYER == "solver_fast"
+          and e3_default == "solver_fast"
+          and planner_default == "solver_fast"
+          and executor_default == "solver_fast"
+          and rule_name == "rule_battle"
+          and end["battle_player"] == "solver_fast"
+          and end["worldgen_version"] == 2,
+          f"E3 {e3_default!r}, planner {planner_default}, executor "
+          f"{executor_default}, rule {rule_name}; world line "
+          f"{end['battle_player']} worldgen v{end['worldgen_version']}")
 
     folder = Path(tempfile.mkdtemp(prefix="e3check_full_"))
     try:

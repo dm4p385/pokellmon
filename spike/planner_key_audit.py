@@ -339,11 +339,13 @@ class Replay:
     def run(self) -> "Replay":
         gates = bool(self.world_row["battle_gates"])
         # World lines written before the first-stage starter pool lack the
-        # flag; their worlds drew from every player species.
+        # flag; their worlds drew from every player species. Lines written
+        # before world generation was versioned are version 1.
         self.world = generate_world(
             self.seed, battle_gates=gates,
             first_stage_starter=self.world_row.get("first_stage_starter",
-                                                   False))
+                                                   False),
+            worldgen_version=self.world_row.get("worldgen_version", 1))
         register(self.world)
         self.registered = True
         self.work = Path(tempfile.mkdtemp(prefix=f"keyaudit_{self.seed}_"))
