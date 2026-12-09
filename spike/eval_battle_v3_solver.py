@@ -182,25 +182,8 @@ def calibration(point: dict, wrong: list[str]) -> dict[str, float]:
     return scores
 
 
-def report() -> None:
-    rows = [row for row in read_jsonl(REKEY) if row.get("status") == "ok"]
-    all_rows = read_jsonl(REKEY)
-    if not rows:
-        print("no rekeyed states yet")
-        return
-    points = {point["id"]: point for point in read_jsonl(POINTS)}
-    dropped = Counter(row["status"].split(":")[0] for row in all_rows
-                      if row.get("status") != "ok")
-    print(f"E1 rekeyed with the solver: {len(rows)} of {len(all_rows)} points "
-          f"kept; dropped {dict(dropped)}; {rows[0]['draws']} draws, depth "
-          f"{rows[0]['depth']}, policies {rows[0]['policies']}")
-    old_inf = sum(bool(row["old"]["wrong"]) for row in rows)
-    new_inf = sum(bool(row["wrong"]) for row in rows)
-    same_best = sum(row["best"] == row["old"]["best"] for row in rows)
-    print(f"  informative: old key {old_inf}, solver {new_inf} (of "
-          f"{len(rows)}); best action agrees {same_best}/{len(rows)}")
-
-    # Calibration and stored arms, under the old key and the solver's.
+def _score_tables(rows: list[dict], points: dict) -> tuple[dict, dict]:
+    """old/new -> arm -> state id -> score, plus the item replies per arm."""
     old_table: dict[str, dict[str, float]] = defaultdict(dict)
     new_table: dict[str, dict[str, float]] = defaultdict(dict)
     item_old: dict[str, list[int]] = defaultdict(lambda: [0, 0])
@@ -235,16 +218,19 @@ def report() -> None:
                     item_new[arm][0] += wasted_item(action, row["scores"])
             old_table[arm][row["id"]] = sum(old_values) / len(old_values)
             new_table[arm][row["id"]] = sum(new_values) / len(new_values)
+    return old_table, new_table, item_old, item_new
 
+
+def _print_table(title: str, rows: list[dict], points: dict) -> dict:
+    old_table, new_table, item_old, item_new = _score_tables(rows, points)
     order = ["random (expected)", "fight(1)", "never-run (expected)",
-             "rule_battle", "key best"]
+             "rule_battle"]
     order += [arm for arm in new_table if arm not in order
               and arm not in ("qwen_think",)]
-    print(f"\n{'arm':26} {'n':>3} {'old key':>8} {'solver':>8} "
+    print(f"\n{title} (n={len(rows)})")
+    print(f"{'arm':26} {'n':>3} {'old key':>8} {'solver':>8} "
           f"{'diff':>8} {'95% CI':>16} {'items wasted':>13}")
     for name in order:
-        if name == "key best":
-            continue
         new_by_id = new_table.get(name, {})
         old_by_id = old_table.get(name, {})
         ids = [state for state in new_by_id if state in old_by_id]
@@ -255,9 +241,39 @@ def report() -> None:
         low, high = bootstrap_ci(diff)
         wasted = item_new.get(name)
         waste = (f"{wasted[0]}/{wasted[1]}" if wasted else "-")
-        print(f"{name:26} {len(ids):3} {sum(old_by_id[s] for s in ids) / len(ids):8.3f} "
+        print(f"{name:26} {len(ids):3} "
+              f"{sum(old_by_id[s] for s in ids) / len(ids):8.3f} "
               f"{sum(new) / len(new):8.3f} {sum(diff) / len(diff):+8.3f} "
               f"[{low:+6.3f}, {high:+6.3f}] {waste:>13}")
+    return new_table
+
+
+def report() -> None:
+    rows = [row for row in read_jsonl(REKEY) if row.get("status") == "ok"]
+    all_rows = read_jsonl(REKEY)
+    if not rows:
+        print("no rekeyed states yet")
+        return
+    points = {point["id"]: point for point in read_jsonl(POINTS)}
+    dropped = Counter(row["status"].split(":")[0] for row in all_rows
+                      if row.get("status") != "ok")
+    print(f"E1 rekeyed with the solver: {len(rows)} of {len(all_rows)} points "
+          f"kept; dropped {dict(dropped)}; {rows[0]['draws']} draws, depth "
+          f"{rows[0]['depth']}, policies {rows[0]['policies']}")
+    old_inf = sum(bool(row["old"]["wrong"]) for row in rows)
+    new_inf = sum(bool(row["wrong"]) for row in rows)
+    same_best = sum(row["best"] == row["old"]["best"] for row in rows)
+    print(f"  informative: old key {old_inf}, solver {new_inf} (of "
+          f"{len(rows)}); best action agrees {same_best}/{len(rows)}")
+    _print_table("ALL rekeyed points", rows, points)
+    new_table = _print_table("INFORMATIVE under the solver",
+                             [row for row in rows if row["wrong"]], points)
+    fight = new_table.get("fight(1)", {})
+    if fight:
+        _, high = bootstrap_ci(list(fight.values()))
+        if high >= 1.0:
+            print("\nalways fight(1) is within CI of the key's best: the "
+                  "eval cannot measure battle skill on these states.")
 
 
 # -- check -------------------------------------------------------------------

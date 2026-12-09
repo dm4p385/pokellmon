@@ -259,6 +259,74 @@ def stored_replies() -> dict[str, list[dict]]:
     return rows
 
 
+def _pick(point: dict, arm: str) -> str | None:
+    """A named calibration pick, with the scripted executor's fallback to the
+    first offered fight action."""
+    if arm == "rule_battle":
+        return point.get("rule_pick")
+    fights = [action for action in point["actions"]
+              if action.startswith("fight:")]
+    if "fight:1" in point["actions"]:
+        return "fight:1"
+    return fights[0] if fights else None
+
+
+def arm_table(subset: list[dict], original: dict,
+              replies: dict) -> dict[str, dict[str, dict[str, float]]]:
+    """old/new -> arm -> state id -> score (the mean over a reply's samples
+    for the stored SubQ arm, one value for the calibration arms)."""
+    table: dict[str, dict[str, dict[str, float]]] = {"old": {}, "new": {}}
+    for arm in ("subq", "fight(1)", "rule_battle", "random (expected)"):
+        table["old"][arm] = {}
+        table["new"][arm] = {}
+        for row in subset:
+            point = original[row["id"]]
+            if arm == "subq":
+                taken = replies.get(row["id"]) or []
+                if not taken:
+                    continue
+                actions = [reply_action(reply["reply"], point)
+                           for reply in taken]
+                table["old"][arm][row["id"]] = sum(
+                    float(rescore(a, point, row["old"]["wrong"]))
+                    for a in actions) / len(actions)
+                table["new"][arm][row["id"]] = sum(
+                    float(rescore(a, point, row["wrong"]))
+                    for a in actions) / len(actions)
+            elif arm == "random (expected)":
+                table["old"][arm][row["id"]] = sum(
+                    float(rescore(a, point, row["old"]["wrong"]))
+                    for a in point["actions"]) / len(point["actions"])
+                table["new"][arm][row["id"]] = sum(
+                    float(rescore(a, point, row["wrong"]))
+                    for a in point["actions"]) / len(point["actions"])
+            else:
+                pick = _pick(point, arm)
+                table["old"][arm][row["id"]] = float(
+                    rescore(pick, point, row["old"]["wrong"]))
+                table["new"][arm][row["id"]] = float(
+                    rescore(pick, point, row["wrong"]))
+    return table
+
+
+def print_table(title: str, subset: list[dict],
+                table: dict[str, dict[str, dict[str, float]]]) -> None:
+    print(f"\n{title} (n={len(subset)})")
+    print(f"{'arm':20} {'n':>4} {'old key':>8} {'solver':>8} {'diff':>8} "
+          f"{'95% CI':>18}")
+    for arm in ("subq", "fight(1)", "rule_battle", "random (expected)"):
+        old, new = table["old"][arm], table["new"][arm]
+        ids = [state for state in new if state in old]
+        if not ids:
+            continue
+        result = bootstrap([new[state] for state in ids],
+                           [new[state] - old[state] for state in ids])
+        print(f"{arm:20} {len(ids):4} "
+              f"{sum(old[state] for state in ids) / len(ids):8.1%} "
+              f"{result['mean']:8.1%} {result['diff']:+8.1%} "
+              f"[{result['diff_lo']:+7.1%}, {result['diff_hi']:+7.1%}]")
+
+
 def report() -> None:
     rows = [json.loads(line) for line in POINTS.read_text().splitlines()] \
         if POINTS.exists() else []
@@ -279,48 +347,24 @@ def report() -> None:
           f"(of {len(ok)})")
     print(f"  best action agrees {same_best}/{len(ok)}; wrong set agrees "
           f"{same_wrong}/{len(ok)}")
+    informative = [row for row in ok if row["wrong"]]
+    for title, subset in (("ALL stored states", ok),
+                          ("INFORMATIVE under the solver", informative)):
+        print_table(title, subset, arm_table(subset, original, replies))
 
-    # Stored replies, scored under both keys on the same states.
-    old_scores, new_scores, diffs = [], [], []
-    old_waste = new_waste = item_replies = 0
-    per_state: dict[str, dict] = {}
+    item_replies = old_waste = new_waste = 0
     for row in ok:
-        per_state[row["id"]] = row
-    for point_id, taken in replies.items():
-        row = per_state.get(point_id)
-        if row is None:
-            continue
-        point = original[point_id]
-        old_values, new_values = [], []
-        for reply in taken:
+        point = original[row["id"]]
+        for reply in replies.get(row["id"]) or []:
             action = reply_action(reply["reply"], point)
-            old_values.append(float(rescore(action, point,
-                                            row["old"]["wrong"])))
-            new_values.append(float(rescore(action, point, row["wrong"])))
             if action is not None and action.startswith("item:"):
                 item_replies += 1
                 old_waste += wasted_item(action, row["old"]["scores"])
                 new_waste += wasted_item(action, row["scores"])
-        old = sum(old_values) / len(old_values)
-        new = sum(new_values) / len(new_values)
-        old_scores.append(old)
-        new_scores.append(new)
-        diffs.append(new - old)
-    if old_scores:
-        result_old = bootstrap(old_scores, [0.0] * len(old_scores))
-        result_new = bootstrap(new_scores, diffs)
-        print(f"\nstored replies (subq, {len(old_scores)} states with a "
-              f"rekeyed point):")
-        print(f"  old key: {result_old['mean']:.1%} "
-              f"[{result_old['lo']:.1%}, {result_old['hi']:.1%}]")
-        print(f"  solver : {result_new['mean']:.1%} "
-              f"[{result_new['lo']:.1%}, {result_new['hi']:.1%}]  "
-              f"diff {result_new['diff']:+.1%} "
-              f"[{result_new['diff_lo']:+.1%}, {result_new['diff_hi']:+.1%}]")
-        print(f"  item replies {item_replies}: wasted under the old key "
-              f"{old_waste}, under the solver {new_waste} "
-              f"(share of replies {old_waste / max(1, len(old_scores)):.1%} "
-              f"-> {new_waste / max(1, len(new_scores)):.1%})")
+    print(f"\nwasted items (subq): {item_replies} item replies; wasted under "
+          f"the old key {old_waste}, under the solver {new_waste} (share of "
+          f"the {len(ok)} replies: {old_waste / max(1, len(ok)):.1%} -> "
+          f"{new_waste / max(1, len(ok)):.1%})")
 
 
 # -- check --------------------------------------------------------------------
