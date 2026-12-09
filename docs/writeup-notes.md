@@ -82,10 +82,32 @@ where the evidence lives. Newest last. Started 2026-12-09.
 | E7 executor decisions | 0.682 [0.64, 0.73] | 0.890 | 0.850 | 0.320 |
 | E6 FireRed episodes, new checkpoints | 0.95 [0.65, 1.27] | running | - | 0.93 |
 | E2-hard battle states | 20.4% | 56.5% | rule 16.7% | 44.7% |
+| E3 v4 quest progress (78 of 100 worlds) | 0.197 [0.164, 0.231] | running | oracle 0.658 | 0.194 |
+| E5 whole battles | pending (Amendment 5 rerun) | - | rule 68.2%, solver 83.2% | 40.8% |
 
 The prompted 9B plans no better than random (E4, E6) with 16-25% invalid
 replies, executes clearly worse than the teacher (E7), and barely beats
 always-attack in battles where attacking is wrong (E2-hard).
+
+## Finding: the stall trigger ended the model's battles early (2026-12-10)
+
+The first 9B E5 run scored 42.1% wins, about random (40.8%). Breaking the
+"unfinished" outcomes down: 98 of 416 battles ended because the harness's
+stall trigger (same action 4 times in 12 decisions) counted battle moves,
+asked the planner mid-battle, and the eval treats a planner turn as the end
+of the battle. It fired even while the enemy's HP was falling (TACKLE doing
+1 HP a turn). The calibration arms play the simulator directly and never
+meet the trigger, so only LLM arms were penalised. Fix (Amendment 5): E5
+turns battle moves off for the trigger; the stored decisions replay for
+free and the model is asked from the old stop on. The same trigger had
+put a few false "stall" planner rows into the SFT data (4 credited); the
+mix builder drops them, no regeneration. Lesson: break a surprising score
+down by outcome before reading it as model skill; an eval loop that exits
+on any non-battle turn hides harness events as losses.
+
+Other numbers from that run: 83 whiteouts, 30 simulator refusals (party
+screen fade after a switch, battle BAG), 30 runs; 25% of the 9B's E6
+replies and 18% of its E3 planner replies were invalid.
 
 ## Data and teacher
 
