@@ -122,6 +122,8 @@ BATTLE_MOVE_MENU_STATE = 2         # move list after FIGHT
 GWINDOWS = 0x020204B4              # gWindows
 WINDOW_STRIDE = 12
 WINDOWS_MAX = 32
+BG0CNT = 0x04000008                # REG_BG0CNT: BG0's map base and size
+VRAM = 0x06000000
 CB2_PARTY_MENU = 0x0811EBA1       # gMain.callback2 while the party menu is open
 CB2_BAG_MENU = 0x08107EE1         # gMain.callback2 while the bag is open
 CB2_ITEM_PC = 0x0810D471          # gMain.callback2 while a storage PC menu is open
@@ -419,6 +421,26 @@ def window_sizes(emu: Emu) -> set[tuple[int, int]]:
     return sizes
 
 
+# The battle yes/no box: Cmd_yesnobox (pret battle_script_commands.c) calls
+# HandleBattleWindow(23, 8, 29, 13), which writes the box's border tiles into
+# the BG0 tilemap: 0x1022 top-left, 0x1024 top-right, 0x1028 bottom-left,
+# 0x102A bottom-right. The box's window (B_WIN_YESNO) is allocated from the
+# battle's start, so its shape does not tell the box apart from the action menu;
+# the drawn tiles do. Measured on mGBA (spike/sim_faint_switch_check.py): all
+# four corners are these values while the box waits, and the area is all 0 at
+# the action menu, the move menu and ordinary battle text.
+YES_NO_CORNERS = {(23, 8): 0x1022, (29, 8): 0x1024,
+                  (23, 13): 0x1028, (29, 13): 0x102A}
+
+
+def battle_yes_no_box_open(emu: Emu) -> bool:
+    """True when the battle's YES/NO box is drawn on BG0."""
+    control = emu.read_u16(BG0CNT)
+    base = VRAM + ((control >> 8) & 0x1F) * 0x800
+    return all(emu.read_u16(base + (y * 32 + x) * 2) == tile
+               for (x, y), tile in YES_NO_CORNERS.items())
+
+
 def pre_game(save1: bytes) -> bool:
     """True before the save has a map: the new-game intro."""
     return u8(save1, SB1_LOCATION) == 0 and u8(save1, SB1_LOCATION + 1) == 0
@@ -472,11 +494,14 @@ def classify(save1: bytes, emu: Emu) -> str:
     Labels: non_gameplay, battle, battle_menu, battle_moves, menu, party_menu,
     bag_menu, choice, dialogue, free.
 
-    A yes/no box is `choice`. It is detected by an active 6x4 window while field
-    text is shown; there is no stable dedicated yes/no flag on v1.0 because
-    `sYesNoWindowId` is not reset when the menu closes (pret guards that with
-    REVISION >= 0xA). The starter confirmation and nickname prompts both use
-    this window shape.
+    A yes/no box is `choice`. In the field it is detected by an active 6x4
+    window while field text is shown; there is no stable dedicated yes/no flag
+    on v1.0 because `sYesNoWindowId` is not reset when the menu closes (pret
+    guards that with REVISION >= 0xA). The starter confirmation and nickname
+    prompts both use this window shape. In battle the box is drawn into the
+    BG0 tilemap instead (``battle_yes_no_box_open``): the battle action menu
+    shares the same communication byte, so the byte alone cannot tell them
+    apart.
     """
     callback = emu.read_u32(GMAIN_CALLBACK2)
     if callback == CB2_NAMING_SCREEN:
@@ -497,6 +522,10 @@ def classify(save1: bytes, emu: Emu) -> str:
             return "bag_menu"
         battle_state = emu.read_u8(BATTLE_COMMUNICATION)
         if battle_state == BATTLE_ACTION_MENU_STATE:
+            # "Use next POKéMON?", the SHIFT question: a yes/no box drawn over
+            # the message window, not the FIGHT/BAG/POKéMON/RUN menu.
+            if battle_yes_no_box_open(emu):
+                return "choice"
             return "battle_menu"
         if battle_state == BATTLE_MOVE_MENU_STATE:
             return "battle_moves"
@@ -574,7 +603,8 @@ def read_state(emu: Emu) -> dict:
         "battle_communication": emu.read_u8(BATTLE_COMMUNICATION),
         "battle_outcome": emu.read_u8(BATTLE_OUTCOME),
         "start_menu_window": emu.read_u8(START_MENU_WINDOW),
-        "choice_box": choice_box_open(emu),
+        "choice_box": (battle_yes_no_box_open(emu) if in_battle
+                       else choice_box_open(emu)),
         "callback2": emu.read_u32(GMAIN_CALLBACK2),
         "text_state": text_state,
         "text_active": text_state != 0,

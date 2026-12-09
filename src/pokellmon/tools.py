@@ -26,6 +26,14 @@ NAME_CHARS = "".join(
 KEY_FRAMES = 10          # one d-pad or A press on the keyboard
 PAGE_SWAP_FRAMES = 40    # the page-swap animation ignores input meanwhile
 NAMING_EXIT_FRAMES = 300  # the keyboard fades out after OK
+# Frames waited after B on the party screen before reading it again. The
+# in-battle SHIFT screen's close is 167 frames measured from the press to the
+# next battle message's first character (spike/sim_faint_check.py: B at frame
+# 395246, the "CAMPER LIAM sent out SPEAROW!" text at 395413); the battle
+# screen reshows stale fields until then, and the simulator refuses a read
+# inside that band. 200 is past it with margin for the band's frame phase, and
+# a read there is an ordinary battle read (communication 6, text typing).
+PARTY_CLOSE_WAIT = 200
 
 
 class Tools:
@@ -137,11 +145,13 @@ class Tools:
             self._tap("a", 60)
             if self._state()["situation"] != "battle_moves":
                 self.emu.step(40)
-                # A yes/no prompt ("Use next POKéMON?") reads as the action
-                # menu (same communication byte): the A above answers it and
-                # the party screen opens. Never press another A there, it
-                # opens the mon's selection window (SEND OUT / SUMMARY /
-                # CANCEL), and switch would then press down onto SUMMARY.
+                # The yes/no box normally reads as `choice` (state.classify),
+                # but its box draws a few frames after the question text is
+                # ready, and a read in that window still says battle_menu. If
+                # the A above was taken as YES, the party screen is up: never
+                # press another A there, it opens the mon's selection window
+                # (SEND OUT / SUMMARY / CANCEL), and switch would then press
+                # down onto SUMMARY.
                 if self._state()["situation"] == "party_menu":
                     return self._faint(move)
                 self._tap("a", 60)
@@ -350,9 +360,10 @@ class Tools:
                     f"{state['situation']}")
         if state["situation"] == "party_menu":
             # A voluntary party screen closes on B; the forced send-out
-            # screen after a faint refuses it. The wait covers the screen's
-            # close animation before the next read.
-            for wait in (120, 200, 200):
+            # screen after a faint refuses it. The wait is the measured
+            # close (PARTY_CLOSE_WAIT), so the next read is the battle
+            # screen, never a frame inside its reshown stale fields.
+            for wait in (PARTY_CLOSE_WAIT, 200, 200):
                 self._tap("b", wait)
                 state = self._state()
                 if state["situation"] != "party_menu":

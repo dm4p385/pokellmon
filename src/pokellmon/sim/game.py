@@ -801,6 +801,11 @@ class SimGame:
         self.battle_order: list[int] | None = None
         self.closing_until = 0
         self.closing_next = "action"
+        # A battle answer held until the party screen's close is over: the
+        # SHIFT screen's CANCEL starts the trainer's next message only after
+        # the measured close (PARTY_SHIFT_CANCEL_FRAMES), so the text's own
+        # clock starts then, not at the B press.
+        self.closing_after: tuple[str, int, int] | None = None
         self.menu_tail = 0
         self.line_comm = 4
         self.battles = 0  # battles begun, refused ones too (play_world's count)
@@ -1016,7 +1021,7 @@ class SimGame:
                 raise SimUnsupported(
                     "a read while the party screen closes (the battle "
                     "screen reshows on frames that are not modelled)")
-            self.battle_ui = self.closing_next
+            self._finish_closing()
         ui = self.battle_ui
         situation, comm = BATTLE_SITUATIONS.get(ui), BATTLE_COMMUNICATION.get(ui)
         callback2, party, page, ready = BATTLE_CALLBACK2, None, 1, True
@@ -1038,7 +1043,10 @@ class SimGame:
         elif ui == "yesno":
             text = self.battle_pages[-1] if self.battle_pages \
                 else self.battle_lines[0]
-            situation, comm = "battle_menu", ANSWER_COMM
+            # The battle's yes/no box is a choice (the harness reads it as
+            # one: the drawn box over the message window, not the action
+            # menu, which shares the communication byte).
+            situation, comm = "choice", ANSWER_COMM
             page = len(self.battle_pages) or 1
         elif ui == "action":
             text = f"What will\n{self.battle.active[0].mon.name} do?"
@@ -1057,7 +1065,7 @@ class SimGame:
             "situation": situation,
             "battle_main_func": BATTLE_MAIN_FUNC,
             "battle_communication": comm,
-            "callback2": callback2, "choice_box": False,
+            "callback2": callback2, "choice_box": ui == "yesno",
             "text_state": BATTLE_TEXT_STATE, "text_active": True,
             "text": text, "text_source": "battle",
             "text_page": page if text or ui == "party" else None,
@@ -2093,7 +2101,7 @@ class SimGame:
                 raise SimUnsupported(
                     f"a {key} press while the party screen closes is not "
                     "modelled")
-            self.battle_ui = self.closing_next
+            self._finish_closing()
         if self.battle_ui == "text":
             self._battle_text_update(now)
             self._battle_page_press(key, frames, now)
@@ -2211,9 +2219,26 @@ class SimGame:
             return
         else:  # CANCEL from the SHIFT screen keeps the mon (answer NO)
             self.closing_until = now + PARTY_SHIFT_CANCEL_FRAMES
-            self._battle_choose("keep", now, comm=SHIFT_CANCEL_COMM)
+            # The trainer's next message starts when the close ends, not at
+            # the B press: the real screen reshows stale fields until then
+            # (measured: B at frame 395246, the "sent out SPEAROW!" text at
+            # 395413, 167 frames later).
+            self.closing_after = ("keep", now + PARTY_SHIFT_CANCEL_FRAMES,
+                                  SHIFT_CANCEL_COMM)
+            self.closing_next = "text"
+            self.battle_ui = "closing"
+            return
         self.closing_next = self.battle_ui
         self.battle_ui = "closing"
+
+    def _finish_closing(self) -> None:
+        """The party screen's close band is over: show the next ui, and run
+        the battle answer that was held for the band's end."""
+        self.battle_ui = self.closing_next
+        pending, self.closing_after = self.closing_after, None
+        if pending is not None:
+            choice, at, comm = pending
+            self._battle_choose(choice, at, answered=False, comm=comm)
 
     def _battle_text_done(self) -> None:
         """The last line of a turn was acknowledged: the action menu, or the
