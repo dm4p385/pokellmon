@@ -195,3 +195,26 @@ answers.
   stored depth-2 labels the honest depth-1 pick differs in 42.8% and calls
   the stored label significantly worse in 13.4%, but that comparison mixes
   depth with clairvoyance (depth 1 cannot value two-step plans).
+- Clairvoyance check, hard set (395 decisions, 200 draws): the honest pick
+  differs from the stored depth-2 label in 33.4% but calls it significantly
+  worse in only 2.0% (8); mean honest regret of the stored label 0.80
+  points (1.84 on the ordinary set), >= 10 points in 6 decisions (13
+  ordinary). Same-draws depth 1: best action changes in 23.8%, the
+  clairvoyant pick is significantly worse in 0.5%; inflation 3.4 points per
+  action, max 31. Proposal (pending the user): keep labels where honest
+  agrees or ties, relabel or drop the 44 flagged decisions; no regeneration.
+
+## Explorer (2026-12-10)
+
+The user: the explorer is "genuinely the only way this project succeeds".
+Two mockups were rejected (a summary dashboard; a static page of packed
+colour tiles, "data slop"). Research (`scratch/research/explorer-*.md`): no
+existing eval viewer (Inspect, Docent, Braintrust, LangSmith, Weave, Zeno)
+renders game state, per-step engine values or aligned arms; the closest
+templates are the lichess analysis board (per-step engine verdict over a
+scrubbable replay) and AISI Transect (labels on a shared turn axis, each
+linked to its transcript passage). The data audit verified that every
+synthetic case can be rebuilt exactly from its seed plus the recorded
+replies (E5 model battles in 0.1 s, E3 worlds in 1-5 s, E7 by snapshot), so
+the explorer replays instead of re-logging, and verifies every replay against
+the recorded run. Design: `docs/superpowers/specs/2026-12-10-explorer-design.md`.
