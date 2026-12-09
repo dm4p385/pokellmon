@@ -1,0 +1,109 @@
+# Notes for the write-up
+
+Running log of findings, decisions and numbers worth telling, kept as they
+happen so the write-up does not have to reconstruct them. Each entry names
+where the evidence lives. Newest last. Started 2026-12-09.
+
+## Evaluation design
+
+- **Pre-registration with dated amendments** (`docs/eval-v3.md`). Every
+  change after seeing data is an amendment with its reason, made before the
+  affected arm is scored. Amendments 1-4 so far: solver key and potion gate;
+  reruns after the navigation fixes; E5 strategy split as the primary battle
+  metric; world version 2.
+- **Calibration arms everywhere.** Each eval reports random and a scripted
+  or oracle arm beside the models, so a score is read against a floor and a
+  ceiling, not alone.
+- **Held-out seeds enforced in code** (`worldgen.EVAL_SEEDS`, 900000-999999):
+  every data generator refuses them.
+
+## Finding: the first battle key rewarded potion spam
+
+- Battle key v2 forced one action, then finished the battle with a rule that
+  never heals, so the only way to heal was the forced action itself: 60% of
+  training labels were potions (`docs/battle-key-potion-study.md`). The user
+  spotted that it would teach potion spam, which is not viable with scarce
+  potions, and that a one-step lookahead cannot value two-step plans.
+- Fix: a depth-2 search solver over paired random draws with a portfolio of
+  playouts (`spike/battle_solver.py`), accepted on pre-written test battles
+  (10/10) and on whole held-out battles: wins 86.7% [82.7, 90.3] vs the
+  attack rule 72.3% and the heal rule 80.0%. Potion gate: an item is never
+  best through the HP tie-break. Solver labels: items 9% (was 60%).
+- With the solver key, SubQ's wasted items rose from 4.5% to 14.5% of
+  replies: the potion spam was in the teacher too, hidden by the old key.
+
+## Finding: our battle evals could not see skill
+
+- Under the solver key, "always use move 1" scores 87.8% on E2 vs SubQ
+  90.8%, and 0.929 vs 0.900 on E1 (real FireRed states). Early-game battles
+  are mostly won by attacking.
+- Fix (Amendment 3): E5 whole battles with a **strategy split** (battles
+  where the solver wins at least 30 points more often than the attack rule)
+  as the primary metric. On the split (52 of 300 battles): rule 28.8%, heal
+  69.2%, solver 90.4%. E2-hard (54 states where move 1 is wrong): fight(1)
+  0%, rule 16.7%, prompted 9B 20.4% [11.1, 30.6], random 44.7%, SubQ 56.5%
+  [44.4, 68.5].
+- Follow-up: a strategy-rich battle sampler so more battles need tactics
+  (agent running).
+
+## Finding: the harness leaked unseen map data through pathfinding
+
+- Audit (`docs/executor-audit.md`): prompts were clean, but the navigator's
+  BFS used the full map, so walks crossed tiles the player had never seen
+  (84 steps in 40 audit episodes; 8 goals reachable only through unseen
+  area). This leaked into training trajectories and live runs. Raised by the
+  user's question "if this is how we train the planner, is exploration
+  broken?".
+- Fix: paths only over tiles that have been on screen (`d210b7b`), and the
+  scripted executor reports a blocked target instead of retrying it until it
+  expires (one episode had spent 1,494 of 1,500 steps on that). Unseen steps
+  84 -> 0. E3 oracle 0.717 -> 0.604: part of the old ceiling was the leak.
+
+## Finding: whiteouts came from world difficulty, not play
+
+- 49% of synthetic episodes ended in a whiteout. Diagnosis
+  (`docs/whiteout-diagnosis.md`, 400 worlds): the gym leader caused 109 of
+  192 whiteouts, beating a one-mon party 76% of the time, because the worlds
+  gave one starter, no catching, no evolution and almost no potions. Better
+  battle play alone (fast solver) only cut whiteouts 48.8% -> 44.0%.
+- Fix (user decision, world version 2): a required gift of a second mon
+  before the gym, and the leader's team no larger than the guaranteed party.
+  Whiteouts 47.2% -> 34.2%, quest completion 15.5% -> 25.0% (paired CIs
+  exclude 0); the leader still wins 48% of two-mon starts.
+- Fast solver for in-episode battles: 10 draws, depth 1, 0.24 s/decision,
+  wins 87.7% vs the full solver's cost of ~10 s/decision.
+- Open: catching is being ported to the simulator so worlds can include it.
+
+## Baseline: prompted Qwen3.5-9B vs the teacher
+
+| Eval | 9B prompted | SubQ (teacher) | scripted / oracle | random |
+|---|---|---|---|---|
+| E4 planner, fair veto (seen / held-out) | 44% / 57% | 82% / 81% | - | 56% |
+| E7 executor decisions | 0.682 [0.64, 0.73] | 0.890 | 0.850 | 0.320 |
+| E6 FireRed episodes, new checkpoints | 0.95 [0.65, 1.27] | running | - | 0.93 |
+| E2-hard battle states | 20.4% | 56.5% | rule 16.7% | 44.7% |
+
+The prompted 9B plans no better than random (E4, E6) with 16-25% invalid
+replies, executes clearly worse than the teacher (E7), and barely beats
+always-attack in battles where attacking is wrong (E2-hard).
+
+## Data and teacher
+
+- Teacher: SubQ (free on OpenCode Go). The free DeepSeek route refuses calls
+  made through a custom agent ("free models work in OpenCode"), so it was not
+  used for bulk data.
+- Executor labels from SubQ, kept only when a replay shows progress: 88.2%
+  kept vs the scripted executor's 84.5% on the same 400 prompts; SubQ right
+  and scripted wrong in 16 cases, the reverse in 1.
+- Throughput: SubQ latency rises with concurrency (12-26 s per call at 4
+  parallel, 45-70 s at ~20), but total throughput still rises; at 20
+  workers planner data ran at roughly 50 worlds per hour.
+
+## Process notes
+
+- Agents were free SubQ models dispatched in parallel worktrees, each with a
+  red/green check; the orchestrator verified checks on main before merging.
+- Costs: Modal 9B baseline session $1.96 (`docs/modal-budget.md`).
+- Mistakes worth admitting: a skip step killed the whole Modal session script
+  (the GPU app was stopped by hand, no overspend); the first E6 SubQ run lost
+  20/40 episodes to provider timeouts before retries with backoff were added.
