@@ -274,3 +274,30 @@ decide and record; for review. No threshold changes.
   simulator (counted).
 - **E2** keeps the same 449 states and prompts; stored replies are rescored.
 - **E5** uses seeds 910000-910399 (400, not 500) for the solver arm's cost.
+
+## Amendment 3 (2026-12-09, after the E1/E2 solver rekeys, before any SFT arm)
+
+User decision: for battles, **E5's strategy split is the primary metric**;
+E2-hard and E1-hard are secondary.
+
+- **Why.** Under the solver key E1 and E2 cannot separate battle skill:
+  always `fight(1)` scores within a few points of the models (E2 87.8% vs
+  SubQ 90.8%; E1 0.929 vs 0.900).
+- **Primary: E5 strategy split.** Whole held-out battles where, at some
+  decision, the solver's action wins at least 30 points more often than
+  `rule_battle`'s over 200 paired draws. Per arm: win rate on split
+  scenarios with its 95% CI and the paired difference against `rule_battle`
+  and against the solver (bootstrap over scenarios, 10,000 resamples,
+  seed 0). Calibration arms: random, rule, heal, solver; every LLM arm is
+  reported on the seeds it played. A strategy-rich held-out set (E5-hard,
+  seeds 920000-920299) is added once its sampler is accepted and is reported
+  the same way.
+- **Secondary: E2-hard and E1-hard.** States where `fight:1` is a wrong
+  action under the solver's wrong-action rule (potion gate applies), and a
+  second variant where `rule_battle`'s own pick is wrong. Report n, each
+  arm's score with its 95% CI, paired differences against `fight(1)` and
+  `rule_battle`, and wasted items. Defined from stored solver results only.
+- **Headline comparison:** prompted 9B vs SFT 9B on the E5 strategy-split
+  win rate, with the paired CI over split scenarios. An improvement is
+  claimed only when that CI excludes 0; E2-hard and E1-hard support it.
+- E1 and E2 keep their full-set tables for reference only.
