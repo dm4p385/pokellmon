@@ -102,7 +102,7 @@ export interface Mon {
 }
 export interface Item { name: string; count: number }
 
-export interface BattleSetup { kind: "battle"; seed: number; trainer: string | null; player: Mon[]; enemy: Mon[]; bag: Item[] }
+export interface BattleSetup { kind: "battle"; seed: number; trainer: string | null; player: Mon[]; enemy: Mon[]; bag: Item[]; bag_missing?: string }
 export interface WorldSetup { kind: "world"; seed: number; worldgen_version: number; quest_steps: string[]; start_map: string }
 export interface PointSetup { kind: "point"; seed: number; note: string }
 
