@@ -46,6 +46,9 @@ export interface SourceSummary {
 export interface Overview {
   project: { title: string; blurb: string[] };
   sources: SourceSummary[];
+  /** OPTIONAL addition (not in the original contract): a case worth watching first. The UI falls back to
+   *  scanning source pages when absent. */
+  featured?: { sid: string; case_id: string; arm: string; step: number; why: string };
 }
 
 export interface Comparison {

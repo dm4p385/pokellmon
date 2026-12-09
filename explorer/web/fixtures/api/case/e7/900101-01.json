@@ -1,0 +1,1 @@
+{"sid":"e7","case_id":"900101-01","title":"free, world 900101 step 27","setup":{"kind":"point","seed":900101,"note":"One frozen game moment; each arm makes one call from it."},"arms":["qwen","subq","scripted","random"],"world_ref":"/api/world/e7/1/900101.json"}

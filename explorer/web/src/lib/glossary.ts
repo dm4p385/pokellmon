@@ -1,0 +1,15 @@
+export const glossary: Record<string, { term: string; text: string }> = {
+  arm: { term: "arm", text: "One way of playing a case: the model, the teacher, a scripted rule, a solver, or random play. Every arm is run on the same cases so they can be compared." },
+  solver: { term: "solver", text: "A search over the simulator: for each offered action it plays the battle out many times and counts wins. It is the ceiling the other arms are measured against, not a fair opponent." },
+  clairvoyant: { term: "clairvoyant", text: "The solver's draws fix the random numbers (hits, crits, damage rolls) in advance, so it effectively knows the future. Its win rates are inflated. The honest check re-scores each action without peeking." },
+  honest: { term: "honest check", text: "Re-scoring each action with one fixed policy chosen without looking at the future random numbers. A label that is significantly worse under it is flagged." },
+  oracle: { term: "oracle", text: "A player that sees the generator's quest (exact scores for every possible target). It shows what is achievable, but a real player cannot see those scores." },
+  paired: { term: "paired", text: "Both arms are run on the same cases, and the comparison counts cases, not averages of separate samples. Cases where both do the same carry no information about which is better." },
+  ci: { term: "95% interval (CI)", text: "A range that would contain the true effect 95 times in 100 if the same experiment were repeated. If it excludes 0, the difference is unlikely to be chance." },
+  draws: { term: "draws", text: "One simulated playthrough of the rest of a battle from the current state with fixed random numbers. 200 draws give 200 wins or losses to count." },
+  situation: { term: "situation", text: "The kind of moment the game is in: a battle menu, dialogue, a door, a gift prompt, free walking. Training and evals are split by it." },
+  planner: { term: "planner", text: "The part of the harness that picks the next target (\"go to that door\"). A separate executor then makes the tool calls to get there." },
+  executor: { term: "executor", text: "Makes the tool calls (walk, talk, press) that carry out the planner's target." },
+  harness: { term: "harness", text: "The code around the model: it turns game memory into text, offers tools, checks replies and runs them in the game." },
+  verified: { term: "verified replay", text: "The timeline is rebuilt by replaying the case through the simulator. It is checked against the recorded run (outcome, steps, labels); if anything differs a red banner says so." },
+};
