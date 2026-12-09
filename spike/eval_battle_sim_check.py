@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from eval_battle_sim import (evenly_spaced, hp_rule, judge,  # noqa: E402
+from eval_battle_sim import (evenly_spaced, hard_rows, hp_rule, judge,  # noqa: E402
                             parse_seed_range, sign_test_p, win_rule)
 from pokellmon.sim.worldgen import EVAL_SEEDS, training_seeds  # noqa: E402
 
@@ -173,6 +173,37 @@ def check_judge() -> None:
         check("judge: rejects unpaired draws", False)
 
 
+def check_hard_rows() -> None:
+    """The hard subset: the states where a named pick is a wrong action."""
+    points = {
+        "a": {"actions": ["fight:1", "run"], "rule_pick": "fight:1"},
+        "b": {"actions": ["fight:2", "run"], "rule_pick": "run"},
+        "c": {"actions": ["fight:1", "run"], "rule_pick": "run"},
+        "d": {"actions": ["fight:1", "run"], "rule_pick": None},
+    }
+    rows = [{"id": "a", "wrong": ["run"]},
+            {"id": "b", "wrong": ["fight:2", "run"]},
+            {"id": "c", "wrong": ["fight:1"]},
+            {"id": "d", "wrong": ["run"]}]
+    check("hard: fight(1) is selected only where it is wrong",
+          [row["id"] for row in hard_rows(rows, points, "fight(1)")] == ["c"])
+    check("hard: a state without fight(1) is never hard for it",
+          "b" not in [row["id"]
+                      for row in hard_rows(rows, points, "fight(1)")])
+    check("hard: rule_battle is selected only where it is wrong",
+          [row["id"] for row in hard_rows(rows, points,
+                                         "rule_battle")] == ["b"])
+    check("hard: no rule pick is never hard",
+          "d" not in [row["id"]
+                      for row in hard_rows(rows, points, "rule_battle")])
+    try:
+        hard_rows(rows, points, "key best")
+    except ValueError:
+        check("hard: an unknown pick is refused", True)
+    else:
+        check("hard: an unknown pick is refused", False)
+
+
 def check_seeds() -> None:
     seeds = parse_seed_range("900000-900299")
     check("seeds: the E2 range expands",
@@ -213,6 +244,7 @@ if __name__ == "__main__":
     check_win_rule()
     check_hp_rule()
     check_judge()
+    check_hard_rows()
     check_seeds()
     check_evenly_spaced()
     print(f"\n{PASSED} checks passed")

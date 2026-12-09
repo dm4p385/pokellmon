@@ -47,6 +47,7 @@ import subprocess
 import sys
 import time
 import traceback
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -305,17 +306,30 @@ def run(arm: str, seeds: list[int], samples: int = 1) -> None:
 # -- the table ----------------------------------------------------------------
 
 def load(seeds: list[int]) -> list[dict]:
-    code = code_id()
+    """The cached scenarios of the dominant code id among these seeds.
+
+    A partial run is reported as it is: missing seeds are skipped, and when
+    the cache holds rows from more than one code id the majority one is
+    reported (the others are counted in a note) so a finished run is never
+    mixed with an older one.
+    """
     rows = []
     for seed in seeds:
         path = CACHE / f"{seed}.json"
         if not path.exists():
             continue
         row = json.loads(path.read_text())
-        if row.get("code") != code or "error" in row:
+        if row.get("error") or "arms" not in row:
             continue
         rows.append(row)
-    return rows
+    if not rows:
+        return []
+    codes = Counter(row.get("code") for row in rows)
+    code, kept = codes.most_common(1)[0]
+    if len(codes) > 1:
+        print(f"note: {len(rows) - kept} cached rows of another code id are "
+              f"skipped; {code} is reported")
+    return [row for row in rows if row.get("code") == code]
 
 
 def model_rows(seeds: list[int] | None = None) -> dict[str, dict[int, dict]]:
@@ -330,6 +344,46 @@ def model_rows(seeds: list[int] | None = None) -> dict[str, dict[int, dict]]:
                 continue
             arms.setdefault(arm, {}).setdefault(row["seed"], row)
     return arms
+
+
+def split_stats(rows: list[dict],
+                models: dict[str, dict[int, dict]]) -> list[dict]:
+    """One row per arm on the strategy-split scenarios: n, wins, win rate
+    with its 95% CI, and the paired difference against the rule and the
+    solver with their 95% CIs.
+
+    An arm is paired on the scenarios where both it and the reference are
+    present, so a partly played LLM arm is reported on its own seeds only.
+    """
+    split = {row["seed"]: row for row in rows if row.get("solver_vs_rule")}
+    values: dict[str, dict[int, float]] = {}
+    for seed, row in split.items():
+        for arm, value in row["arms"].items():
+            values.setdefault(arm, {})[seed] = float(value["won"])
+    for arm, per_seed in models.items():
+        for seed, value in per_seed.items():
+            if seed in split:
+                values.setdefault(arm, {})[seed] = float(value["won"])
+    stats = []
+    for arm, won in values.items():
+        ids = sorted(won)
+        result = bootstrap([won[seed] for seed in ids], [0.0] * len(ids))
+        stat = {"arm": arm, "n": len(ids),
+                "wins": sum(won[seed] for seed in ids),
+                "mean": result["mean"], "lo": result["lo"],
+                "hi": result["hi"]}
+        for ref in ("rule", "solver"):
+            base = values.get(ref, {})
+            paired = [seed for seed in ids if seed in base]
+            stat[ref] = (bootstrap([won[seed] for seed in paired],
+                                   [won[seed] - base[seed] for seed in paired])
+                         if paired else None)
+        stats.append(stat)
+    order = {arm: index for index, arm in
+             enumerate(("random", "rule", "heal", "solver"))}
+    stats.sort(key=lambda stat: (order.get(stat["arm"], len(order)),
+                                 stat["arm"]))
+    return stats
 
 
 def play(seeds: list[int], workers: int, draws: int, depth: int) -> None:
@@ -360,8 +414,10 @@ def report(seeds: list[int]) -> None:
     models = model_rows(set(seeds))
     arms = list(ARMS) + [arm for arm in models if arm not in ARMS]
     rule_by_seed = {row["seed"]: row["arms"]["rule"] for row in rows}
-    print(f"WHOLE BATTLES: {len(rows)} scenarios, seeds {rows[0]['seed']}-"
-          f"{rows[-1]['seed']}, solver {rows[0]['draws']} draws, depth "
+    partial = " (partial run)" if len(rows) < len(seeds) else ""
+    print(f"WHOLE BATTLES: {len(rows)} of {len(seeds)} requested scenarios"
+          f"{partial}, seeds {seeds[0]}-{seeds[-1]}, code "
+          f"{rows[0].get('code')}, solver {rows[0]['draws']} draws, depth "
           f"{rows[0]['depth']}, {SPLIT_DRAWS} draws for the split")
 
     def arm_pairs(arm: str) -> list[tuple[int, dict]]:
@@ -413,14 +469,24 @@ def report(seeds: list[int]) -> None:
               f"{best['solver']} {best['solver_wins']:.0%} vs "
               f"{best['rule']} {best['rule_wins']:.0%}")
     if split:
-        for arm in ("rule", "heal", "solver"):
-            won = [float(row["arms"][arm]["won"]) for row in split]
-            print(f"  on split scenarios, {arm}: {sum(won):.0f}/"
-                  f"{len(won)} won")
+        print(f"  {'arm':10} {'n':>4} {'wins':>5} {'win rate':>9} "
+              f"{'95% CI':>18} {'vs rule':>9} {'95% CI':>18} "
+              f"{'vs solver':>10} {'95% CI':>18}")
+        for stat in split_stats(rows, models):
+            cells = []
+            for ref in ("rule", "solver"):
+                diff = stat[ref]
+                cells.append(f"{'-':>9} {'':>18}" if diff is None else
+                             f"{diff['diff']:+9.1%} "
+                             f"[{diff['diff_lo']:+6.1%}, "
+                             f"{diff['diff_hi']:+6.1%}]")
+            print(f"  {stat['arm']:10} {stat['n']:4} {stat['wins']:5.0f} "
+                  f"{stat['mean']:9.1%} [{stat['lo']:6.1%}, "
+                  f"{stat['hi']:6.1%}] {cells[0]} {cells[1]}")
     verdict = []
     for arm in ("heal", "solver"):
         won = [float(row["arms"][arm]["won"]) for row in rows]
-        base = [float(row["won"]) for row in rows]
+        base = [float(row["arms"]["rule"]["won"]) for row in rows]
         result = bootstrap(won, [a - b for a, b in zip(won, base)])
         separated = result["diff_lo"] > 0 or result["diff_hi"] < 0
         verdict.append(f"{arm} {result['diff']:+.1%} "

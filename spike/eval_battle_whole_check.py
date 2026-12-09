@@ -6,6 +6,8 @@ stubbed client (no model is called).
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 from pathlib import Path
@@ -134,10 +136,90 @@ def check_invalid_reply() -> None:
         e.ask = original
 
 
+def check_split_stats() -> None:
+    """The strategy split's per-arm table: only split scenarios count, the
+    paired differences are against the rule and the solver, and an arm with
+    one seed reports n=1."""
+    def seed(number: int, split: bool, won: dict[str, bool]) -> dict:
+        arms = {arm: {"won": value, "fought_hp": 0.5, "items": 0, "turns": 2}
+                for arm, value in won.items()}
+        return {"seed": number, "arms": arms, "solver_vs_rule": split,
+                "split": []}
+
+    rows = [
+        seed(1, True, {"random": False, "rule": False, "heal": True,
+                       "solver": True}),
+        seed(2, True, {"random": True, "rule": False, "heal": True,
+                       "solver": True}),
+        seed(3, False, {"random": False, "rule": False, "heal": False,
+                        "solver": False})]
+    models = {"llm": {1: {"won": True}, 2: {"won": False}}}
+    stats = {stat["arm"]: stat for stat in e.split_stats(rows, models)}
+    check("split stats: only split scenarios count",
+          stats["random"]["n"] == 2 and stats["rule"]["n"] == 2)
+    check("split stats: solver vs rule paired diff is 100%",
+          abs(stats["solver"]["rule"]["diff"] - 1.0) < 1e-9)
+    check("split stats: the LLM arm pairs on both seeds",
+          stats["llm"]["n"] == 2 and abs(stats["llm"]["mean"] - 0.5) < 1e-9)
+    stats = {stat["arm"]: stat
+             for stat in e.split_stats(rows, {"llm": {1: {"won": True}}})}
+    check("split stats: a one-seed LLM arm reports n=1",
+          stats["llm"]["n"] == 1 and stats["llm"]["rule"] is not None)
+
+
+def check_partial_report() -> None:
+    """The report runs on a partly finished play: two of four seeds cached,
+    one cached row of another code id, and an LLM arm on one seed."""
+    root = SCRATCH / "partial"
+    cache = root / "seeds"
+    cache.mkdir(parents=True, exist_ok=True)
+    scenario = make_scenario(910000)
+
+    def seed_row(seed: int, split: bool, code: str = "synthetic") -> dict:
+        arms = {arm: {"won": won, "fought_hp": 0.5, "items": 0, "turns": 2}
+                for arm, won in (("random", False), ("rule", False),
+                                 ("heal", True), ("solver", True))}
+        rows = [{"index": 0, "solver": "fight:2", "rule": "fight:1",
+                 "solver_wins": 0.8 if split else 0.45, "rule_wins": 0.4,
+                 "errors": 0}]
+        return {"seed": seed, "code": code, "draws": 10, "depth": 2,
+                "trainer": False, "player": scenario["player"],
+                "enemy": scenario["enemy"], "arms": arms, "split": rows,
+                "split_max": 0.4 if split else 0.05,
+                "solver_vs_rule": split}
+
+    for seed, split, code in ((910000, True, "synthetic"),
+                              (910001, False, "synthetic"),
+                              (910002, False, "other")):
+        (cache / f"{seed}.json").write_text(json.dumps(seed_row(seed, split,
+                                                               code)))
+    (root / "results_llm.jsonl").write_text(json.dumps(
+        {"kind": "battle", "seed": 910000, "arm": "llm", "sample": 0,
+         "won": True, "fought_hp": 0.8, "items": 0, "turns": 2,
+         "error": ""}) + "\n")
+    old_cache, old_out = e.CACHE, e.OUT
+    e.CACHE, e.OUT = cache, root
+    buffer = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buffer):
+            e.report([910000, 910001, 910002, 910003])
+    finally:
+        e.CACHE, e.OUT = old_cache, old_out
+    text = buffer.getvalue()
+    check("partial report: a missing seed is skipped, not an error",
+          "2 of 4 requested scenarios (partial run)" in text, text)
+    check("partial report: another code id is skipped",
+          "cached rows of another code id are skipped" in text, text)
+    check("partial report: the strategy split is per arm",
+          "STRATEGY SPLIT: 1 of 2" in text and "llm" in text, text)
+
+
 def main() -> None:
     check_seeds()
     check_bootstrap()
     check_arms()
+    check_split_stats()
+    check_partial_report()
     check_model_replay()
     check_invalid_reply()
     print(f"\n{PASSED} checks passed")

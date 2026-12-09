@@ -562,6 +562,21 @@ def reply_action(reply: str, point: dict) -> str | None:
     return None
 
 
+def hard_rows(rows: list[dict], points: dict, pick: str) -> list[dict]:
+    """The rows where a named pick is one of the key's wrong actions.
+
+    ``pick`` is ``"fight(1)"`` (the literal first move, so a state that does
+    not offer it is never hard) or ``"rule_battle"`` (the rule's own pick).
+    This is the hard subset: the states where that arm scores 0.
+    """
+    if pick == "fight(1)":
+        return [row for row in rows if "fight:1" in row["wrong"]]
+    if pick == "rule_battle":
+        return [row for row in rows
+                if points[row["id"]].get("rule_pick") in row["wrong"]]
+    raise ValueError(f"unknown pick {pick!r}")
+
+
 def is_correct(action: str | None, point: dict) -> bool:
     return (action is not None and action in point["actions"]
             and action not in set(point["wrong"]))

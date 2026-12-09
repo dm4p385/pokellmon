@@ -222,6 +222,8 @@ def ratio_bootstrap(items: list[int], wins: list[int]) -> dict:
         won = sum(map(wins.__getitem__, index))
         values.append(used / won if won else math.nan)
     values = sorted(v for v in values if not math.isnan(v))
+    if not values:
+        return {"ratio": math.nan, "lo": math.nan, "hi": math.nan}
     total_wins = sum(wins)
     tail = (1 - BOOTSTRAP_LEVEL) / 2
     return {"ratio": sum(items) / total_wins if total_wins else math.nan,

@@ -38,8 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from battle_solver import DEPTH, solve_state  # noqa: E402
 from eval_battle_sim import (DRAWS, KEEP_PER_SCENARIO, MAX_TURNS,  # noqa: E402
-                             bootstrap, key_state, load_points, reply_action,
-                             is_correct)
+                             bootstrap, hard_rows, key_state, load_points,
+                             reply_action, is_correct)
 from gen_sft_battle import (MAX_DECISIONS, ChoiceLog, checked_label,  # noqa: E402
                             make_scenario, normal_decision, open_runner,
                             scripted_reply)
@@ -50,7 +50,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "states" / "eval" / "battle_sim_solver"
 CACHE = OUT / "seeds"
 POINTS = OUT / "points.jsonl"
-RESULTS = ROOT / "states" / "eval" / "battle_sim_results_subq.jsonl"
+RESULTS_DIR = ROOT / "states" / "eval"
+CALIBRATION = ("random (expected)", "fight(1)", "rule_battle")
 
 
 # -- the key comparison -------------------------------------------------------
@@ -248,15 +249,34 @@ def assemble() -> list[dict]:
     return rows
 
 
-def stored_replies() -> dict[str, list[dict]]:
-    rows: dict[str, list[dict]] = {}
-    if not RESULTS.exists():
-        return rows
-    for line in RESULTS.read_text().splitlines():
-        row = json.loads(line)
-        if not row.get("error"):
-            rows.setdefault(row["id"], []).append(row)
+def stored_replies() -> dict[str, dict[str, list[dict]]]:
+    """arm -> state id -> the stored reply rows of that arm.
+
+    Every ``battle_sim_results_<arm>.jsonl`` under ``states/eval`` is read
+    (subq, qwen, deepseek, ...), so a newly collected arm appears without a
+    code change.  A provider error is not an answer and is skipped.
+    """
+    rows: dict[str, dict[str, list[dict]]] = {}
+    for path in sorted(RESULTS_DIR.glob("battle_sim_results_*.jsonl")):
+        arm = path.stem.removeprefix("battle_sim_results_")
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            if not row.get("error"):
+                rows.setdefault(arm, {}).setdefault(row["id"], []).append(row)
     return rows
+
+
+def reply_summary(replies: dict) -> list[str]:
+    """One line per stored arm: states, samples and the commits it ran at."""
+    lines = []
+    for arm in sorted(replies):
+        by_id = replies[arm]
+        samples = sum(len(taken) for taken in by_id.values())
+        commits = sorted({row.get("commit", "?")
+                          for taken in by_id.values() for row in taken})
+        lines.append(f"  replies {arm}: {len(by_id)} states, {samples} "
+                     f"replies, commit {commits}")
+    return lines
 
 
 def _pick(point: dict, arm: str) -> str | None:
@@ -273,16 +293,17 @@ def _pick(point: dict, arm: str) -> str | None:
 
 def arm_table(subset: list[dict], original: dict,
               replies: dict) -> dict[str, dict[str, dict[str, float]]]:
-    """old/new -> arm -> state id -> score (the mean over a reply's samples
-    for the stored SubQ arm, one value for the calibration arms)."""
-    table: dict[str, dict[str, dict[str, float]]] = {"old": {}, "new": {}}
-    for arm in ("subq", "fight(1)", "rule_battle", "random (expected)"):
-        table["old"][arm] = {}
-        table["new"][arm] = {}
-        for row in subset:
-            point = original[row["id"]]
-            if arm == "subq":
-                taken = replies.get(row["id"]) or []
+    """old/new -> arm -> state id -> score (the mean over a model arm's
+    samples; one value for the calibration arms)."""
+    arms = list(CALIBRATION) + sorted(replies)
+    table: dict[str, dict[str, dict[str, float]]] = {
+        "old": {arm: {} for arm in arms},
+        "new": {arm: {} for arm in arms}}
+    for row in subset:
+        point = original[row["id"]]
+        for arm in arms:
+            if arm in replies:
+                taken = replies[arm].get(row["id"]) or []
                 if not taken:
                     continue
                 actions = [reply_action(reply["reply"], point)
@@ -314,7 +335,8 @@ def print_table(title: str, subset: list[dict],
     print(f"\n{title} (n={len(subset)})")
     print(f"{'arm':20} {'n':>4} {'old key':>8} {'solver':>8} {'diff':>8} "
           f"{'95% CI':>18}")
-    for arm in ("subq", "fight(1)", "rule_battle", "random (expected)"):
+    for arm in list(CALIBRATION) + sorted(
+            name for name in table["new"] if name not in CALIBRATION):
         old, new = table["old"][arm], table["new"][arm]
         ids = [state for state in new if state in old]
         if not ids:
@@ -325,6 +347,62 @@ def print_table(title: str, subset: list[dict],
               f"{sum(old[state] for state in ids) / len(ids):8.1%} "
               f"{result['mean']:8.1%} {result['diff']:+8.1%} "
               f"[{result['diff_lo']:+7.1%}, {result['diff_hi']:+7.1%}]")
+
+
+def item_waste(ids: list[str], rows_by_id: dict, replies: dict,
+               arm: str) -> tuple[int, int]:
+    """(wasted, item) replies of one arm on these states, solver key."""
+    wasted = items = 0
+    for state in ids:
+        for reply in replies.get(arm, {}).get(state) or []:
+            action = reply_action(reply["reply"], rows_by_id[state]["point"])
+            if action is not None and action.startswith("item:"):
+                items += 1
+                wasted += wasted_item(action,
+                                      rows_by_id[state]["row"]["scores"])
+    return wasted, items
+
+
+def print_hard_table(title: str, subset: list[dict], original: dict,
+                     replies: dict) -> None:
+    """One arm per line on the hard subset: the solver score with its CI,
+    the paired differences against fight(1) and rule_battle with their CIs,
+    and the arm's wasted items."""
+    print(f"\n{title} (n={len(subset)})")
+    if not subset:
+        print("  no states")
+        return
+    scores = arm_table(subset, original, replies)["new"]
+    rows_by_id = {row["id"]: {"row": row, "point": original[row["id"]]}
+                  for row in subset}
+    order = list(CALIBRATION)
+    order += sorted(arm for arm in scores if arm not in order)
+    print(f"{'arm':20} {'n':>4} {'score':>7} {'95% CI':>16} "
+          f"{'vs fight(1)':>11} {'95% CI':>16} {'vs rule':>8} {'95% CI':>16} "
+          f"{'items':>7}")
+    for arm in order:
+        by_id = scores.get(arm, {})
+        ids = [state for state in by_id if state in scores["fight(1)"]
+               and state in scores["rule_battle"]]
+        if not ids:
+            continue
+        values = [by_id[state] for state in ids]
+        fight = bootstrap(values, [by_id[state] - scores["fight(1)"][state]
+                                   for state in ids])
+        rule = bootstrap(values, [by_id[state] - scores["rule_battle"][state]
+                                  for state in ids])
+        if arm in replies:
+            wasted, items = item_waste(ids, rows_by_id, replies, arm)
+            items_text = f"{wasted}/{items}"
+        else:
+            items_text = "-"
+        print(f"{arm:20} {len(ids):4} {fight['mean']:7.1%} "
+              f"[{fight['lo']:6.1%}, {fight['hi']:6.1%}] "
+              f"{fight['diff']:+11.1%} "
+              f"[{fight['diff_lo']:+6.1%}, {fight['diff_hi']:+6.1%}] "
+              f"{rule['diff']:+8.1%} "
+              f"[{rule['diff_lo']:+6.1%}, {rule['diff_hi']:+6.1%}] "
+              f"{items_text:>7}")
 
 
 def report() -> None:
@@ -339,6 +417,8 @@ def report() -> None:
     print(f"E2 rekeyed with the solver: {len(ok)} of {len(rows)} stored "
           f"states ({len(rows) - len(ok)} dropped), {ok[0]['draws']} draws, "
           f"depth {ok[0]['depth']}, policies {ok[0]['policies']}")
+    for line in reply_summary(replies):
+        print(line)
     old_inf = sum(bool(row["old"]["wrong"]) for row in ok)
     new_inf = sum(bool(row["wrong"]) for row in ok)
     same_best = sum(row["best"] == row["old"]["best"] for row in ok)
@@ -351,20 +431,21 @@ def report() -> None:
     for title, subset in (("ALL stored states", ok),
                           ("INFORMATIVE under the solver", informative)):
         print_table(title, subset, arm_table(subset, original, replies))
+    # The hard subsets: the states where a named pick is wrong under the
+    # solver's rule.  Defined from the stored results only, no new solving.
+    for pick in ("fight(1)", "rule_battle"):
+        hard = hard_rows(ok, original, pick)
+        print_hard_table(f"HARD: the {pick} pick is wrong under the solver",
+                         hard, original, replies)
 
-    item_replies = old_waste = new_waste = 0
-    for row in ok:
-        point = original[row["id"]]
-        for reply in replies.get(row["id"]) or []:
-            action = reply_action(reply["reply"], point)
-            if action is not None and action.startswith("item:"):
-                item_replies += 1
-                old_waste += wasted_item(action, row["old"]["scores"])
-                new_waste += wasted_item(action, row["scores"])
-    print(f"\nwasted items (subq): {item_replies} item replies; wasted under "
-          f"the old key {old_waste}, under the solver {new_waste} (share of "
-          f"the {len(ok)} replies: {old_waste / max(1, len(ok)):.1%} -> "
-          f"{new_waste / max(1, len(ok)):.1%})")
+    rows_by_id = {row["id"]: {"row": row, "point": original[row["id"]]}
+                  for row in ok}
+    print("\nwasted items under the solver, per stored arm:")
+    for arm in sorted(replies):
+        wasted, items = item_waste([row["id"] for row in ok], rows_by_id,
+                                   replies, arm)
+        print(f"  {arm}: {items} item replies; {wasted} wasted "
+              f"({wasted / max(1, len(ok)):.1%} of the {len(ok)} states)")
 
 
 # -- check --------------------------------------------------------------------
