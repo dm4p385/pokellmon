@@ -1,0 +1,17 @@
+# Training stack pinned to the versions the local smoke test ran on
+# (macOS arm64, Python 3.14, 2026-12-09):
+#   HF_HOME=$PWD/scratch/hf .venv/bin/python3.14 train/smoke_test.py
+torch==2.15.0
+transformers==5.27.0
+tokenizers==0.23.3
+accelerate==1.16.0
+peft==0.22.0
+trl==1.20.0
+datasets==5.2.0
+safetensors==0.8.0
+huggingface_hub[hf_transfer]==2.6.0
+
+# On the CUDA box, Unsloth is the preferred backend and pulls the exact
+# torch/transformers it needs (Qwen3.5 requires transformers v5):
+#   pip install unsloth unsloth_zoo
+# See https://unsloth.ai/docs/models/qwen3.5/fine-tune
