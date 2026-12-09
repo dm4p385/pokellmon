@@ -243,9 +243,82 @@ making progress.
 1. **Party size / the gym leader is the main fix** (54% of whiteouts survive
    both better play and full HP). The leader fields two mons against a party
    that is usually one, and nothing in a world lets the party grow except
-   gifts. Options to discuss (not implemented): a one-mon leader, a smaller
-   level edge, or a second starter/gift early enough to matter.
+   gifts. Options to discuss: a one-mon leader, a smaller level edge, or a
+   second starter/gift early enough to matter. **Done in version 2** (the
+   second-mon gift and the leader size cap; see the last section).
+
 2. **Battle play is the second** (37.5%): it is nearly all wild battles
    (running from a losing one), and the fast solver is cheap enough to use.
 3. **Healing before the battle is third** (8.3% disjoint, 16.7% raw): most
    whiteouts start above 75% HP, so this is not where the mass is.
+
+## Version 2 worlds (2026-12-09)
+
+World generation is versioned (`worldgen_version`; version 2 is the default,
+every world, episode and data line records it, and version 1 replays recorded
+lines byte for byte). Version 2 makes the first route's gate key a required
+gift of a second party mon (the ported gift flow, first-stage species, never
+the starter's), and caps the gym leader's team at the party the quest path
+guarantees (starter plus required gifts). The partner gift is placed before
+every battle gate, so the player has two mons from the first route on.
+
+Reproduce (training seeds 8000-8199, both gate settings, oracle planner and
+scripted executor, `rule_battle` in both runs so only the world differs):
+
+```
+.venv/bin/python spike/worldgen_version_check.py
+.venv/bin/python spike/worldgen_v2_measure.py run 3
+.venv/bin/python spike/worldgen_v2_measure.py report
+```
+
+### The 400-world sample, version 1 vs version 2
+
+| stop | v1 | v2 | paired v2 - v1 (95% CI) |
+|---|---:|---:|---|
+| whiteout | 47.2% | 34.2% | -13.0% [-19.0%, -6.8%] |
+| quest done | 15.5% | 25.0% | +9.5% [+4.5%, +14.5%] |
+| stuck | 31.2% | 29.0% | -2.2% [-8.2%, +3.8%] |
+| refused | 1.5% | 3.0% | +1.5% [-0.5%, +3.5%] |
+| snapshot in battle (harness bookkeeping, not a game refusal) | 4.5% | 8.8% | +4.2% [+0.8%, +7.8%] |
+
+Mean episode wall time 0.43 s -> 0.56 s (paired +0.13 s [+0.00, +0.26]):
+a longer episode with more battles and party screens.
+
+Battles: 572 played and 186 lost (32.5%) in v1; 646 and 136 (21.1%) in v2.
+Whiteouts by battle kind, lost of all battles of that kind:
+
+| kind | v1 | v2 |
+|---|---|---|
+| gym leader | 106 of 181 (58.6%) | 90 of 218 (41.3%) |
+| wild | 59 of 307 (19.2%) | 30 of 339 (8.8%) |
+| gate trainer | 12 of 45 (26.7%) | 6 of 35 (17.1%) |
+| gym trainer | 9 of 39 (23.1%) | 10 of 54 (18.5%) |
+
+Gym leader losses by the player's party size at the battle start:
+
+| party | v1 | v2 |
+|---:|---|---|
+| 1 | 70 of 92 (76.1%) | never (the gift is required first) |
+| 2 | 30 of 70 (42.9%) | 79 of 166 (47.6%) |
+| 3 | 6 of 17 (35.3%) | 11 of 52 (21.2%) |
+| 4 | 0 of 2 (0.0%) | - |
+
+The leader is still a real fight (47.6% of the two-mon starts lost): the
+gift removes the one-mon mismatch, not the difficulty. The refused rise is
+mostly party-screen and level-up-move refusals that bigger parties reach more
+often (see the per-cause table in `sim_play_check`).
+
+### E3 rerun (100 held-out worlds 900000-900099, v2 worlds, fast solver)
+
+`states/eval/episodes_v4`, commit `234015f`; the old E3 results are
+archived and not compared (they used version 1 worlds and `rule_battle`).
+
+| arm | progress fraction (95% CI) | badge rate (95% CI) | stops |
+|---|---|---|---|
+| oracle | 0.658 [0.599, 0.716] | 0.18 [0.11, 0.26] | exhausted 38, whiteout 31, badge 18, decision cap 13 |
+| explorer | 0.356 [0.322, 0.391] | 0.00 | decision cap 96, whiteout 4 |
+| random | 0.194 [0.162, 0.227] | 0.00 | decision cap 88, whiteout 8, exhausted 4 |
+
+Paired: oracle - random +0.464 [+0.398, +0.527], oracle - explorer +0.302
+[+0.235, +0.368], explorer - random +0.162 [+0.122, +0.204] (all n=100).
+
