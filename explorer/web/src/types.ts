@@ -148,7 +148,11 @@ export interface SolverJudgement {
   chosen: string | null;
   verdict: "best" | "ok" | "wrong" | "unknown";
   rule: string;
-  honest?: { method: { name: string; clairvoyant: boolean; draws: number; depth: number }; actions: SolverAction[]; best: string; verdict: "best" | "ok" | "wrong" | "unknown"; significantly_worse: boolean };
+  honest?: { method: { name: string; clairvoyant: boolean; draws: number; depth: number }; actions: SolverAction[]; best: string; verdict: "best" | "ok" | "wrong" | "unknown"; significantly_worse: boolean;
+    rule?: string;                       // how the honest check is judged
+    actions_missing?: string;            // why `actions` is empty (explicit, never silent)
+    regret?: number;                     // win-rate gap: honest best minus the label
+    inflation?: Record<string, number> };// clairvoyant minus honest win rate, per action
 }
 export interface OracleJudgement {
   kind: "oracle";
@@ -218,4 +222,5 @@ export interface CompareResult {
   aligned: [number | null, number | null][];
   first_divergence: number | null;
   summary: string;
+  outcome?: Record<string, ArmCaseSummary>;   // each arm's recorded result on this case
 }
