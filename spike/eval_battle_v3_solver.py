@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from battle_solver import DEPTH, solve_battle  # noqa: E402
+from eval_battle_sim import hard_rows  # noqa: E402
 from eval_battle_v2 import action_of  # noqa: E402
 from eval_battle_v3 import (OFFSETS, POINTS, bootstrap_ci,  # noqa: E402
                             read_jsonl)
@@ -248,6 +249,47 @@ def _print_table(title: str, rows: list[dict], points: dict) -> dict:
     return new_table
 
 
+def _print_hard(title: str, rows: list[dict], points: dict) -> None:
+    """One arm per line on the hard subset: the solver score with its CI,
+    the paired differences against fight(1) and rule_battle with their CIs,
+    and the arm's wasted items."""
+    print(f"\n{title} (n={len(rows)})")
+    if not rows:
+        print("  no points")
+        return
+    _, new_table, _, item_new = _score_tables(rows, points)
+    order = ["random (expected)", "fight(1)", "never-run (expected)",
+             "rule_battle"]
+    order += sorted(name for name in new_table
+                    if name not in order and name != "qwen_think")
+    print(f"{'arm':26} {'n':>3} {'score':>7} {'95% CI':>16} "
+          f"{'vs fight(1)':>11} {'95% CI':>16} {'vs rule':>8} {'95% CI':>16} "
+          f"{'items':>7}")
+    for name in order:
+        by_id = new_table.get(name, {})
+        ids = [state for state in by_id
+               if state in new_table.get("fight(1)", {})
+               and state in new_table.get("rule_battle", {})]
+        if not ids:
+            continue
+        values = [by_id[state] for state in ids]
+        low, high = bootstrap_ci(values)
+        fight_low, fight_high = bootstrap_ci(
+            [by_id[state] - new_table["fight(1)"][state] for state in ids])
+        rule_low, rule_high = bootstrap_ci(
+            [by_id[state] - new_table["rule_battle"][state] for state in ids])
+        fight_diff = (sum(values) - sum(new_table["fight(1)"][state]
+                                        for state in ids)) / len(ids)
+        rule_diff = (sum(values) - sum(new_table["rule_battle"][state]
+                                       for state in ids)) / len(ids)
+        wasted = item_new.get(name)
+        items = f"{wasted[0]}/{wasted[1]}" if wasted else "-"
+        print(f"{name:26} {len(ids):3} {sum(values) / len(values):7.3f} "
+              f"[{low:6.3f}, {high:6.3f}] {fight_diff:+11.3f} "
+              f"[{fight_low:+6.3f}, {fight_high:+6.3f}] {rule_diff:+8.3f} "
+              f"[{rule_low:+6.3f}, {rule_high:+6.3f}] {items:>7}")
+
+
 def report() -> None:
     rows = [row for row in read_jsonl(REKEY) if row.get("status") == "ok"]
     all_rows = read_jsonl(REKEY)
@@ -268,6 +310,11 @@ def report() -> None:
     _print_table("ALL rekeyed points", rows, points)
     new_table = _print_table("INFORMATIVE under the solver",
                              [row for row in rows if row["wrong"]], points)
+    # The hard subsets: the points where a named pick is wrong under the
+    # solver's rule.  Defined from the stored rekey only, no new solving.
+    for pick in ("fight(1)", "rule_battle"):
+        _print_hard(f"HARD: the {pick} pick is wrong under the solver",
+                    hard_rows(rows, points, pick), points)
     fight = new_table.get("fight(1)", {})
     if fight:
         _, high = bootstrap_ci(list(fight.values()))
