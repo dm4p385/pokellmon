@@ -23,7 +23,8 @@ Sources and defaults (each can be capped; the default is all of it):
   train_strategic.jsonl (solver-labelled, non-run wrong actions plus a capped
   run-only share); ``informative`` is train.jsonl; ``all`` is train_all.jsonl.
 - executor: states/sft/executor_v1, train.jsonl (accepted calls that made
-  progress).
+  progress). ``--executor-source executor_subq_v1`` reads the SubQ-teacher set
+  instead (same export format).
 
 Then it:
 
@@ -297,8 +298,12 @@ def main() -> int:
     parser.add_argument("--battle-set",
                         choices=("strategic", "informative", "all"),
                         default="strategic")
+    parser.add_argument("--executor-source",
+                        choices=("executor_v1", "executor_subq_v1"),
+                        default="executor_v1",
+                        help="executor data folder under states/sft")
     parser.add_argument("--executor-dir", type=Path,
-                        default=ROOT / "states" / "sft" / "executor_v1")
+                        help="overrides --executor-source")
     cap = lambda text: None if text == "all" else int(text)  # noqa: E731
     parser.add_argument("--planner-cap", type=cap, default=None,
                         metavar="N|all")
@@ -321,6 +326,8 @@ def main() -> int:
 
     planner_dirs = args.planner_dir or [ROOT / "states" / "sft" /
                                        "planner_subq_v2"]
+    executor_dir = args.executor_dir or (ROOT / "states" / "sft" /
+                                         args.executor_source)
     if args.include_planner_v1:
         planner_dirs.append(ROOT / "states" / "sft" / "planner_subq_v1")
     scratch = ROOT / "scratch" / "sft_mix" / args.out.name
@@ -339,11 +346,11 @@ def main() -> int:
                "SFT_BATTLE_SOLVER_DIR", ("scenarios",), args.reuse_export)
     rows += battle_examples(args.battle_dir, work, args.battle_set)
     origins.append(("battle", args.battle_dir))
-    work = scratch / "export" / args.executor_dir.name
-    run_export("gen_sft_executor.py", "export", args.executor_dir, work,
+    work = scratch / "export" / executor_dir.name
+    run_export("gen_sft_executor.py", "export", executor_dir, work,
                "SFT_EXECUTOR_OUT", ("prompts",), args.reuse_export)
-    rows += executor_examples(args.executor_dir, work)
-    origins.append(("executor", args.executor_dir))
+    rows += executor_examples(executor_dir, work)
+    origins.append(("executor", executor_dir))
 
     available = Counter(row["source"] for row in rows)
     rows, duplicates = dedupe(rows)
