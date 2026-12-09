@@ -240,6 +240,7 @@ def main() -> None:
     npc_ok = live <= npc_tiles and bool(live)
     blocked = nav.walk_to(21, 10)
     precise = blocked.startswith("error: no path") or \
+        blocked.startswith("error: no known path") or \
         blocked.startswith("error: could not reach")
     ok = ok and npc_ok and precise
     print(f"{'npc_blocking':26} {npc_ok and precise}  "

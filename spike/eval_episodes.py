@@ -56,6 +56,8 @@ Output (git-ignored): ``states/eval/episodes/<arm>/<seed>.jsonl`` for E3 and
 ``states/eval/episodes_full/<arm>/<seed>.jsonl`` for E3-full, one line per
 planner (E3-full: planner or executor) turn then one world line; written to
 ``.tmp`` and renamed, so a finished world is kept and a rerun skips it.
+``EPISODES_OUT`` / ``EPISODES_FULL_OUT`` move those folders (as ``EXECUTOR_OUT``
+does for E7), so a rerun after a harness change never overwrites old results.
 """
 from __future__ import annotations
 
@@ -64,6 +66,7 @@ import concurrent.futures as cf
 import importlib.util
 import inspect
 import json
+import os
 import random
 import re
 import shutil
@@ -92,8 +95,10 @@ from pokellmon.sim.runner import BridgePolicy, SimRunner, sim_config  # noqa: E4
 from pokellmon.sim.worldgen import EVAL_SEEDS, generate_world, register, \
     unregister  # noqa: E402
 
-OUT = ROOT / "states" / "eval" / "episodes"
-OUT_FULL = ROOT / "states" / "eval" / "episodes_full"
+OUT = Path(os.environ.get("EPISODES_OUT",
+                          ROOT / "states" / "eval" / "episodes"))
+OUT_FULL = Path(os.environ.get("EPISODES_FULL_OUT",
+                              ROOT / "states" / "eval" / "episodes_full"))
 # E3's 100 worlds and E3-full's first 40 (docs/eval-v3.md, Amendment 1).
 E3_SEEDS = list(range(900_000, 900_100))
 E3_FULL_SEEDS = E3_SEEDS[:40]

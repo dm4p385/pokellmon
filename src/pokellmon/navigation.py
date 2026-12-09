@@ -62,6 +62,19 @@ class Navigator:
     def _map(self, state: dict) -> dict | None:
         return MAPS.get((state["map_group"], state["map_num"]))
 
+    def _known(self, state: dict) -> set[tuple[int, int]] | None:
+        """Tiles a model may use: seen before plus the window on screen now.
+
+        None means no restriction: recorded and oracle routes keep full map
+        knowledge (``enforce_seen`` off, or no ``WorldMemory`` attached).
+        """
+        if not (self.enforce_seen and self.world is not None):
+            return None
+        key = (state["map_group"], state["map_num"])
+        known = set(self.world.seen.get(key, set()))
+        known.update(self.world.visible_tiles(state))
+        return known
+
     def _dynamic_objects(self, state: dict) -> set[tuple[int, int]]:
         key = (state["map_group"], state["map_num"])
         tiles = {
@@ -85,8 +98,13 @@ class Navigator:
         return tiles
 
     def _blocked(self, mapdata: dict, x: int, y: int, target: tuple[int, int],
-                 warps: set[tuple[int, int]], extra: set[tuple[int, int]]) -> bool:
+                 warps: set[tuple[int, int]], extra: set[tuple[int, int]],
+                 seen: set[tuple[int, int]] | None = None) -> bool:
         if not (0 <= x < mapdata["width"] and 0 <= y < mapdata["height"]):
+            return True
+        # A model may only walk on tiles that have been on screen; this also
+        # applies to the target (a warp, connection tile or standing tile).
+        if seen is not None and (x, y) not in seen:
             return True
         if mapdata["collision"][y][x] == "1" and (x, y) != target:
             return True
@@ -97,24 +115,27 @@ class Navigator:
         return False
 
     def _path(self, mapdata: dict, start: tuple[int, int], target: tuple[int, int],
-              extra: set[tuple[int, int]]) -> list[str] | None:
+              extra: set[tuple[int, int]],
+              seen: set[tuple[int, int]] | None = None) -> list[str] | None:
+        if seen is not None and start not in seen:
+            return None
         if target == start:
             return []
         warps = {(warp["x"], warp["y"]) for warp in mapdata["warps"]}
         queue = deque([(start, [])])
-        seen = {start}
+        seen_tiles = {start}
         while queue:
             (x, y), path = queue.popleft()
             for direction, (dx, dy) in DIRS.items():
                 nx, ny = x + dx, y + dy
-                if (nx, ny) in seen:
+                if (nx, ny) in seen_tiles:
                     continue
-                if self._blocked(mapdata, nx, ny, target, warps, extra):
+                if self._blocked(mapdata, nx, ny, target, warps, extra, seen):
                     continue
                 next_path = path + [direction]
                 if (nx, ny) == target:
                     return next_path
-                seen.add((nx, ny))
+                seen_tiles.add((nx, ny))
                 queue.append(((nx, ny), next_path))
         return None
 
@@ -290,14 +311,22 @@ class Navigator:
     def _walk_to_tile(self, mapdata: dict, target: tuple[int, int],
                       extra: set[tuple[int, int]]) -> str:
         blocked: set[tuple[int, int]] = set()
+        # Each segment replans on seen tiles plus the window on screen now: a
+        # model walking reveals one window at a time, so a long walk continues
+        # as new tiles appear. Only tiles that were on screen are ever used.
         for _ in range(8):
             state = self._state()
             if (state["x"], state["y"]) == target:
                 return "ok"
+            seen = self._known(state)
             path = self._path(mapdata, (state["x"], state["y"]), target,
-                              extra | blocked)
+                              extra | blocked, seen)
             if path is None:
-                return f"error: no path from ({state['x']}, {state['y']}) to {target}"
+                if seen is not None:
+                    return (f"error: no known path from ({state['x']}, "
+                            f"{state['y']}) to {target}; explore first")
+                return (f"error: no path from ({state['x']}, {state['y']}) "
+                        f"to {target}")
             result = self._walk_path(path)
             if self._is_interrupted(result):
                 return result
@@ -319,8 +348,8 @@ class Navigator:
             return f"error: no map data for {state['map_name']}"
         if not (0 <= x < mapdata["width"] and 0 <= y < mapdata["height"]):
             return f"error: target ({x}, {y}) is outside the map"
-        if (self.enforce_seen and self.world is not None
-                and not self.world.is_seen(state, x, y)):
+        seen = self._known(state)
+        if seen is not None and (x, y) not in seen:
             return f"error: target ({x}, {y}) has not been seen"
         warp = next((item for item in mapdata["warps"]
                      if (item["x"], item["y"]) == (x, y)), None)
@@ -436,6 +465,9 @@ class Navigator:
         mapdata = self._map(state)
         if mapdata is None:
             return None
+        known = self._known(state)
+        if known is not None and (warp["x"], warp["y"]) not in known:
+            return None
         extra = self._dynamic_objects(state)
         source = (state["map_group"], state["map_num"])
 
@@ -460,7 +492,9 @@ class Navigator:
                 return "ok"
             if current != source:
                 return "other"
-            path = self._path(mapdata, (state["x"], state["y"]), (nx, ny), extra)
+            seen = self._known(state)
+            path = self._path(mapdata, (state["x"], state["y"]), (nx, ny),
+                              extra, seen)
             if path is None:
                 continue
             walked = self._walk_path(path, allow_map=target)
@@ -540,7 +574,11 @@ class Navigator:
                     return f"ok: entered {name}"
                 if (state["map_group"], state["map_num"]) != source:
                     return f"error: left {name} while approaching the exit"
-                path = self._path(mapdata, (state["x"], state["y"]), tile, extra)
+                seen = self._known(state)
+                if seen is not None and tile not in seen:
+                    continue
+                path = self._path(mapdata, (state["x"], state["y"]), tile,
+                                  extra, seen)
                 if path is None:
                     continue
                 reached = self._walk_to_tile(mapdata, tile, extra)
@@ -592,6 +630,7 @@ class Navigator:
             return f"error: no map data for {state['map_name']}"
         tile = point["tile"]
         extra = self._dynamic_objects(state)
+        seen = self._known(state)
         warps = {(warp["x"], warp["y"]) for warp in mapdata["warps"]}
         best = None
         for direction, (dx, dy) in DIRS.items():
@@ -604,7 +643,8 @@ class Navigator:
                 continue
             if (nx, ny) in warps:
                 continue
-            path = self._path(mapdata, (state["x"], state["y"]), (nx, ny), extra)
+            path = self._path(mapdata, (state["x"], state["y"]), (nx, ny),
+                              extra, seen)
             if path is None:
                 continue
             key = (len(path), nx, ny)
@@ -653,8 +693,11 @@ class Navigator:
                 current = self._state()
                 if (current["map_group"], current["map_num"]) != source:
                     return f"ok: entered {current['map_name']}"
+                seen = self._known(current)
+                if seen is not None and tile not in seen:
+                    continue
                 path = self._path(mapdata, (current["x"], current["y"]),
-                                  tile, extra)
+                                  tile, extra, seen)
                 if path is None:
                     continue
                 reached = self._walk_to_tile(mapdata, tile, extra)
@@ -812,8 +855,11 @@ class Navigator:
             return False
         dx, dy = DIRS[direction]
         here = (state["x"], state["y"])
+        known = self._known(state)
         for warp in mapdata["warps"]:
             tile = (warp["x"], warp["y"])
+            if known is not None and tile not in known:
+                continue  # an unseen warp is not knowledge the model may use
             if tile == (here[0] + dx, here[1] + dy):
                 return True
             behavior = warp.get("behavior", 0)
