@@ -218,3 +218,11 @@ synthetic case can be rebuilt exactly from its seed plus the recorded
 replies (E5 model battles in 0.1 s, E3 worlds in 1-5 s, E7 by snapshot), so
 the explorer replays instead of re-logging, and verifies every replay against
 the recorded run. Design: `docs/superpowers/specs/2026-12-10-explorer-design.md`.
+
+Battle text line breaks (2026-12-10, `scratch/research/battle-text-newlines.md`):
+the game breaks "X used\nTACKLE!", "\nfainted!" and stat-change lines where
+the simulator writes one line. No stored prompt is affected today: none of
+the 269 SFT battle prompts, 449 E2 prompts or 193 real battle prompts contain
+a used/fainted/stat message (prompts only carry the opening line and the
+single-line `fight(n) -> ok: used X` summary). Latent: it would matter if a
+prompt ever shows the battle log. Fix site: `src/pokellmon/sim/battle.py`.
