@@ -301,3 +301,27 @@ E2-hard and E1-hard are secondary.
   win rate, with the paired CI over split scenarios. An improvement is
   claimed only when that CI excludes 0; E2-hard and E1-hard support it.
 - E1 and E2 keep their full-set tables for reference only.
+
+## Amendment 4 (2026-12-09, world version 2 and the fast solver in E3)
+
+User decisions of 2026-12-09: a second-mon gift on the required path, the
+gym leader's team no larger than the guaranteed party, and the fast solver as
+the default battle player for planner data, executor data and E3. No
+threshold changes.
+
+- World generation is versioned. `worldgen_version` 2 is the default and is
+  recorded in every world, episode and data line; version 1 lines replay
+  byte for byte (`spike/worldgen_version_check.py`).
+- Version 2 makes the first route's gate key a required gift of a second
+  party mon (first-stage species, never the starter's) and caps the gym
+  leader's team at the party the quest path guarantees. On 400 training
+  worlds (oracle planner, scripted executor, `rule_battle`) whiteouts fall
+  47.2% -> 34.2% and quest completion rises 15.5% -> 25.0% (paired CIs
+  exclude 0); the leader still wins 47.6% of two-mon starts.
+- The fast solver (`battle_solver.FAST_CONFIGS["fast"]`) is the default
+  battle player of `gen_sft_planner`, `gen_sft_executor` and E3, recorded in
+  every output; `rule_battle` stays selectable.
+- All E3 arms are rerun on version 2 worlds with the fast solver (100 worlds
+  900000-900099, `states/eval/episodes_v4`): oracle 0.658 [0.599, 0.716],
+  explorer 0.356 [0.322, 0.391], random 0.194 [0.162, 0.227]. Earlier E3
+  results are archived and not compared (version 1 worlds, `rule_battle`).
