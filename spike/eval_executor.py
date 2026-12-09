@@ -58,6 +58,7 @@ sys.path.insert(0, str(ROOT / "spike"))
 
 from pokellmon.maps import MAPS  # noqa: E402
 from pokellmon.navigation import DIRS  # noqa: E402
+from pokellmon.oracle import rule_battle  # noqa: E402
 from pokellmon.output import (ToolCall, parse_tool_call,  # noqa: E402
                               validate_tool_call)
 from pokellmon.sim.battle import Refused  # noqa: E402
@@ -65,7 +66,8 @@ from pokellmon.sim.game import SimEpisodeEnd, SimGame, SimUnsupported  # noqa: E
 from pokellmon.sim.quest import BADGE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.runner import (PLAY_STEPS, SimRunner, SnapshotInBattle,  # noqa: E402
-                                  WorldPlanner, read_state, sim_config)
+                                  WorldPlanner, battle_player_name, read_state,
+                                  sim_config)
 from pokellmon.sim.worldgen import generate_world, register, unregister  # noqa: E402
 from pokellmon.target import target_done  # noqa: E402
 from pokellmon.world import DIRECTION_WORDS  # noqa: E402
@@ -159,13 +161,17 @@ class CollectingPlanner(WorldPlanner):
         return super().act(obs)
 
 
-def play_seed(seed: int, limit: int = PLAY_STEPS) -> dict:
-    """One scripted episode; the executor turns it was asked."""
+def play_seed(seed: int, limit: int = PLAY_STEPS,
+              battle_player=None) -> dict:
+    """One scripted episode; the executor turns it was asked. ``battle_player``
+    plays the battle menus (default the oracle's ``rule_battle``; the data
+    generators pass the fast solver)."""
     world = generate_world(seed, battle_gates=world_setting(seed))
     register(world)
     try:
         game = SimGame(world, Rng(world.seed))
         policy = CollectingPlanner(game)
+        policy.battle_player = battle_player or rule_battle
         sim = SimRunner(game, policy=policy, config=sim_config(limit))
         sim.start()
         stop = ""
@@ -187,6 +193,8 @@ def play_seed(seed: int, limit: int = PLAY_STEPS) -> dict:
         except (SimUnsupported, Refused) as exc:
             stop = f"refused: {exc}"
         return {"seed": seed, "stop": stop, "steps": sim.harness.step,
+                "worldgen_version": world.worldgen_version,
+                "battle_player": battle_player_name(policy.battle_player),
                 "turns": policy.turns}
     finally:
         unregister(world)
@@ -228,7 +236,7 @@ class CapturingPlanner(WorldPlanner):
 
 
 def capture_seed(seed: int, chosen: list[dict], out_dir: Path,
-                 limit: int = PLAY_STEPS) -> list[dict]:
+                 limit: int = PLAY_STEPS, battle_player=None) -> list[dict]:
     """Replay the world and save the state at each chosen turn."""
     world = generate_world(seed, battle_gates=world_setting(seed))
     register(world)
@@ -239,6 +247,7 @@ def capture_seed(seed: int, chosen: list[dict], out_dir: Path,
             turn["id"] = f"{seed}-{index:02d}"
             turn["seed"] = seed
         policy = CapturingPlanner(game, wanted, out_dir)
+        policy.battle_player = battle_player or rule_battle
         sim = SimRunner(game, policy=policy, config=sim_config(limit))
         sim.start()
         try:
@@ -261,7 +270,8 @@ def capture_seed(seed: int, chosen: list[dict], out_dir: Path,
                                    "episode's")
             records.append({key: saved[key] for key in (
                 "id", "seed", "step", "situation", "prompt", "tools", "named",
-                "map", "position", "text", "target", "call", "snapshot")})
+                "map", "position", "text", "target", "call", "snapshot")}
+                | {"worldgen_version": world.worldgen_version})
         return records
     finally:
         unregister(world)
@@ -499,11 +509,14 @@ def dialogue_progress(before: dict, after: dict, call_text: str,
 
 
 def replay(seed: int, stem: Path, call_text: str,
-           world=None) -> dict:
+           world=None, worldgen_version: int = 1) -> dict:
     """Run one candidate from the saved state; its harness result and
-    whether it progressed on the target."""
+    whether it progressed on the target. Without ``world`` the world is
+    regenerated from the seed at ``worldgen_version`` (1 for recorded data
+    that predates versioning)."""
     own = world is None
-    world = world or generate_world(seed, battle_gates=world_setting(seed))
+    world = world or generate_world(seed, battle_gates=world_setting(seed),
+                                   worldgen_version=worldgen_version)
     if own:
         register(world)
     try:
@@ -618,12 +631,13 @@ def prompt_rows(seed: int) -> list[dict]:
             if row.get("kind") != "world"]
 
 
-def sample_seed(seed: int, count: int, snap_dir: Path) -> tuple[dict, list[dict]]:
+def sample_seed(seed: int, count: int, snap_dir: Path,
+                battle_player=None) -> tuple[dict, list[dict]]:
     """Play one world, keep ``count`` executor turns evenly spaced, save their
     state and replay every candidate call. Returns the episode and records."""
-    episode = play_seed(seed)
+    episode = play_seed(seed, battle_player=battle_player)
     chosen = evenly(episode["turns"], count)
-    records = capture_seed(seed, chosen, snap_dir)
+    records = capture_seed(seed, chosen, snap_dir, battle_player=battle_player)
     world = generate_world(seed, battle_gates=world_setting(seed))
     register(world)
     try:
@@ -665,6 +679,8 @@ def build_seed(seed: int, count: int) -> dict:
         handle.write(json.dumps({
             "kind": "world", "seed": seed, "stop": episode["stop"],
             "steps": episode["steps"], "turns": len(episode["turns"]),
+            "worldgen_version": episode["worldgen_version"],
+            "battle_player": episode["battle_player"],
             "selected": len(records),
             "situations": dict(Counter(r["situation"] for r in records)),
             "candidates": sum(len(r["candidates"]) for r in records)}) + "\n")

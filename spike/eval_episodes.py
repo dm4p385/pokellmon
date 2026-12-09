@@ -6,7 +6,7 @@
     report [--full]
 
 E3 (planner): an episode is ``gen_sft_planner.play_seed``'s loop (SimRunner,
-the scripted executor, ``rule_battle`` in battle, the same prompt) with the
+the scripted executor, the battle player in battle, the same prompt) with the
 arm as the planner and no answer key and no veto (``key_decisions=False``):
 the arm's plan is carried out as given. 60 planner decisions or 1500 runner
 steps, or the badge, a whiteout or a refusal. An invalid reply gets the
@@ -39,12 +39,13 @@ Arms:
 - ``subq``: the SubQ model arm of ``eval_decisions.ARMS``. ``qwen`` needs the
   Modal endpoint and is run by the parent, not here.
 
-Battle players (``--battle``, recorded in every world line): ``rule_battle``
-(the oracle's rule, the default) or ``solver_fast``, the battle solver's named
-fast setting (``battle_solver.FAST_CONFIGS``: fewer paired draws, depth 1, a
-per-decision time cap with the heal rule as fallback), loaded from
+Battle players (``--battle``, recorded in every world line): ``solver_fast``,
+the default, is the battle solver's named fast setting
+(``battle_solver.FAST_CONFIGS``: fewer paired draws, depth 1, a per-decision
+time cap with the heal rule as fallback), loaded from
 ``spike/battle_solver.py`` and failing clearly when that file is not in the
-tree. ``--continue-after-whiteout`` is recorded in every world line and passed
+tree; ``rule_battle`` is the oracle's rule, kept selectable.
+``--continue-after-whiteout`` is recorded in every world line and passed
 to ``SimGame`` only when its constructor has that option (the whiteout
 continuation port); otherwise the world line says it was requested but not
 applied.
@@ -113,6 +114,9 @@ KIND_RANK = {"npc": 0, "sign": 1, "door": 2, "exit": 3, "region": 4}
 BOOTSTRAP = 10_000
 BOOTSTRAP_SEED = 0
 BATTLE_PLAYERS = ("rule_battle", "solver_fast")
+# New E3 runs use the fast solver (docs/whiteout-diagnosis.md); rule_battle
+# stays selectable with --battle rule_battle.
+DEFAULT_BATTLE_PLAYER = "solver_fast"
 SOLVER_PATH = ROOT / "spike" / "battle_solver.py"
 # The runner's refusal of a call that serves something other than the target.
 OFF_PLAN = "error: the target is "
@@ -469,9 +473,10 @@ def e3_records(rows: list[dict], arm: str, seed: int, *,
                choices: dict | None = None) -> list[dict]:
     """One world's play_seed rows as E3 rows: per decision the reply, label,
     valid flag and quest progress, then the world summary."""
-    world = generate_world(seed, battle_gates=gen.world_setting(seed))
-    chain = len(world.quest.steps)
     end = next((row for row in rows if row.get("kind") == "world"), {})
+    world = generate_world(seed, battle_gates=gen.world_setting(seed),
+                           worldgen_version=end.get("worldgen_version", 1))
+    chain = len(world.quest.steps)
     final = end.get("final_progress", 0)
     commit = git_commit()
     records = []
@@ -498,6 +503,7 @@ def e3_records(rows: list[dict], arm: str, seed: int, *,
             "final_rejected": final_rejected,
             "quest_progress": row.get("quest_progress", 0),
             "seconds": row.get("deepseek_seconds"),
+            "worldgen_version": world.worldgen_version,
         })
     stop = end.get("stop", "error")
     refusals = sum(refused(record) for record in records)
@@ -507,6 +513,7 @@ def e3_records(rows: list[dict], arm: str, seed: int, *,
     records.append({
         "kind": "world", "arm": arm, "seed": seed, "mode": "planner",
         "battle_gates": gen.world_setting(seed),
+        "worldgen_version": world.worldgen_version,
         "battle_player": battle_player,
         "continue_after_whiteout": continue_after_whiteout,
         "continue_after_whiteout_applied": continue_applied,
@@ -670,6 +677,7 @@ def play_full_one(arm: Arm, seed: int, out_dir: Path = OUT_FULL,
         summary_end = {
             "kind": "world", "arm": arm.name, "seed": seed, "mode": "full",
             "battle_gates": gen.world_setting(seed),
+            "worldgen_version": world.worldgen_version,
             "battle_player": "model",
             "continue_after_whiteout": continue_after_whiteout,
             "continue_after_whiteout_applied": applied,
@@ -769,7 +777,7 @@ def whiteout_note(continue_after_whiteout: bool, applied: bool) -> str:
 
 
 def play(arm_name: str, seeds: list[int], workers: int,
-         battle_player: str = "rule_battle",
+         battle_player: str = DEFAULT_BATTLE_PLAYER,
          continue_after_whiteout: bool = False) -> None:
     load_battle_player(battle_player)  # fail here, not in a worker
     _, applied = sim_options(continue_after_whiteout)
@@ -965,7 +973,7 @@ def main(argv: list[str] | None = None) -> int:
     play_p.add_argument("seeds", nargs="?", default="900000-900099")
     play_p.add_argument("workers", nargs="?", type=int, default=4)
     play_p.add_argument("--battle", choices=BATTLE_PLAYERS,
-                        default="rule_battle")
+                        default=DEFAULT_BATTLE_PLAYER)
     play_p.add_argument("--continue-after-whiteout", action="store_true")
     full_p = sub.add_parser("play-full",
                             help="E3-full: the arm is planner and executor")

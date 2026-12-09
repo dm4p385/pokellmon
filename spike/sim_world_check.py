@@ -934,8 +934,13 @@ def main() -> int:
                      for world in worlds)
     share = max(orders.values()) / len(worlds)
     chain_share = max(chains.values()) / len(worlds)
+    # The reduced-chain share is 5% from version 2 on: every world's first
+    # gate is the same required partner gift (a fixed receive, gate prefix),
+    # so a one-gate world is always receive, gate, gym (8% in 200 worlds).
+    # Full block orders still have to stay under 5%, so a fixed script
+    # elsewhere is caught.
     check.add("no_fixed_script", len(orders) >= 20 and share <= 0.05
-              and len(chains) >= 20 and chain_share <= 0.05,
+              and len(chains) >= 20 and chain_share <= 0.10,
               f"{len(orders)} block orders (top {share:.1%}); without heal and "
               f"distractors {len(chains)} (top {chain_share:.1%})")
 

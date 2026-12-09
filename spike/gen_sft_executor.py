@@ -38,6 +38,7 @@ import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, \
     as_completed
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,12 +179,20 @@ def prompt_rows(seed: int) -> list[dict]:
             if row.get("kind") != "world"]
 
 
+def default_battle_player():
+    """The battle player new executor data is generated with: the battle
+    solver's named fast setting."""
+    from battle_solver import battle_call
+    return battle_call
+
+
 def play_seed(seed: int, count: int) -> dict:
     """Sample one world and write its decisions (kept flag per prompt)."""
     path = PROMPTS / f"{seed}.jsonl"
     if path.exists():
         return {"seed": seed, "skip": True}
-    episode, records = base.sample_seed(seed, count, SNAP)
+    episode, records = base.sample_seed(seed, count, SNAP,
+                                        battle_player=default_battle_player())
     for record in records:
         effect = record["candidates"].get(record["call"])
         record["kept"] = bool(effect and effect["correct"])
@@ -194,6 +203,8 @@ def play_seed(seed: int, count: int) -> dict:
     temp = path.with_suffix(".jsonl.tmp")
     summary = {"kind": "world", "seed": seed, "stop": episode["stop"],
                "steps": episode["steps"], "turns": len(episode["turns"]),
+               "worldgen_version": episode["worldgen_version"],
+               "battle_player": episode["battle_player"],
                "selected": len(records),
                "situations": dict(Counter(r["situation"] for r in records)),
                "kept": sum(record["kept"] for record in records)}
@@ -258,7 +269,8 @@ def verify_prompts(files: list[Path], count: int) -> None:
         raise SystemExit("nothing to verify: no prompts")
     for row in sample:
         seed = row["seed"]
-        world = generate_world(seed, battle_gates=base.world_setting(seed))
+        world = generate_world(seed, battle_gates=base.world_setting(seed),
+                               worldgen_version=row.get("worldgen_version", 1))
         register(world)
         try:
             game = SimGame(world, Rng(world.seed))
@@ -353,7 +365,10 @@ def label(source: Path = SOURCE, workers: int = WORKERS,
             stem, index = futures[future]
             reply, error = future.result()
             world, decisions = seeds[stem]
-            label_reply(decisions[index], teacher, reply, error, base.replay)
+            label_reply(decisions[index], teacher, reply, error,
+                        partial(base.replay,
+                                worldgen_version=(world or {}).get(
+                                    "worldgen_version", 1)))
             pending[stem] -= 1
             labelled += 1
             if pending[stem] == 0:
