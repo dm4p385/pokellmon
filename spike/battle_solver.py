@@ -1,0 +1,782 @@
+"""Battle solver: depth-limited search over the player's own choices.
+
+One decision of a battle is valued as follows (docs/eval-v3.md, Amendment 1):
+
+- The chance is the paired RNG offsets of battle key v2: each offset is one
+  determinized future (idle draws burnt before the first action, then the
+  simulator's own RNG stream).  The same offsets are used for every offered
+  action, so actions are compared draw by draw.
+- At a node the player controls every choice, so the search maximizes over
+  the offered actions (the opponent is the simulator's own AI).  ``depth``
+  is the number of player decisions expanded, the root's action included:
+  depth 1 is one forced action then a leaf playout (the old one-step key),
+  depth 0 expands nothing (every action gets the same value, the menu order
+  decides), the default is 2.
+- At a leaf each policy of a fixed PORTFOLIO is played out, and the best of
+  its draws is kept for that offset (a draw = one offset's determinized
+  future): greedy damage (``oracle.rule_battle``); the heal rule; status
+  first then attack; set up then attack.  Policies never see a hidden field
+  beyond what the simulator itself exposes to both sides.
+
+A draw records the outcome, the fought-HP fraction (the mons that were on
+the field at any point, their HP at the end over their HP at the decision,
+capped at 1: eval v3's E2 objective), the turns and the items used.
+
+The root action's draws are ranked by battle key v2's order (most wins, then
+fought-HP on won draws, fewest turns, fewest losses, menu order) with the
+potion gate: an item is never best, and never makes another action wrong
+through the HP tie-break, only through the wins test.
+
+    solve_state(scenario, prefix, draws=100, depth=2)      # gen_sft_battle state
+    solve_battle(battle_factory, prefix=(), ...)           # any Battle
+    judge(actions, draws_by_action)                        # eval v3's E1 rules
+    play_solver(scenario, ...) / play_policy(scenario, ...) # whole battles
+
+    .venv/bin/python spike/battle_solver.py time [N] [DEPTH]
+"""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import functools
+import math
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from gen_sft_battle import (KEY_DRAWS, action_id, build_battle, key_margin,  # noqa: E402
+                            key_offsets, make_scenario, rule_choice)
+
+from pokellmon.data import MOVES, SPECIES, type_multiplier  # noqa: E402
+from pokellmon.sim import battle as sim  # noqa: E402
+from pokellmon.sim.game import SimUnsupported  # noqa: E402
+
+# ``check_supported`` rebuilds the ported-move set on every battle build, which
+# is most of ``build_battle``'s cost.  It is pure over static data, so the
+# solver caches it in its own process: no game logic changes.
+sim.learnable_moves = functools.cache(sim.learnable_moves)
+
+DRAWS = KEY_DRAWS       # 100 paired offsets, as battle key v2
+DEPTH = 2               # player decisions expanded, the root action included
+MAX_TURNS = 400         # acts in one draw before it is unfinished
+MAX_PROMPT_STEPS = 60   # send-out / shift answers before a draw is abandoned
+WIN_OUTCOMES = ("won", "caught")
+
+# The fixed portfolio of leaf policies.
+PORTFOLIO = ("greedy", "heal", "status", "setup")
+HEAL_FRACTION = 1 / 3   # the heal rule: a potion at a third of HP or less
+SETUP_USES = 2          # the set-up rule: at most two boosting moves
+SETUP_HP = 0.5          # ... while above half HP
+
+# The moves the status-first policy treats as a status move (the task's list:
+# sleep / paralysis / poison / toxic / confusion).  Confusion is not ported
+# (EFFECT_CONFUSE is not in PORTED_EFFECTS), so it can never be offered.
+STATUS_EFFECTS = {"EFFECT_SLEEP": 5, "EFFECT_PARALYZE": 4, "EFFECT_TOXIC": 3,
+                  "EFFECT_POISON": 2, "EFFECT_CONFUSE": 1}
+
+# eval v3's E1 pre-registered constants (spike/eval_battle_sim.py).
+ALPHA = 0.05
+WIN_GAP = 0.10
+HP_GAP = 0.15
+
+
+# -- draws and the wrong-action rule ----------------------------------------
+#
+# A draw is a dict with "outcome" (won / caught / lost / ran / ...), "fought_hp"
+# (0..1), "turns" and "items".  draws[action][i] is the same RNG offset for
+# every action (paired).  This mirrors spike/eval_battle_sim.py, with the
+# potion gate added; it is kept here so battle_solver imports nothing back.
+
+def is_win(draw: dict) -> bool:
+    return draw["outcome"] in WIN_OUTCOMES
+
+
+def draw_stats(taken: list[dict]) -> dict:
+    """One action's draws: wins, losses, runs, errors, fought-HP and turns on
+    won draws, items used per draw and per win."""
+    won = [draw for draw in taken if is_win(draw)]
+    errors = sum(draw["outcome"] == "error" for draw in taken)
+    return {"draws": len(taken), "wins": len(won),
+            "losses": sum(draw["outcome"] == "lost" for draw in taken),
+            "runs": len(taken) - len(won)
+            - sum(draw["outcome"] == "lost" for draw in taken) - errors,
+            "errors": errors,
+            "hp": (sum(draw["fought_hp"] for draw in won) / len(won)
+                   if won else 0.0),
+            "turns": (sum(draw["turns"] for draw in won) / len(won)
+                      if won else 0.0),
+            "items": sum(draw["items"] for draw in taken) / max(1, len(taken)),
+            "items_per_win": (sum(draw["items"] for draw in won) / len(won)
+                              if won else 0.0)}
+
+
+def rank_of(stats: dict, position: int) -> tuple:
+    """Battle key v2's order: most wins; then fought-HP on won draws; then
+    fewest turns per win; then fewest losses; then the menu's own order."""
+    return (stats["wins"], stats["hp"], -stats["turns"], -stats["losses"],
+            -position)
+
+
+def sign_test_p(worse: int, better: int) -> float:
+    """Exact one-sided sign test: P(X >= worse) under Bin(n, 1/2)."""
+    n = worse + better
+    if n == 0:
+        return 1.0
+    tail = sum(math.comb(n, k) for k in range(worse, n + 1))
+    return min(1.0, tail / 2 ** n)
+
+
+def win_rule(candidate: str, best: str, draws: dict[str, list[dict]],
+             alpha: float = ALPHA, gap: float = WIN_GAP) -> dict | None:
+    """E1 rule 1: the candidate's win rate is at least ``gap`` below the
+    best's, and an exact sign test on the draws where exactly one won
+    rejects "equal" at ``alpha`` (one-sided)."""
+    n = len(draws[best])
+    wins = {name: sum(is_win(draw) for draw in draws[name])
+            for name in (candidate, best)}
+    if (wins[best] - wins[candidate]) / n < gap - 1e-12:
+        return None
+    best_only = sum(is_win(db) and not is_win(dc) for dc, db in
+                    zip(draws[candidate], draws[best]))
+    cand_only = sum(is_win(dc) and not is_win(db) for dc, db in
+                    zip(draws[candidate], draws[best]))
+    p = sign_test_p(best_only, cand_only)
+    if p >= alpha:
+        return None
+    return {"gap": round((wins[best] - wins[candidate]) / n, 4), "p": p,
+            "discordant": {"candidate_won": cand_only, "best_won": best_only}}
+
+
+def hp_rule(candidate: str, reference: str, draws: dict[str, list[dict]],
+            alpha: float = ALPHA, gap: float = HP_GAP) -> dict | None:
+    """E1 rule 2, judged against ``reference`` (the best non-item when the
+    best is an item, so an item never makes another action wrong by HP):
+    both win at least half their draws, the candidate's mean fought-HP on
+    draws both won is at least ``gap`` below the reference's, and a paired
+    sign test rejects at ``alpha``."""
+    n = len(draws[reference])
+    wins = {name: sum(is_win(draw) for draw in draws[name])
+            for name in (candidate, reference)}
+    if wins[candidate] < n / 2 or wins[reference] < n / 2:
+        return None
+    both = [(dc, dr) for dc, dr in zip(draws[candidate], draws[reference])
+            if is_win(dc) and is_win(dr)]
+    if not both:
+        return None
+    mean = {name: sum(draw["fought_hp"] for draw in taken) / len(taken)
+            for name, taken in (("candidate", [dc for dc, _ in both]),
+                                ("reference", [dr for _, dr in both]))}
+    if mean["candidate"] > mean["reference"] - gap:
+        return None
+    ref_higher = sum(dr["fought_hp"] > dc["fought_hp"] for dc, dr in both)
+    cand_higher = sum(dc["fought_hp"] > dr["fought_hp"] for dc, dr in both)
+    p = sign_test_p(ref_higher, cand_higher)
+    if p >= alpha:
+        return None
+    return {"hp": round(mean["candidate"], 4),
+            "reference_hp": round(mean["reference"], 4), "p": p,
+            "pairs": len(both)}
+
+
+def gated_rank(actions: list[str], scores: dict[str, dict]) -> list[str]:
+    """Battle key v2's rank with the potion gate folded in: an item is ranked
+    below every non-item it does not beat strictly on wins (never ahead of one
+    through the HP tie-break)."""
+    position = {action: index for index, action in enumerate(actions)}
+    ranked = sorted(actions, key=lambda a: rank_of(scores[a], position[a]),
+                    reverse=True)
+    if not ranked or not ranked[0].startswith("item:"):
+        return ranked
+    item = ranked[0]
+    non_items = [action for action in ranked if not action.startswith("item:")]
+    if not non_items or scores[item]["wins"] > scores[non_items[0]]["wins"]:
+        return ranked
+    # Put the item after the last non-item that ties or beats it on wins.
+    rest = ranked[1:]
+    cut = len(rest)
+    for index, action in enumerate(rest):
+        if action.startswith("item:"):
+            continue
+        if scores[action]["wins"] < scores[item]["wins"]:
+            cut = index
+            break
+    return rest[:cut] + [item] + rest[cut:]
+
+
+def judge(actions: list[str], draws: dict[str, list[dict]],
+          alpha: float = ALPHA, win_gap: float = WIN_GAP,
+          hp_gap: float = HP_GAP) -> dict:
+    """E1's pre-registered judgement of one state from paired draws, with the
+    potion gate: an item is never best, and never makes another action wrong,
+    through the HP tie-break (only through the wins test)."""
+    if not actions:
+        raise ValueError("a state needs at least one action")
+    lengths = {len(draws[action]) for action in actions}
+    if len(lengths) != 1 or 0 in lengths:
+        raise ValueError("actions must be paired draw by draw, got "
+                         f"{sorted(lengths)}")
+    n = lengths.pop()
+    scores = {action: draw_stats(draws[action]) for action in actions}
+    rank = gated_rank(actions, scores)
+    best = rank[0]
+    non_items = [action for action in rank if not action.startswith("item:")]
+    hp_reference = best if not best.startswith("item:") else (
+        non_items[0] if non_items else None)
+    wrong = {}
+    for action in actions:
+        if action == best:
+            continue
+        found = {}
+        by_wins = win_rule(action, best, draws, alpha, win_gap)
+        if by_wins is not None:
+            found["wins"] = by_wins
+        if (hp_reference is not None and action != hp_reference
+                and not action.startswith("item:")):
+            by_hp = hp_rule(action, hp_reference, draws, alpha, hp_gap)
+            if by_hp is not None:
+                found["hp"] = by_hp
+        if found:
+            wrong[action] = found
+    return {"scores": scores, "rank": rank, "best": best, "wrong": wrong,
+            "informative": bool(wrong), "margin": key_margin(n)}
+
+
+# -- the battle walk --------------------------------------------------------
+
+@dataclass
+class _Walk:
+    """One determinized line: the battle, the party indexes that fought since
+    the decision, and the acts and items spent."""
+    battle: object
+    fought: set = field(default_factory=set)
+    acts: int = 0
+    items: int = 0
+    error: str = ""
+
+
+@dataclass
+class _Ctx:
+    hp_at_decision: list
+    policies: tuple
+    max_turns: int = MAX_TURNS
+
+
+def _is_menu(battle) -> bool:
+    """A normal action menu: no send-out / shift prompt and a fight choice."""
+    return (battle.outcome is None and battle.prompt is None
+            and any(choice.startswith("fight:") for choice in battle.choices()))
+
+
+def _act(walk: _Walk, choice: str) -> None:
+    if choice.startswith("item:"):
+        walk.items += 1
+    walk.fought.add(walk.battle.active_index[0])
+    walk.battle.act(choice)
+    walk.acts += 1
+    walk.fought.add(walk.battle.active_index[0])
+
+
+def _to_menu(walk: _Walk, max_steps: int = MAX_PROMPT_STEPS,
+            log: list | None = None) -> None:
+    """Answer send-out / shift / learn prompts with the rule until the battle
+    reaches a menu, ends, or waits on something the rule cannot answer.
+    ``log`` (when given) records every choice, so a whole battle's prefix can
+    be replayed exactly."""
+    steps = 0
+    while (walk.battle.outcome is None and walk.battle.prompt is not None
+           and steps < max_steps):
+        choice = rule_choice(walk.battle)
+        if choice is None:
+            break
+        _act(walk, choice)
+        if log is not None:
+            log.append(choice)
+        steps += 1
+
+
+def _open(factory, prefix, offset: int, path: tuple) -> _Walk:
+    """A fresh battle at ``prefix``, after ``offset`` idle draws, then
+    ``path`` acted (prompts answered).  The only way to fork a battle: the
+    simulator is a generator and cannot be copied, so every rollout replays.
+    """
+    try:
+        battle = factory()
+        for choice in prefix:
+            battle.act(choice)
+        for _ in range(offset):
+            battle.rng.next()
+        walk = _Walk(battle)
+        walk.fought.add(battle.active_index[0])
+        for choice in path:
+            _to_menu(walk)
+            if battle.outcome is not None:
+                break
+            if choice not in battle.choices():
+                walk.error = f"{choice!r} is not one of {battle.choices()}"
+                return walk
+            _act(walk, choice)
+        return walk
+    except (sim.Refused, ValueError, IndexError, SimUnsupported) as exc:
+        return _Walk(None, error=f"{type(exc).__name__}: {str(exc)[:120]}")
+
+
+def _draw(walk: _Walk, ctx: _Ctx) -> dict:
+    """The walk's draw: outcome, fought-HP fraction (HP at the decision as
+    the base, capped at 1), turns and items; or the error."""
+    if walk.error or walk.battle is None:
+        return {"outcome": "error", "fought_hp": 0.0, "turns": 0, "items": 0,
+                "error": walk.error or "no battle"}
+    battle = walk.battle
+    hp = sum(battle.party[index].hp for index in walk.fought)
+    base = sum(ctx.hp_at_decision[index] for index in walk.fought)
+    return {"outcome": battle.outcome or "unfinished",
+            "fought_hp": min(1.0, hp / base) if base else 0.0,
+            "turns": walk.acts, "items": walk.items}
+
+
+def _draw_key(draw: dict) -> tuple:
+    """The search's order over draws: win, then fought-HP, then the faster and
+    the cheaper win (an error ranks below a loss)."""
+    if draw.get("error"):
+        return (-1, 0.0, 0, 0)
+    return (1 if is_win(draw) else 0, draw["fought_hp"], -draw["turns"],
+            -draw["items"])
+
+
+def _better(a: dict | None, b: dict | None) -> dict | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a if _draw_key(a) >= _draw_key(b) else b
+
+
+# -- the portfolio of leaf policies -----------------------------------------
+
+@dataclass
+class _PolicyState:
+    status_used: bool = False
+    setup_uses: int = 0
+
+
+def _best_damaging_kind(battle) -> str:
+    """Whether the player's best damaging move is physical or special."""
+    best, kind = -1.0, "physical"
+    me = battle.active[0].mon
+    foe = battle.active[1].mon
+    for slot, move in enumerate(me.moves):
+        data = MOVES[move]
+        if me.pp[slot] <= 0 or data["power"] <= 0:
+            continue
+        score = (data["power"]
+                 * type_multiplier(data["type"],
+                                   SPECIES[foe.species]["battle_types"]))
+        if score > best:
+            best, kind = score, ("physical" if sim.is_type_physical(
+                data["type_id"]) else "special")
+    return kind
+
+
+def _foe_physical(battle) -> bool:
+    """Whether the foe's best damaging move is physical."""
+    best, physical = -1.0, True
+    foe = battle.active[1].mon
+    me = battle.active[0].mon
+    for slot, move in enumerate(foe.moves):
+        data = MOVES[move]
+        if foe.pp[slot] <= 0 or data["power"] <= 0:
+            continue
+        score = (data["power"]
+                 * type_multiplier(data["type"], SPECIES[me.species]["battle_types"]))
+        if score > best:
+            best, physical = score, sim.is_type_physical(data["type_id"])
+    return physical
+
+
+def _heal_choice(battle) -> str | None:
+    """The best potion on the active mon, when it is at a third of HP or
+    less: most HP actually restored, the cheaper item on a tie."""
+    active = battle.active[0].mon
+    if active.hp * 3 > active.stats["max_hp"]:
+        return None
+    best = None
+    for choice in battle.choices():
+        if not choice.startswith("item:"):
+            continue
+        name, _, index = choice[len("item:"):].partition(":")
+        if index and int(index) != battle.active_index[0]:
+            continue
+        amount = sim.HP_ITEMS[name]
+        missing = active.stats["max_hp"] - active.hp
+        healed = missing if amount == 255 else min(amount, missing)
+        if healed <= 0:
+            continue
+        key = (healed, -amount)
+        if best is None or key > best[0]:
+            best = (key, choice)
+    return best[1] if best else None
+
+
+def _status_slot(battle) -> int | None:
+    """The best usable status move (sleep, then paralysis, toxic, poison,
+    confusion), skipping a move the foe is immune to."""
+    foe = battle.active[1].mon
+    best = None
+    for choice in battle.choices():
+        if not choice.startswith("fight:") or choice == "fight:struggle":
+            continue
+        slot = int(choice.partition(":")[2])
+        move = battle.active[0].mon.moves[slot]
+        effect = MOVES[move]["effect"]
+        score = STATUS_EFFECTS.get(effect)
+        if score is None:
+            continue
+        if type_multiplier(MOVES[move]["type"],
+                           SPECIES[foe.species]["battle_types"]) == 0:
+            continue
+        if best is None or score > best[0]:
+            best = (score, slot)
+    return best[1] if best else None
+
+
+def _setup_slot(battle) -> int | None:
+    """The best usable own stat-raising / foe stat-lowering move that can
+    still move a stage, scored by amount and by what this battle uses:
+    attack for our damage, defence against the foe's."""
+    me, foe = battle.active[0], battle.active[1]
+    our_kind = _best_damaging_kind(battle)
+    foe_physical = _foe_physical(battle)
+    best = None
+    for choice in battle.choices():
+        if not choice.startswith("fight:") or choice == "fight:struggle":
+            continue
+        slot = int(choice.partition(":")[2])
+        move = me.mon.moves[slot]
+        kind = sim.PORTED_EFFECTS.get(MOVES[move]["effect"])
+        if not kind or kind[0] != "stat":
+            continue
+        stat, amount = kind[1], kind[2]
+        if amount > 0:
+            if me.stages[stat] >= 6:
+                continue
+            relevance = {sim.STAT_ATK: 5 if our_kind == "physical" else 1,
+                         sim.STAT_SPATK: 5 if our_kind == "special" else 1,
+                         sim.STAT_DEF: 5 if foe_physical else 1,
+                         sim.STAT_SPDEF: 1 if foe_physical else 5,
+                         sim.STAT_SPEED: 3}.get(stat, 0)
+        else:
+            if foe.stages[stat] <= 0:
+                continue
+            relevance = {sim.STAT_ATK: 5 if foe_physical else 1,
+                         sim.STAT_SPATK: 1 if foe_physical else 5,
+                         sim.STAT_DEF: 5 if our_kind == "physical" else 1,
+                         sim.STAT_SPDEF: 1 if our_kind == "special" else 5,
+                         sim.STAT_SPEED: 3}.get(stat, 0)
+        score = abs(amount) * 10 + relevance
+        if best is None or score > best[0]:
+            best = (score, slot)
+    return best[1] if best else None
+
+
+def _greedy(battle, state: _PolicyState) -> str | None:
+    return rule_choice(battle)
+
+
+def _heal(battle, state: _PolicyState) -> str | None:
+    if _is_menu(battle):
+        item = _heal_choice(battle)
+        if item:
+            return item
+    return rule_choice(battle)
+
+
+def _status(battle, state: _PolicyState) -> str | None:
+    if not state.status_used and _is_menu(battle) \
+            and battle.active[1].status1 == 0:
+        slot = _status_slot(battle)
+        if slot is not None:
+            state.status_used = True
+            return f"fight:{slot}"
+    return _heal(battle, state)
+
+
+def _setup(battle, state: _PolicyState) -> str | None:
+    if state.setup_uses < SETUP_USES and _is_menu(battle) \
+            and battle.active[0].mon.hp * 2 > battle.active[0].mon.stats["max_hp"]:
+        slot = _setup_slot(battle)
+        if slot is not None:
+            state.setup_uses += 1
+            return f"fight:{slot}"
+    return _heal(battle, state)
+
+
+POLICIES = {"greedy": _greedy, "heal": _heal, "status": _status,
+            "setup": _setup}
+
+
+def _playout(walk: _Walk, choose, ctx: _Ctx) -> dict:
+    """Play the walk's battle to its end (or the cap) with one policy."""
+    battle = walk.battle
+    state = _PolicyState()
+    turns = walk.acts
+    items = walk.items
+    try:
+        while battle.outcome is None and turns < ctx.max_turns:
+            choice = choose(battle, state)
+            if choice is None:
+                choice = rule_choice(battle)
+            if choice is None:
+                break
+            if choice not in battle.choices():
+                return {"outcome": "error", "fought_hp": 0.0, "turns": turns,
+                        "items": items,
+                        "error": f"{choice!r} is not one of "
+                                 f"{battle.choices()}"}
+            if choice.startswith("item:"):
+                items += 1
+            walk.fought.add(battle.active_index[0])
+            battle.act(choice)
+            turns += 1
+            walk.fought.add(battle.active_index[0])
+    except (sim.Refused, ValueError, IndexError, SimUnsupported) as exc:
+        return {"outcome": "error", "fought_hp": 0.0, "turns": turns,
+                "items": items,
+                "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+    walk.acts, walk.items = turns, items
+    return _draw(walk, ctx)
+
+
+def _portfolio(factory, prefix, offset: int, path: tuple,
+               ctx: _Ctx) -> dict:
+    """The best draw of the portfolio played from the end of ``path``."""
+    best = None
+    for name in ctx.policies:
+        walk = _open(factory, prefix, offset, path)
+        if walk.battle is None:
+            best = _better(best, _draw(walk, ctx))
+            continue
+        _to_menu(walk)
+        if walk.battle.outcome is not None:
+            draw = _draw(walk, ctx)
+        else:
+            draw = _playout(walk, POLICIES[name], ctx)
+        best = _better(best, draw)
+    return best
+
+
+def _node(factory, prefix, offset: int, path: tuple, depth_left: int,
+          ctx: _Ctx) -> dict:
+    """One offset's best draw from the end of ``path``, with ``depth_left``
+    player decisions still to expand."""
+    walk = _open(factory, prefix, offset, path)
+    if walk.battle is None:
+        return _draw(walk, ctx)
+    _to_menu(walk)
+    if walk.battle.outcome is not None:
+        return _draw(walk, ctx)
+    if depth_left <= 0 or not _is_menu(walk.battle):
+        return _portfolio(factory, prefix, offset, path, ctx)
+    best = None
+    for choice in list(walk.battle.choices()):
+        draw = _node(factory, prefix, offset, path + (choice,),
+                     depth_left - 1, ctx)
+        best = _better(best, draw)
+    return best
+
+
+# -- the solver ------------------------------------------------------------
+
+def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
+                 depth: int = DEPTH, policies=PORTFOLIO,
+                 offsets=None, workers: int = 1) -> dict:
+    """Value every offered action of the state at ``prefix``.
+
+    Returns ``unsupported`` when the prefix cannot be replayed, or when some
+    offered action has no finishable draw at all.  Otherwise ``draws`` maps
+    each action (key v2's spelling) to its N draws and ``judge``'s fields
+    (scores, rank, best, wrong, informative) rank them.
+    """
+    offsets = tuple(key_offsets(draws)) if offsets is None else tuple(offsets)
+    policies = tuple(policies)
+    root = _open(battle_factory, prefix, 0, ())
+    if root.battle is None:
+        return {"unsupported": f"replay: {root.error}"}
+    _to_menu(root)
+    if root.battle.outcome is not None:
+        return {"unsupported": "the battle is over at the decision"}
+    raw = list(root.battle.choices())
+    if not raw:
+        return {"unsupported": "the battle waits on nothing"}
+    ctx = _Ctx(hp_at_decision=[mon.hp for mon in root.battle.party],
+               policies=policies)
+    names = [action_id(choice) for choice in raw]
+    taken: dict[str, list[dict]] = {}
+    if depth <= 0:
+        # Depth 0 expands no decision: every action gets the same draws (the
+        # portfolio on the state itself), so only the menu order decides.
+        rows = [_portfolio(battle_factory, prefix, offset, (), ctx)
+                for offset in offsets]
+        taken = {name: list(rows) for name in names}
+        judged = judge(names, taken)
+        return {"draws": len(offsets), "depth": depth,
+                "policies": list(policies), "actions": names,
+                **judged, "draws_by_action": taken}
+    for choice, name in zip(raw, names):
+        if workers > 1 and offsets:
+            chunk = max(1, len(offsets) // workers)
+            pieces = [offsets[i:i + chunk] for i in range(0, len(offsets), chunk)]
+            with cf.ProcessPoolExecutor(min(workers, len(pieces))) as pool:
+                jobs = [pool.submit(_offset_job, battle_factory, prefix,
+                                    piece, depth, policies, ctx.hp_at_decision,
+                                    (choice,)) for piece in pieces]
+                rows = [draw for job in jobs for draw in job.result()]
+        else:
+            rows = [_node(battle_factory, prefix, offset, (choice,), depth - 1,
+                          ctx) for offset in offsets]
+        errors = [row for row in rows if row.get("error")]
+        if len(errors) == len(rows):
+            return {"unsupported": f"{name}: {errors[0]['error']}"}
+        taken[name] = rows
+    judged = judge(names, taken)
+    return {"draws": len(offsets), "depth": depth,
+            "policies": list(policies), "actions": names,
+            **judged, "draws_by_action": taken}
+
+
+def _offset_job(factory, prefix, offsets, depth, policies, hp_at_decision,
+                path) -> list[dict]:
+    """One worker: the draws of one action over a slice of offsets."""
+    ctx = _Ctx(hp_at_decision=hp_at_decision, policies=tuple(policies))
+    return [_node(factory, prefix, offset, path, depth - 1, ctx)
+            for offset in offsets]
+
+
+class _ScenarioFactory:
+    """``build_battle(scenario)`` as a picklable factory, so solve_state can
+    hand it to worker processes (a lambda cannot be pickled)."""
+
+    def __init__(self, scenario: dict) -> None:
+        self.scenario = scenario
+
+    def __call__(self):
+        return build_battle(self.scenario)
+
+
+def solve_state(scenario: dict, prefix=(), draws: int = DRAWS,
+                depth: int = DEPTH, policies=PORTFOLIO, offsets=None,
+                workers: int = 1) -> dict:
+    """The solver on a gen_sft_battle scenario at ``prefix`` (the choices
+    logged so far).  Each worker rebuilds the battle from the scenario, so
+    the pool needs nothing live."""
+    return solve_battle(_ScenarioFactory(scenario), tuple(prefix),
+                        draws=draws, depth=depth, policies=policies,
+                        offsets=offsets, workers=workers)
+
+
+# -- whole battles ---------------------------------------------------------
+
+def _finish_draw(walk: _Walk, ctx: _Ctx) -> dict:
+    """The walk's draw after prompts are answered: outcome, fought-HP, turns,
+    items."""
+    _to_menu(walk, ctx.max_turns)
+    return _draw(walk, ctx)
+
+
+def play_policy(scenario: dict, policy: str = "heal", draws: int = DRAWS,
+                depth: int = DEPTH, max_decisions: int = 40,
+                record: list | None = None) -> dict:
+    """Play a whole battle with one arm and return its metrics.
+
+    ``policy`` is a portfolio name (a fixed policy at every decision) or
+    ``"solver"`` (the solver's best action at every menu decision).  The
+    battle is the scenario's own; metrics: outcome, whether it won, the
+    fought-HP fraction (mons ever on the field, final HP over HP at the
+    start, capped at 1), items used and turns.  ``record`` (solver only)
+    collects each menu decision: index, the prefix before it, the solver's
+    action and the rule's.
+    """
+    battle = build_battle(scenario)
+    hp_at_start = [mon.hp for mon in battle.party]
+    walk = _Walk(battle)
+    walk.fought.add(battle.active_index[0])
+    prefix: list[str] = []
+    state = _PolicyState()
+    decisions = unsupported = 0
+    error = ""
+    try:
+        while battle.outcome is None and walk.acts < MAX_TURNS:
+            _to_menu(walk, log=prefix)
+            if battle.outcome is not None:
+                break
+            if (policy == "solver" and decisions < max_decisions
+                    and _is_menu(battle)):
+                result = solve_state(scenario, prefix, draws=draws,
+                                     depth=depth)
+                if "best" not in result:
+                    choice = rule_choice(battle)  # unsupported: the rule
+                    unsupported += 1
+                else:
+                    choice = next(c for c in battle.choices()
+                                  if action_id(c) == result["best"])
+                decisions += 1
+                if record is not None:
+                    rule_pick = rule_choice(battle)
+                    record.append({"index": decisions - 1,
+                                   "prefix": list(prefix),
+                                   "choice": choice,
+                                   "action": action_id(choice),
+                                   "rule_choice": rule_pick,
+                                   "rule": (action_id(rule_pick)
+                                            if rule_pick else None)})
+            else:
+                choose = POLICIES.get(policy, _greedy)
+                choice = choose(battle, state)
+                if choice is None:
+                    choice = rule_choice(battle)
+            if choice is None:
+                error = "the battle waits on nothing"
+                break
+            _act(walk, choice)
+            prefix.append(choice)
+    except (sim.Refused, ValueError, IndexError, SimUnsupported) as exc:
+        error = f"{type(exc).__name__}: {str(exc)[:120]}"
+    hp = sum(battle.party[index].hp for index in walk.fought)
+    base = sum(hp_at_start[index] for index in walk.fought)
+    return {"outcome": battle.outcome or ("error" if error else "unfinished"),
+            "won": battle.outcome == "won", "fought_hp":
+            min(1.0, hp / base) if base else 0.0, "items": walk.items,
+            "turns": walk.acts, "decisions": decisions,
+            "unsupported": unsupported, "error": error}
+
+
+# -- timing ----------------------------------------------------------------
+
+def time_decision(seeds=(920000, 920001, 920002), draws: int = DRAWS,
+                  depth: int = DEPTH, workers: int = 1) -> dict:
+    """Seconds per decision for the first decision of each seed."""
+    rows = []
+    for seed in seeds:
+        scenario = make_scenario(seed)
+        started = time.perf_counter()
+        result = solve_state(scenario, [], draws=draws, depth=depth,
+                             workers=workers)
+        seconds = time.perf_counter() - started
+        rows.append({"seed": seed, "seconds": round(seconds, 3),
+                     "best": result.get("best"),
+                     "actions": len(result.get("draws_by_action") or {})})
+    mean = sum(row["seconds"] for row in rows) / len(rows)
+    return {"draws": draws, "depth": depth, "workers": workers,
+            "mean_seconds": round(mean, 3), "rows": rows}
+
+
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else "time"
+    if command == "time":
+        for count in ([int(sys.argv[2])] if len(sys.argv) > 2 else [100, 200]):
+            depth = int(sys.argv[3]) if len(sys.argv) > 3 else DEPTH
+            print(time_decision(draws=count, depth=depth), flush=True)
+    else:
+        print(__doc__)
