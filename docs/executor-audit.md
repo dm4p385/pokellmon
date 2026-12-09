@@ -159,3 +159,48 @@ valid call at 0.319 [0.285, 0.354] and SubQ at 0.901 [0.873, 0.927] (95%
 bootstrap CI over prompts, 10,000 resamples, seed 0). The scripted executor is
 not a ceiling: 61 of its 400 calls were refused (a label that vanished, or a
 blocked path, retried until expiry).
+
+## Fix (2026-12-09): navigation over seen tiles only
+
+`Navigator._known` (`navigation.py:65-76`) is what a model may use: the tiles
+`WorldMemory` has seen plus the 15x10 window on screen now. With
+`enforce_seen` on and a `WorldMemory` attached, `_path`/`_blocked`
+(`100-140`) treat every tile outside it as blocked, the target included, so a
+warp, a connection tile or a standing tile must have been on screen. Every
+caller uses it: `walk_to` (344), `_try_warp` (463), `walk_to_map` (531),
+`_approach` (625), `_cross_exit` (674), the region branch of `go_to` (724) and
+`explore`'s `_warp_ahead` (847). `enforce_seen=False` (scripted and oracle
+routes outside a model) is unchanged.
+
+A walk replans per segment (`_walk_to_tile`, 311): each segment is a BFS over
+the currently known tiles, and the next segment starts from the window the
+walk just revealed. Every tile used was therefore on screen when it was used.
+When no known path exists the call returns "no known path from ...; explore
+first" instead of guessing; `explore(dir)` still steps into the unknown one
+visible tile at a time.
+
+| Measure | Before | After |
+|---|---|---|
+| `executor_audit.py`, seeds 6000-6019 both gates: walking steps onto unseen tiles | 84 | **0** |
+| same: `go_to` goals reachable only through unseen area | 8 | 11,896, now refused |
+| E3 oracle quest progress | 0.717 [0.669, 0.764] | 0.603 [0.538, 0.668] |
+| E3 explorer | 0.287 [0.251, 0.322] | 0.272 [0.235, 0.308] |
+| E3 random | 0.157 [0.129, 0.185] | 0.157 [0.128, 0.186] |
+| E7 scripted executor | 0.848 [0.812, 0.882] | 0.848 [0.812, 0.882] |
+| E7 random | 0.319 [0.285, 0.354] | 0.319 [0.285, 0.354] |
+
+Paired E3 differences (after minus before, same 100 worlds, 95% bootstrap CI):
+oracle -0.114 [-0.171, -0.065], explorer -0.015 [-0.029, -0.004], random
++0.000 [-0.014, +0.014]. Both E3 folders were played on this branch: the older
+`states/eval/episodes` results predate other harness changes, so they are not
+the before arm. The oracle loses most because the scripted executor keeps
+asking for doors whose only route is hidden until the target expires or is
+marked blocked, so episodes end at the decision cap with less progress; the
+explorer loses little because region targets are seen frontier tiles. E7 is
+unchanged: each candidate call is replayed once from a state whose local
+route is already seen.
+
+The conformance talk replay keeps one recorded row apart
+(`TALK_NAV_DIFFERENCES`, `sim_runner_check.py`): its recorded approach stood on
+a tile that had never been seen, which the seen-only navigator refuses.
+

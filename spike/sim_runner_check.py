@@ -20,7 +20,10 @@ every tile walked. Rows go to ``states/conformance/``. Emulator only.
   journal and clues match, and the page effects (items, party, flags) land on
   the same A press. The effects themselves come from the fixture (the
   recording's own bag and flags), so this tests their timing, not what an
-  item gift or a flag is (Track C's checks own that).
+  item gift or a flag is (Track C's checks own that). Rows in
+  ``TALK_NAV_DIFFERENCES`` were recorded approaching from a tile the recorded
+  memory had never seen; a model executor's seen-only navigator refuses that
+  approach, so they are reported apart instead of failed.
 
 The fixture (real ``MAPS``, people, signs, text and warp arrivals taken from
 the snapshot and its recorded rollout) is test data only, never training data.
@@ -1039,6 +1042,15 @@ def talk_fixture(game, row: dict) -> None:
 
 
 TALK_FIELDS = ("journal", "clues", "items", "party", "flags")
+# Recorded executor routes that approach a point from a tile the recorded
+# WorldMemory had never seen. A model executor has enforce_seen on, so the
+# approach refuses instead of using that hidden tile and the talk cannot be
+# replayed; the row is reported, not failed. A new entry needs the same
+# evidence: the replay ends somewhere else and the approach is refused.
+TALK_NAV_DIFFERENCES = {
+    ("deepseek_flash_v031_newgame_seed1", 48, "N2"):
+        "N2 is approached from (6, 3), a tile never seen from (4, 8)",
+}
 
 
 def talk_facts(final: dict, facts: dict) -> dict:
@@ -1060,6 +1072,7 @@ def check_talks(rows: list[dict], states: dict, maps: dict,
     tally: dict = {}
     failures = []
     moving_failures = []
+    nav_failures = []
     extra = {"steps": 0, "journal_steps": 0, "recent": 0, "talks": 0,
              "position": 0}
     for row in rows:
@@ -1089,6 +1102,13 @@ def check_talks(rows: list[dict], states: dict, maps: dict,
                 moving_failures.append((row["run"], row["step"], row["label"],
                                         wrong))
             continue
+        moved = (final["key"], final["x"], final["y"]) != (
+            row["final"]["key"], row["final"]["x"], row["final"]["y"])
+        ident = (row["run"], row["step"], row["label"])
+        if wrong and moved and ident in TALK_NAV_DIFFERENCES:
+            counts["nav difference"] = counts.get("nav difference", 0) + 1
+            nav_failures.append(ident + (wrong, TALK_NAV_DIFFERENCES[ident]))
+            continue
         counts["match"] = counts.get("match", 0) + (not wrong)
         if wrong:
             failures.append((row["run"], row["step"], row["label"], wrong,
@@ -1102,7 +1122,8 @@ def check_talks(rows: list[dict], states: dict, maps: dict,
         extra["position"] += (final["key"], final["x"], final["y"]) == (
             row["final"]["key"], row["final"]["x"], row["final"]["y"])
     return {"tally": tally, "failures": failures, "extra": extra,
-            "moving_failures": moving_failures}
+            "moving_failures": moving_failures,
+            "nav_failures": nav_failures}
 
 
 # -- mon gifts (I3) -------------------------------------------------------------
@@ -2015,7 +2036,9 @@ def run_checks(only: str = "", limit: int = 0) -> int:
                         for counts in result["tally"].values())
         matched = sum(counts.get("match", 0)
                       for counts in result["tally"].values())
-        ok = matched == supported
+        known = sum(counts.get("nav difference", 0)
+                    for counts in result["tally"].values())
+        ok = matched + known == supported
         failed |= not ok
         print(f"{'PASS' if ok else 'FAIL'} talk_mechanics_match: "
               f"{matched}/{supported} supported person and sign rows give "
@@ -2029,6 +2052,10 @@ def run_checks(only: str = "", limit: int = 0) -> int:
               f"{extra['steps']}, journal with step numbers "
               f"{extra['journal_steps']}, RECENT {extra['recent']}, talk "
               f"and read memory {extra['talks']} of {supported}")
+        if result["nav_failures"]:
+            print(f"    known navigation differences: "
+                  f"{len(result['nav_failures'])}",
+                  json.dumps(result["nav_failures"])[:400])
         for failure in result["failures"][:12]:
             print("   ", json.dumps(failure)[:600])
         print(f"    replayed-people tier mismatches: "
