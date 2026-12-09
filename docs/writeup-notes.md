@@ -82,8 +82,9 @@ where the evidence lives. Newest last. Started 2026-12-09.
 | E7 executor decisions | 0.682 [0.64, 0.73] | 0.890 | 0.850 | 0.320 |
 | E6 FireRed episodes, new checkpoints | 0.95 [0.65, 1.27] | running | - | 0.93 |
 | E2-hard battle states | 20.4% | 56.5% | rule 16.7% | 44.7% |
-| E3 v4 quest progress (78 of 100 worlds) | 0.197 [0.164, 0.231] | running | oracle 0.658 | 0.194 |
-| E5 whole battles | pending (Amendment 5 rerun) | - | rule 68.2%, solver 83.2% | 40.8% |
+| E3 v4 quest progress (100 worlds) | 0.186 [0.157, 0.217] | running | oracle 0.658, explorer 0.356 | 0.194 |
+| E5 whole battles (463 of 500, Amendment 5) | 51.0% [46.4, 55.7] | - | rule 68.2%, heal 77.4%, solver 83.2% | 40.8% |
+| E5 strategy split (82 of 91) | 26.8% [17.1, 36.6] | - | rule 25.3%, heal 65.9%, solver 90.1% | 29.7% |
 
 The prompted 9B plans no better than random (E4, E6) with 16-25% invalid
 replies, executes clearly worse than the teacher (E7), and barely beats
@@ -105,7 +106,10 @@ mix builder drops them, no regeneration. Lesson: break a surprising score
 down by outcome before reading it as model skill; an eval loop that exits
 on any non-battle turn hides harness events as losses.
 
-Other numbers from that run: 83 whiteouts, 30 simulator refusals (party
+After the fix (463 of 500 battles): 51.0% wins, 18 points below the rule
+(68.2%); on the strategy split 26.8%, level with the rule (25.3%) and far
+below the heal rule (65.9%). Simulator refusals 47 of 463 (10%: party
+screen fade 26, battle BAG 17). Before the fix: 83 whiteouts, 30 simulator refusals (party
 screen fade after a switch, battle BAG), 30 runs; 25% of the 9B's E6
 replies and 18% of its E3 planner replies were invalid.
 
