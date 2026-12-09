@@ -1,7 +1,7 @@
 #!/bin/zsh
 # The prompted 9B (the qwen arm, thinking off) on the eval-v3 sets, in one
 # Modal session under a hard $3.00 budget: deploy, warm up, run in priority
-# order (E2, E7, E5, E6, E3), stop the GPU at a wall-clock deadline, report.
+# order (E2, E7, E6, E3, E5), stop the GPU at a wall-clock deadline, report.
 # Every eval is resumable, so a deadline stop keeps what finished and a rerun
 # continues it:
 #   E2  states/eval/battle_sim_results_qwen.jsonl        (per state and sample)
@@ -130,10 +130,10 @@ E6_ARGS=(play qwen 4)
 run_until_deadline E2 "$PY" -u spike/eval_battle_sim.py run qwen 2 8
 run_until_deadline E7 env EXECUTOR_OUT=$P/states/eval/executor_v3b \
   "$PY" -u spike/eval_executor.py run qwen 1 6
-run_until_deadline E5 "$PY" -u spike/eval_battle_whole.py run qwen $E5_SEEDS
 run_until_deadline E6 "$PY" -u spike/eval_fr_episodes.py "${E6_ARGS[@]}"
 run_until_deadline E3 env EPISODES_OUT=$P/states/eval/episodes_v3b \
   "$PY" -u spike/eval_episodes.py play qwen $E3_SEEDS 6
+run_until_deadline E5 "$PY" -u spike/eval_battle_whole.py run qwen $E5_SEEDS
 
 # -- stop the GPU before the reports (they need no GPU) -----------------------
 SPENT_AT=$(date +%s)
