@@ -1,0 +1,1 @@
+{"sid":"e7","case_id":"900100-02","a":"qwen","b":"scripted","aligned":[[0,0]],"first_divergence":null,"summary":"Qwen 3.5 9B and Scripted executor chose the same action at all 1 aligned decisions."}

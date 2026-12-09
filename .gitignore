@@ -11,3 +11,5 @@ __pycache__/
 .superpowers/
 explorer/web/node_modules/
 explorer/web/dist/
+explorer/web/.pw-browsers/
+explorer/web/tsconfig.tsbuildinfo

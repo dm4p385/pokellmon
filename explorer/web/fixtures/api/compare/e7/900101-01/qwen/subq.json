@@ -1,0 +1,1 @@
+{"sid":"e7","case_id":"900101-01","a":"qwen","b":"subq","aligned":[[0,0]],"first_divergence":0,"summary":"Qwen 3.5 9B and SubQ agree on the first 0 decisions; they first differ at decision 1. After that the two runs are no longer in the same state."}

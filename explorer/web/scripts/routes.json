@@ -1,0 +1,16 @@
+[
+  {"name": "01-home", "hash": "/", "wait": 1200},
+  {"name": "02-source-e5", "hash": "/s/e5", "wait": 900},
+  {"name": "03-source-e3", "hash": "/s/e3"},
+  {"name": "04-source-e7", "hash": "/s/e7"},
+  {"name": "05-audit", "hash": "/s/solver_audit"},
+  {"name": "06-replay-battle", "hash": "/s/e5/c/910120/a/qwen/step/1"},
+  {"name": "07-replay-solver-honest", "hash": "/s/sft_battle_solver/c/20000/a/label/step/0"},
+  {"name": "08-replay-world-qwen", "hash": "/s/e3/c/900004/a/qwen/step/20", "wait": 1500},
+  {"name": "09-replay-world-oracle", "hash": "/s/e3/c/900004/a/oracle/step/12", "wait": 1500},
+  {"name": "10-replay-executor", "hash": "/s/e7/c/900100-00/a/qwen/step/0"},
+  {"name": "11-compare-battle", "hash": "/s/e5/c/910001/compare/qwen/solver"},
+  {"name": "12-compare-world", "hash": "/s/e3/c/900004/compare/qwen/oracle", "wait": 1200},
+  {"name": "14-replay-redbanner", "hash": "/s/e5/c/910120/a/rule/step/0"},
+  {"name": "13-error", "hash": "/s/e5/c/nope/a/qwen/step/0"}
+]
