@@ -14,9 +14,11 @@ only.
 
     play SEED_RANGE [WORKERS]   e.g. play 1000-1019 4
     play-key SEED_RANGE WORKERS teacher-free: the key labels the battle
+    play-solver SEED_RANGE WORKERS
+                                teacher-free: the battle solver labels it
     report-key [WORKERS]        action mix, informative share, win rates
-    report                      kept rate, informative share, action mix
-    export                      chat JSONL: train.jsonl (informative, the
+    report / report-solver      kept rate, informative share, action mix
+    export / export-solver      chat JSONL: train.jsonl (informative, the
                                 main set) and train_all.jsonl (the rest too)
 
 The key has two versions: v1 (above, ``docs/eval-battle-v2.md``, kept for the
@@ -24,6 +26,23 @@ saved DeepSeek run) and v2 (``docs/battle-key-v2.md``: 100 draws, wins first,
 then the HP of the mons that fought), which ``play-key`` uses. ``play-key``
 makes no model call: the battle is played by the key itself and each
 informative decision is written with its label as the exact tool call.
+
+``play-solver`` is the solver label mode (``docs/eval-v3.md``, Amendment 1):
+the battle is played by ``spike/battle_solver.py`` (depth-limited search over
+the player's own choices, paired RNG offsets, a portfolio of leaf policies)
+and each informative decision is written with the solver's best action as
+the exact tool call, every action's score (wins, win rate, fought HP, turns,
+items), the rank, the wrong actions with their tests, and the solver's
+settings (draws, depth, policies). The potion gate is applied: an item is
+never the label through the HP tie-break, only when it wins significantly
+more often than the best non-item (eval v3's wins rule: a win-rate gap of at
+least 10 points and an exact sign test p < 0.05 on the paired draws). A
+decision is informative when some legal action is wrong under that rule, and
+only informative decisions are written. Output goes to its own folder,
+``states/sft/battle_solver`` (``SFT_BATTLE_SOLVER_DIR`` overrides it), never
+the key's. ``SOLVER_DRAWS`` (200) and ``SOLVER_DEPTH`` (2) are the solver
+settings; a battle over ``SOLVER_TIME_CAP`` seconds is stopped between
+decisions and counted as skipped.
 
 A scenario is one battle; up to ``MAX_DECISIONS`` prompts are keyed per
 battle. Output (git-ignored): states/sft/battle/scenarios/<seed>.jsonl (one
@@ -63,6 +82,7 @@ import functools
 import json
 import os
 import random
+import statistics
 import sys
 import time
 import traceback
@@ -414,6 +434,30 @@ KEY_VARIANTS = ("v2", "cost", "gate", "heal")
 KEY_VARIANT = os.environ.get("SFT_BATTLE_KEY_VARIANT") or "v2"
 ITEM_COST = 0.5
 
+# -- the solver label mode (docs/eval-v3.md, Amendment 1) --------------------
+#
+# The battle is played by spike/battle_solver.py; each informative decision is
+# written with the solver's best action as the exact tool call and every
+# action's score, so a label can be audited. Its own folder, never the key's.
+
+SOLVER_DIR = (Path(os.environ["SFT_BATTLE_SOLVER_DIR"])
+              if os.environ.get("SFT_BATTLE_SOLVER_DIR")
+              else OUT.parent / "battle_solver")
+SOLVER_SCENARIOS = SOLVER_DIR / "scenarios"
+SOLVER_TRAIN = SOLVER_DIR / "train.jsonl"
+SOLVER_TRAIN_META = SOLVER_DIR / "train_meta.jsonl"
+SOLVER_TRAIN_ALL = SOLVER_DIR / "train_all.jsonl"
+SOLVER_TRAIN_ALL_META = SOLVER_DIR / "train_all_meta.jsonl"
+# The solver's settings: 200 paired offsets (eval v3's E2 draw count, the
+# accepted configuration) and the solver's default depth of 2.
+SOLVER_DRAWS = 200
+SOLVER_DEPTH = 2
+SOLVER_MAX_DECISIONS = KEY_MAX_DECISIONS
+# Wall-clock cap per battle (seconds), checked between decisions (the solver
+# cannot be interrupted mid-decision): a battle over it is stopped, written
+# and counted as skipped, so one pathological battle cannot hold a worker.
+SOLVER_TIME_CAP = float(os.environ.get("SFT_BATTLE_SOLVER_TIME_CAP") or 1800)
+
 
 def key_offsets(draws: int = KEY_DRAWS) -> tuple[int, ...]:
     """Idle draws before the action: 0..N-1. The simulator has no per-frame
@@ -552,6 +596,75 @@ def key_state_v2(scenario: dict, prefix: list[str],
             "rank": ranked, "best": best, "margin": margin,
             "acceptable": sorted(acceptable),
             "informative": len(acceptable) < len(ranked)}
+
+
+# -- the solver label (docs/eval-v3.md, Amendment 1) -------------------------
+
+def solve_decision(scenario: dict, prefix: list[str], draws: int,
+                   depth: int) -> dict:
+    """The battle solver on one decision. Imported late: battle_solver imports
+    this module (its scenarios, actions and battle builder)."""
+    from battle_solver import solve_state
+    return solve_state(scenario, prefix, draws=draws, depth=depth)
+
+
+def solver_verdict(actions: list[str], draws: dict[str, list[dict]]) -> dict:
+    """``battle_solver.judge`` with the potion gate's wins test on the label.
+
+    An item is the label only when it wins significantly more often than the
+    best non-item: eval v3's wrong-action wins rule (a win-rate gap of at
+    least 10 points and an exact sign test p < 0.05 on the paired draws).
+    Otherwise the best non-item is the label and the verdict is rejudged on
+    the non-items, with an item wrong only through the same wins rule. So an
+    item is never best, and never makes another action wrong, through the HP
+    tie-break.
+    """
+    from battle_solver import judge, win_rule
+    result = judge(actions, draws)
+    best = result["best"]
+    if not best.startswith("item:"):
+        return result
+    non_items = [action for action in result["rank"]
+                 if not action.startswith("item:")]
+    if not non_items:
+        return result
+    alt = non_items[0]
+    if win_rule(alt, best, draws) is not None:
+        return result  # the item wins significantly more often: it stays
+    verdict = judge(non_items, {action: draws[action] for action in non_items})
+    for item in (action for action in actions if action.startswith("item:")):
+        by_wins = win_rule(item, verdict["best"], draws)
+        if by_wins is not None:
+            verdict["wrong"][item] = {"wins": by_wins}
+    verdict["informative"] = bool(verdict["wrong"])
+    verdict["raw_best"] = best
+    return verdict
+
+
+def solver_record(scenario: dict, index: int, prompt: str, situation: str,
+                  replies: list[str], choices: list[str], result: dict,
+                  verdict: dict, label: str, seconds: float) -> dict:
+    """One keyed solver decision as it is written: the prompt, the label and
+    everything the label can be audited from (every action's score and win
+    rate, the rank, the wrong actions, the draws and the solver settings)."""
+    scores = {action: dict(stats, win_rate=round(
+                  stats["wins"] / max(1, stats["draws"]), 4))
+              for action, stats in result["scores"].items()}
+    return {"kind": "decision", "seed": scenario["seed"], "index": index,
+            "trainer": scenario["trainer"], "situation": situation,
+            "prompt": prompt, "replies_before": list(replies),
+            "choices_before": list(choices),
+            "actions": list(result["actions"]),
+            "solver": {"draws": result["draws"], "depth": result["depth"],
+                       "policies": result["policies"], "scores": scores,
+                       "rank": result["rank"], "best": result["best"],
+                       "label_best": verdict["best"],
+                       "wrong": verdict["wrong"],
+                       "informative": verdict["informative"],
+                       "margin": result["margin"]},
+            "action": verdict["best"], "label": label, "raw": label,
+            "informative": verdict["informative"], "kept": True,
+            "seconds": round(seconds, 3)}
 
 
 def render_action(action: str) -> str:
@@ -1091,6 +1204,211 @@ def play_key(seeds: list[int], workers: int) -> None:
                   f"{result.get('seconds')} s", flush=True)
 
 
+# -- the solver's own play command (no model, no teacher) --------------------
+
+def play_solver_seed(seed: int, draws: int = SOLVER_DRAWS,
+                     depth: int = SOLVER_DEPTH,
+                     max_decisions: int = SOLVER_MAX_DECISIONS,
+                     time_cap: float = SOLVER_TIME_CAP,
+                     out_dir: Path = SOLVER_SCENARIOS, log=print) -> dict:
+    """Play one battle following the solver; write its informative decisions.
+
+    Only ``<seed>.jsonl`` counts as done: a battle interrupted before it ends
+    (a killed process leaves ``.jsonl.tmp``; an error renames it
+    ``.abandoned``) is replayed from scratch on the next run. A battle over
+    ``time_cap`` seconds between decisions is stopped and marked skipped; its
+    decisions so far stay written.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"{seed}.jsonl"
+    if final.exists():
+        return {"seed": seed, "stop": "already played", "decisions": 0}
+    partial = out_dir / f"{seed}.jsonl.tmp"
+    scenario = make_scenario(seed)
+    world = generate_world(seed)
+    register(world)
+    started = time.monotonic()
+    counts = Counter()
+    skipped = False
+    handle = partial.open("w")
+    sim_runner = None
+    try:
+        sim_runner, game = open_runner(scenario, world, max_turns=600)
+        with ChoiceLog(game.battle) as log_choices:
+            replies: list[str] = []
+            stop = ""
+            stuck = 0
+            while True:
+                turn = sim_runner.next_turn()
+                if turn["kind"] != "executor":
+                    stop = f"runner {turn['kind']}"
+                    break
+                if stuck > 4:
+                    stop = "stuck (no battle choice for 5 turns)"
+                    break
+                situation = game.state()["situation"]
+                consumed = len(log_choices.choices)
+                label = None
+                if normal_decision(game, situation) and \
+                        counts["decisions"] < max_decisions:
+                    if time.monotonic() - started > time_cap:
+                        stop = f"time cap ({time_cap:.0f} s)"
+                        skipped = True
+                        break
+                    index = counts["decisions"]
+                    counts["decisions"] += 1
+                    began = time.monotonic()
+                    result = solve_decision(scenario, log_choices.choices,
+                                            draws, depth)
+                    seconds = time.monotonic() - began
+                    counts["solver_seconds"] += seconds
+                    live = [action_id(choice)
+                            for choice in game.battle.choices()]
+                    if "best" in result and \
+                            set(result["actions"]) != set(live):
+                        raise RuntimeError(
+                            f"solver replay actions "
+                            f"{sorted(result['actions'])} != live "
+                            f"{sorted(live)}")
+                    if "best" in result:
+                        errors = sum(
+                            draw["outcome"] == "error"
+                            for rows in result["draws_by_action"].values()
+                            for draw in rows)
+                        verdict = solver_verdict(result["actions"],
+                                                 result["draws_by_action"])
+                        counts["keyed"] += 1
+                        if errors:
+                            counts["draw_errors"] += 1
+                            log(f"seed {seed} decision {index}: unsupported "
+                                f"({errors} error draws)")
+                        else:
+                            label = checked_label(verdict["best"], situation)
+                            informative = verdict["informative"]
+                            counts["informative"] += informative
+                            if informative:
+                                record = solver_record(
+                                    scenario, index, turn["prompt"], situation,
+                                    replies, log_choices.choices, result,
+                                    verdict, label, seconds)
+                                handle.write(json.dumps(record) + "\n")
+                                handle.flush()
+                                counts["written"] += 1
+                                log(f"seed {seed} decision {index}: "
+                                    f"{verdict['best']} ({label}) informative "
+                                    f"{seconds:.2f} s")
+                            else:
+                                log(f"seed {seed} decision {index}: "
+                                    f"{verdict['best']} ({label}) not "
+                                    f"informative {seconds:.2f} s")
+                    else:
+                        counts["unsupported"] += 1
+                        log(f"seed {seed} decision {index}: unsupported "
+                            f"{(result.get('unsupported') or '')[:80]}")
+                # The harness carries out a fight, run or switch label; items
+                # (no BAG screen) continue with the rule, as in play.
+                if label is not None and \
+                        label.split("(")[0] in ("fight", "run", "switch"):
+                    feed = label
+                else:
+                    feed = scripted_reply(game, situation)
+                if len(log_choices.choices) != consumed:
+                    raise RuntimeError("the label ran a turn before it was fed")
+                sim_runner.apply_executor_reply(feed)
+                replies.append(feed)
+                stuck = stuck + 1 if len(log_choices.choices) == consumed \
+                    else 0
+                if game.battle is None:
+                    stop = f"battle over ({game.battle_outcome})"
+                    break
+                if counts["decisions"] >= max_decisions:
+                    stop = "decision cap"
+                    break
+        seconds = time.monotonic() - started
+        summary = {"kind": "battle", "seed": seed, "scenario": scenario,
+                   "stop": stop, "decisions": counts["decisions"],
+                   "keyed": counts["keyed"],
+                   "informative": counts["informative"],
+                   "written": counts["written"],
+                   "unsupported": counts["unsupported"],
+                   "draw_errors": counts["draw_errors"],
+                   "skipped": skipped,
+                   "outcome": game.battle_outcome,
+                   "draws": draws, "depth": depth,
+                   "seconds": round(seconds, 1),
+                   "solver_seconds": round(counts["solver_seconds"], 1)}
+        handle.write(json.dumps(summary) + "\n")
+        handle.close()
+        handle = None
+        partial.rename(final)
+        return summary
+    except (SimUnsupported, SimEpisodeEnd, sim.Refused) as exc:
+        handle.write(json.dumps({"kind": "battle", "seed": seed,
+                                 "scenario": scenario,
+                                 "stop": f"refused: {exc}",
+                                 "decisions": counts["decisions"],
+                                 "keyed": counts["keyed"],
+                                 "informative": counts["informative"],
+                                 "written": counts["written"],
+                                 "unsupported": counts["unsupported"],
+                                 "draw_errors": counts["draw_errors"],
+                                 "skipped": skipped,
+                                 "draws": draws, "depth": depth,
+                                 "seconds": round(time.monotonic() - started,
+                                                  1),
+                                 "solver_seconds": round(
+                                     counts["solver_seconds"], 1)}) + "\n")
+        handle.close()
+        handle = None
+        partial.rename(final)
+        return {"seed": seed, "stop": f"refused: {exc}",
+                "decisions": counts["decisions"]}
+    finally:
+        if sim_runner is not None:
+            sim_runner.close()
+        if handle is not None:
+            handle.close()
+            partial.rename(out_dir / f"{seed}.abandoned.jsonl")
+        unregister(world)
+
+
+def _play_solver_job(seed: int, draws: int, depth: int, max_decisions: int,
+                     time_cap: float) -> dict:
+    log_path = SOLVER_DIR / "logs" / f"{seed}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w") as log_file:
+        def log(line: str) -> None:
+            log_file.write(line + "\n")
+            log_file.flush()
+        try:
+            return play_solver_seed(seed, draws, depth, max_decisions,
+                                    time_cap, log=log)
+        except Exception:  # noqa: BLE001 - one battle's bug, recorded
+            log(traceback.format_exc())
+            return {"seed": seed, "stop": "error (see log)"}
+
+
+def play_solver(seeds: list[int], workers: int, draws: int = SOLVER_DRAWS,
+                depth: int = SOLVER_DEPTH,
+                max_decisions: int = SOLVER_MAX_DECISIONS,
+                time_cap: float = SOLVER_TIME_CAP) -> None:
+    SOLVER_SCENARIOS.mkdir(parents=True, exist_ok=True)
+    todo = [seed for seed in seeds
+            if not (SOLVER_SCENARIOS / f"{seed}.jsonl").exists()]
+    print(f"{len(seeds) - len(todo)} done, {len(todo)} to play, "
+          f"{workers} workers, {draws} draws, depth {depth}", flush=True)
+    with cf.ProcessPoolExecutor(workers) as pool:
+        futures = {pool.submit(_play_solver_job, seed, draws, depth,
+                               max_decisions, time_cap): seed
+                   for seed in todo}
+        for future in cf.as_completed(futures):
+            result = future.result()
+            print(f"seed {futures[future]}: {result.get('stop')} "
+                  f"decisions {result.get('decisions')} "
+                  f"informative {result.get('informative')} "
+                  f"{result.get('seconds')} s", flush=True)
+
+
 # -- report and export -----------------------------------------------------
 
 def load(folder: Path | None = None) -> tuple[list[dict], list[dict]]:
@@ -1218,29 +1536,35 @@ def report() -> None:
             "trainer" if d["trainer"] else "wild" for d in chosen)))
 
 
+def chat_row(record: dict) -> dict:
+    """The chat example: one user message (the whole harness prompt, system
+    block included, as LLMPolicy._chat sends it) and the assistant reply."""
+    return {"messages": [{"role": "user", "content": record["prompt"]},
+                         {"role": "assistant", "content": record["raw"]}]}
+
+
+def write_chat(rows: list[dict], path: Path, meta_path: Path, meta_of) -> None:
+    """Write a set as chat JSONL plus one meta line per example."""
+    with path.open("w") as train, meta_path.open("w") as meta:
+        for record in rows:
+            train.write(json.dumps(chat_row(record)) + "\n")
+            meta.write(json.dumps(meta_of(record)) + "\n")
+
+
+def _key_meta(record: dict) -> dict:
+    return {"seed": record["seed"], "index": record["index"],
+            "trainer": record["trainer"], "situation": record["situation"],
+            "action": record["action"], "acceptable": record["acceptable"],
+            "values": record["key"]["values"],
+            "informative": record["informative"]}
+
+
 def export() -> None:
     decisions, _ = load()
     chosen = select(decisions)
     main = [d for d in chosen if d["informative"]]
-
-    def write(path: Path, rows: list[dict], meta_path: Path) -> None:
-        with path.open("w") as train, meta_path.open("w") as meta:
-            for d in rows:
-                # LLMPolicy._chat sends the whole prompt (system block
-                # included) as one user message; the example is what
-                # deployment sends.
-                train.write(json.dumps({"messages": [
-                    {"role": "user", "content": d["prompt"]},
-                    {"role": "assistant", "content": d["raw"]}]}) + "\n")
-                meta.write(json.dumps({
-                    "seed": d["seed"], "index": d["index"],
-                    "trainer": d["trainer"], "situation": d["situation"],
-                    "action": d["action"], "acceptable": d["acceptable"],
-                    "values": d["key"]["values"],
-                    "informative": d["informative"]}) + "\n")
-
-    write(TRAIN, main, TRAIN_META)
-    write(TRAIN_ALL, chosen, TRAIN_ALL_META)
+    write_chat(main, TRAIN, TRAIN_META, _key_meta)
+    write_chat(chosen, TRAIN_ALL, TRAIN_ALL_META, _key_meta)
     print(f"wrote {len(main)} informative examples to {TRAIN.name} (+ "
           f"{TRAIN_META.name}) and the full set of {len(chosen)} to "
           f"{TRAIN_ALL.name} (+ {TRAIN_ALL_META.name})")
@@ -1352,6 +1676,99 @@ def report_key(workers: int = 1, draws: int = KEY_DRAWS) -> None:
               f"{sum(hp) / len(hp) if hp else 0:15.2f}")
 
 
+# -- the solver's report ----------------------------------------------------
+
+def load_solver(folder: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """The solver set's decisions and battle summaries (an interrupted or
+    abandoned battle is skipped: only a finished battle is a ``.jsonl``)."""
+    folder = SOLVER_SCENARIOS if folder is None else folder
+    decisions, battles = [], []
+    for path in sorted(folder.glob("*.jsonl")):
+        if ".abandoned." in path.name or ".provider_failed." in path.name:
+            continue
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            (decisions if row["kind"] == "decision" else battles).append(row)
+    return decisions, battles
+
+
+def _spread(values: list[float]) -> str:
+    if not values:
+        return "n/a"
+    values = sorted(values)
+    p95 = values[min(len(values) - 1, int(0.95 * (len(values) - 1)))]
+    return (f"mean {statistics.mean(values):.2f} s, median "
+            f"{statistics.median(values):.2f} s, p95 {p95:.2f} s, "
+            f"max {values[-1]:.1f} s")
+
+
+def report_solver() -> None:
+    """The solver set's numbers: battles, decisions, informative share,
+    action mix, item share against the old key v2 set, skip rate and timing."""
+    decisions, battles = load_solver()
+    if not decisions and not battles:
+        print(f"SOLVER SET ({SOLVER_DIR}): no battles yet")
+        return
+    draws = sorted({b["draws"] for b in battles if b.get("draws")})
+    depths = sorted({b["depth"] for b in battles if b.get("depth") is not None})
+    print(f"SOLVER SET ({SOLVER_DIR.name}): {len(decisions)} written decisions "
+          f"from {len(battles)} battles (draws {draws}, depth {depths})")
+    print("stop causes:", dict(Counter(
+        b["stop"].split(" [")[0][:60] for b in battles).most_common()))
+    keyed = sum(b.get("keyed") or 0 for b in battles)
+    informative = sum(b.get("informative") or 0 for b in battles)
+    print(f"keyed {keyed} decisions, informative {informative} "
+          f"({informative / max(1, keyed):.0%}), written {len(decisions)}; "
+          f"unsupported {sum(b.get('unsupported') or 0 for b in battles)}, "
+          f"draw errors {sum(b.get('draw_errors') or 0 for b in battles)}")
+    skipped = sum(bool(b.get("skipped")) or b["stop"].startswith("time cap")
+                  for b in battles)
+    print(f"skipped over the time cap: {skipped}/{len(battles)} "
+          f"({skipped / max(1, len(battles)):.1%})")
+    mix = Counter(d["action"].split(":")[0] for d in decisions)
+    total = sum(mix.values())
+    print("action mix (labels):", {a: f"{n} ({n / max(1, total):.0%})"
+                                   for a, n in mix.most_common()})
+    key_decisions, _ = load_key()
+    key_items = sum(d["action"].startswith("item:") for d in key_decisions)
+    key_total = len(key_decisions)
+    print(f"item share: solver {mix.get('item', 0)}/{total} "
+          f"({mix.get('item', 0) / max(1, total):.0%}) vs key v2 "
+          f"{key_items}/{key_total} ({key_items / max(1, key_total):.0%}) "
+          f"[{KEY_SCENARIOS}]")
+    print(f"per decision: {_spread([d.get('seconds') or 0.0
+                                   for d in decisions])}")
+    print(f"per battle:   {_spread([b.get('seconds') or 0.0 for b in battles])}")
+    solver_seconds = sum(b.get("solver_seconds") or 0 for b in battles)
+    wall = sum(b.get("seconds") or 0 for b in battles)
+    print(f"solver time {solver_seconds:.0f} s of {wall:.0f} s played "
+          f"({solver_seconds / max(1, wall):.0%}); the rest is the harness "
+          "and the scripted turns")
+
+
+def _solver_meta(record: dict) -> dict:
+    solver = record["solver"]
+    return {"seed": record["seed"], "index": record["index"],
+            "trainer": record["trainer"], "situation": record["situation"],
+            "action": record["action"], "label": record["label"],
+            "solver_best": solver["best"], "label_best": solver["label_best"],
+            "draws": solver["draws"], "depth": solver["depth"],
+            "policies": solver["policies"], "scores": solver["scores"],
+            "wrong": solver["wrong"], "informative": record["informative"]}
+
+
+def export_solver() -> None:
+    """The solver set as chat JSONL, in the same format as ``export``."""
+    decisions, _ = load_solver()
+    chosen = select(decisions)
+    main = [d for d in chosen if d["informative"]]
+    write_chat(main, SOLVER_TRAIN, SOLVER_TRAIN_META, _solver_meta)
+    write_chat(chosen, SOLVER_TRAIN_ALL, SOLVER_TRAIN_ALL_META, _solver_meta)
+    print(f"wrote {len(main)} informative examples to {SOLVER_TRAIN} (+ "
+          f"{SOLVER_TRAIN_META.name}) and the full set of {len(chosen)} to "
+          f"{SOLVER_TRAIN_ALL} (+ {SOLVER_TRAIN_ALL_META.name})")
+
+
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "report"
     if command == "play":
@@ -1360,9 +1777,16 @@ if __name__ == "__main__":
     elif command == "play-key":
         play_key(parse_seeds(sys.argv[2]),
                  int(sys.argv[3]) if len(sys.argv) > 3 else 4)
+    elif command == "play-solver":
+        play_solver(parse_seeds(sys.argv[2]),
+                    int(sys.argv[3]) if len(sys.argv) > 3 else 2)
     elif command == "report-key":
         report_key(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
+    elif command == "report-solver":
+        report_solver()
     elif command == "export":
         export()
+    elif command == "export-solver":
+        export_solver()
     else:
         report()
