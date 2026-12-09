@@ -1,0 +1,9 @@
+e5/qwen     19/ 19 verified (1.5 s; pool 463)
+e5/subq      3/  3 verified (0.1 s; pool 3)
+e5/solver    0/  0 verified (0.0 s; pool 0)
+e5/heal     20/ 20 verified (0.7 s; pool 500)
+e5/rule     20/ 20 verified (0.6 s; pool 500)
+e5/random   20/ 20 verified (0.7 s; pool 500)
+sft_battle_solver         20/ 20 verified (0.2 s; pool 122)
+sft_battle_solver_hard    20/ 20 verified (0.3 s; pool 100)
+FAILURES: 0

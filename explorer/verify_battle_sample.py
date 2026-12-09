@@ -1,6 +1,6 @@
 """Replay a sample of battle timelines and report whether each verified.
 
-    .venv/bin/python -m explorer.verify_battle_sample [--n 20] [--seed 0]
+    .venv/bin/python -m explorer.verify_battle_sample [--n 20] [--seed 0] [--fresh]
 
 For every arm of e5 (random, rule, heal, solver where precomputed, qwen) it
 replays ``n`` randomly chosen seeds (always including a duplicate-row seed and a
@@ -17,7 +17,7 @@ import random
 import sys
 import time
 
-from . import paths  # noqa: F401
+from . import cache, paths  # noqa: F401
 from .adapters.battle import adapters
 
 
@@ -25,8 +25,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--n", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--fresh", action="store_true", help="ignore and do not write the timeline cache: replay every pick")
     args = parser.parse_args()
     rng = random.Random(args.seed)
+    if args.fresh:
+        cache.cached = lambda parts, build, refresh=False: build()
     failures = 0
     for adapter in adapters():
         if adapter.sid == "e5h":
