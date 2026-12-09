@@ -107,3 +107,18 @@ always-attack in battles where attacking is wrong (E2-hard).
 - Mistakes worth admitting: a skip step killed the whole Modal session script
   (the GPU app was stopped by hand, no overspend); the first E6 SubQ run lost
   20/40 episodes to provider timeouts before retries with backoff were added.
+
+## Catching (2026-12-10)
+
+- The user noticed the worlds never teach catching, which is core to
+  FireRed's early game and part of why the gym was so hard. Catching is being
+  ported to the simulator (proven against emulator recordings) behind an
+  off-by-default world switch, so existing data stays valid (user: no dataset
+  regeneration).
+- Labels: the battle solver values winning the current battle, which says
+  nothing about catching. Design (`docs/catching-labels-design.md`): extend
+  the solver with an analytic catch probability (pret's formula) and a team
+  value calibrated by paired episode outcomes (catch vs not from the same
+  state); a rule oracle for easy cases and as a calibration arm; a new eval
+  E8 (catching judgement, badge rate primary). Planned for a later training
+  round, not SFT v1.
