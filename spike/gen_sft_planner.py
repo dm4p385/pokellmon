@@ -103,8 +103,10 @@ MAX_DECISIONS = int(os.environ.get("SFT_MAX_DECISIONS", 20))
 # Kept examples per world. A world is one layout and one quest chain; at
 # most 8 of its states keeps any world under 2% of a 400-example set, so the
 # set needs 50+ worlds, and 8 still covers the stages of a typical episode
-# (start town, routes, gate, gym), taken evenly over the episode.
-PER_WORLD_CAP = 8
+# (start town, routes, gate, gym), taken evenly over the episode. With the
+# 60-decision cap and 200 worlds a higher cap (SFT_PER_WORLD_CAP=16) still
+# keeps a world under 2% of the set.
+PER_WORLD_CAP = int(os.environ.get("SFT_PER_WORLD_CAP", 8))
 # Provider errors are retried by the shared rule (provider_retry): the same
 # attempts and waits as E3, E6 and E7, and never scored as a model mistake.
 REPAIR_MARK = "\n\n== REJECTED ==\n"
