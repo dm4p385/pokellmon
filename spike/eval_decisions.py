@@ -3,11 +3,14 @@
 Each point is a logged prompt with a rubric written before any arm runs.
 Variants: the prompt as logged, and "facts": the same prompt with the
 harness's verdicts and strategy lines removed. Arms: Qwen3.5-9B on the run
-endpoint (thinking off or on) and DeepSeek through a tool-free opencode agent.
+endpoint (thinking off or on), the fine-tuned LoRA adapter on the same
+endpoint (qwen_sft, thinking off) and DeepSeek through a tool-free opencode
+agent.
 
   build                write states/eval/decisions.jsonl (the rubric file)
   show ID [facts]      print one point's prompt
-  run ARM VARIANT N    ARM: qwen | qwen_think | deepseek; VARIANT: logged | facts
+  run ARM VARIANT N    ARM: qwen | qwen_think | qwen_sft | deepseek | subq;
+                       VARIANT: logged | facts
   report               score every results file
 """
 from __future__ import annotations
@@ -240,11 +243,12 @@ def score(point: dict, reply: str, arm: str = "") -> dict:
 
 # -- arms -------------------------------------------------------------------
 
-def qwen(prompt: str, role: str, thinking: bool) -> str:
+def qwen(prompt: str, role: str, thinking: bool,
+         model: str = "Qwen/Qwen3.5-9B") -> str:
     url = (SERVING / "model_url_modal").read_text().strip()
     key = (SERVING / "kaggle_boot" / "pilot_api_key").read_text().strip()
     limit = (THINK_TOKENS if thinking else 400 if role == "planner" else 64)
-    body = {"model": "Qwen/Qwen3.5-9B",
+    body = {"model": model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": limit, "stream": False,
             **(THINK_SAMPLING if thinking else SAMPLING),
@@ -258,6 +262,17 @@ def qwen(prompt: str, role: str, thinking: bool) -> str:
         payload = json.loads(reply.read())
     message = payload["choices"][0]["message"]
     return message.get("content") or ""
+
+
+def qwen_sft(prompt: str, role: str, thinking: bool) -> str:
+    """The fine-tuned adapter: same server and template, LoRA model name.
+
+    The server registers the adapter as POKELLMON_LORA_NAME (default
+    pokellmon-sft); EVAL_LORA_MODEL overrides the name the client sends.
+    Thinking stays off, matching the training data and the qwen arm.
+    """
+    return qwen(prompt, role, thinking,
+                model=os.environ.get("EVAL_LORA_MODEL", "pokellmon-sft"))
 
 
 AGENT_CONFIG = {
@@ -315,6 +330,7 @@ def opencode_reply(prompt: str, model: str) -> str:
 
 
 ARMS = {"qwen": (qwen, False), "qwen_think": (qwen, True),
+        "qwen_sft": (qwen_sft, False),
         "deepseek": (deepseek, True), "subq": (subq, True)}
 
 
