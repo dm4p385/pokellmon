@@ -454,6 +454,8 @@ def stop_cause(stop: str) -> str:
         return "decision cap"
     if stop.startswith("stopped: max steps") or stop == "step cap":
         return "step cap"
+    if stop.startswith("stopped: no targets left"):
+        return "no targets left"
     if stop.startswith("stopped:"):
         return "exhausted"
     if stop.startswith("provider error"):
@@ -514,6 +516,7 @@ def e3_records(rows: list[dict], arm: str, seed: int, *,
         "kind": "world", "arm": arm, "seed": seed, "mode": "planner",
         "battle_gates": gen.world_setting(seed),
         "worldgen_version": world.worldgen_version,
+        "target_fixes": sim_config(0).target_fixes,
         "battle_player": battle_player,
         "continue_after_whiteout": continue_after_whiteout,
         "continue_after_whiteout_applied": continue_applied,

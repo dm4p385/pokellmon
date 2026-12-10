@@ -156,7 +156,10 @@ class RunConfig:
     # On: the target bookkeeping fixes of 2026-12-10 (an area finished at
     # step start once its tiles are seen; a door with no seen route says so
     # instead of "did not fire"; repeated errors count only since the target
-    # was set). Off: the old behaviour, so recorded runs replay unchanged.
+    # was set; the run stops as "no targets left" when every CHECKLIST label
+    # is refused; a call after prose on one line is named in the planner's
+    # refusal instead of "empty reply"). Off: the old behaviour, so recorded
+    # runs replay unchanged.
     target_fixes: bool = False
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
@@ -241,6 +244,7 @@ class Runner:
                              enforce_seen=policy.is_model,
                              hand_over=policy.is_model)
         self.nav.report_no_route = self.config.target_fixes
+        policy.call_line_hint = self.config.target_fixes
         self.journal = Journal()
         self.initial_plan = (Plan.from_dict(initial_plan.to_dict())
                              if initial_plan is not None else None)
@@ -970,6 +974,12 @@ class Runner:
         objective_context = self._objective_context(state)
         self.policy.objective_context = objective_context
         planner_obs = self._observation(state)
+        if self.config.target_fixes and not self._targets_left(planner_obs):
+            # Every CHECKLIST label is done, exhausted or failed twice in
+            # this map visit, so any reply is refused and the visit can
+            # never end (E6 oaks_lab_masked_off97: 24 of 40 decisions).
+            self.stop_reason = "no targets left"
+            raise StopIteration(self.stop_reason)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
         self.policy.planner_trigger = primary.planner_value
@@ -980,6 +990,16 @@ class Runner:
         self.counters.latency_ms += latency * 1000
         return self._planner_reply(step, state, key, spec, idle, latency,
                                    rendered, primary, reasons, trigger_step)
+
+    def _targets_left(self, obs) -> bool:
+        """A CHECKLIST label the planner could still set (as resolve_target
+        refuses done, exhausted and failed labels; blocked edges are never
+        targets)."""
+        refused = (set(self.policy.failed_targets)
+                   | set(self.policy.done_labels)
+                   | set(self.policy.exhausted_targets))
+        return any(item["kind"] != "edge" and item["label"] not in refused
+                   for item in obs.point_items or [])
 
     def _refusal_context(self, state: dict) -> None:
         """Set what the planner may not target now on the policy."""

@@ -27,6 +27,7 @@ battle tools, through ``SimEmu``).
 from __future__ import annotations
 
 import hashlib
+import os
 import queue
 import threading
 from pathlib import Path
@@ -207,11 +208,17 @@ class SimNav(Navigator):
 
 
 def sim_config(max_steps: int | None = 0) -> RunConfig:
-    """outcome_table.replay_config: the model's clock pauses while it thinks."""
+    """outcome_table.replay_config: the model's clock pauses while it thinks.
+
+    ``POKELLMON_TARGET_FIXES=1`` turns on ``RunConfig.target_fixes`` (off by
+    default, so recorded runs and datasets replay unchanged); an env switch
+    so the eval scripts' worker processes inherit it."""
     return RunConfig(policy_name="llm", max_steps=max_steps,
                      max_model_calls=10_000, max_tokens=10**9,
                      max_seconds=10**6, store_prompts=False,
-                     game_clock="pause", fps=60)
+                     game_clock="pause", fps=60,
+                     target_fixes=os.environ.get(
+                         "POKELLMON_TARGET_FIXES") == "1")
 
 
 class ScriptedExecutor(LLMPolicy):
