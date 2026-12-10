@@ -226,3 +226,17 @@ the 269 SFT battle prompts, 449 E2 prompts or 193 real battle prompts contain
 a used/fainted/stat message (prompts only carry the opening line and the
 single-line `fight(n) -> ok: used X` summary). Latent: it would matter if a
 prompt ever shows the battle log. Fix site: `src/pokellmon/sim/battle.py`.
+
+Explorer frontend on real data (2026-12-10): every breakdown cell that counts
+cases opens the case table filtered to that row and arm, and
+`explorer/web/scripts/click.mjs` checks the table count against the cell for
+all 195 such cells on e3, e5, e7, sft_planner_subq_v3, sft_executor_v1/v3 and
+sft_battle_solver (0 mismatches). Breakdowns that count decisions or per-step
+rows (tool called, trigger, first rejection, label action) cannot be opened
+as a case list: the case table has no field for them. E3 oracle scores are
+"minus the targets still needed to reach the badge", so a gap of 1 is about
+one extra target and a gap of 0.5 is the oracle's tie-break for unseen areas
+(`Quest.score_labels_at`); the reference panel now says so in words. Two E3
+timelines replay with a mismatch against the record (900005 subq, 900011
+oracle) and show the red banner. The home page's featured case is chosen by a
+stated rule from the source JSON, not typed in.

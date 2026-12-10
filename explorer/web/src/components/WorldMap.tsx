@@ -153,6 +153,9 @@ export function WorldMapView({ world, st, paths, checklist, checklistFrom, targe
                 <title>{`${item ? item.label + ": " : ""}door to ${dest}`}</title>
                 <rect x={wp.x * T + 2} y={wp.y * T + 2} width={T - 4} height={T - 4} fill="var(--tile-door)" stroke="var(--ink)" strokeWidth={1.4} />
                 <path d={`M${wp.x * T + 6} ${wp.y * T + T - 6} h${T - 12} v-${T - 14}`} fill="none" stroke="var(--ink)" strokeWidth={1} opacity={0.5} />
+                {(v.k >= 2 || (item && (item.label === target || item.label === hover))) && (
+                  <text x={c(wp.x)} y={wp.y * T + T + 11} textAnchor="middle" fontSize={9.5} fontWeight={600} fill="var(--ink)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke" style={{ pointerEvents: "none" }}>→ {dest}</text>
+                )}
               </g>
             );
           })}
