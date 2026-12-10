@@ -314,3 +314,28 @@ First findings from the explorer (2026-12-10):
   door (two "no known path" errors at (20, 3) for D5 at (23, 8)), but the
   oracle still stops: it does not explore toward a door it cannot reach.
   The oracle's 38 early stops will not fall until the oracle does that.
+
+## 2026-12-11: how much SFT data the target bugs touched (exact count)
+
+`spike/data_regen_count.py` replays every world behind SFT mix v2 with
+`target_fixes` off and on and compares each training prompt byte for byte.
+With the fixes off, 2,776 of 2,780 executor rows and all 234 planner rows
+reproduce exactly, so the replay is faithful.
+
+| Source | Rows | Same under the fixes | Changed | Worlds with a change |
+|---|---|---|---|---|
+| Planner (`planner_subq_v2`) | 234 | 47 | 187 (80%) | 30 of 30 |
+| Executor (`executor_subq_v1-v3`) | 2,780 | 680 | 2,096 (75%), 4 not reproduced | 1,043 of 1,260 |
+| Battle | 156 | not affected | 0 | - |
+
+A changed row is not one wrong line: the stale-area error early in an episode
+shifts the whole trajectory, so by the row's step the player is elsewhere with
+another target (executor 9144 step 47: Nailey Town (21, 3) target EW became
+(7, 2) target XN). Text invariants a generator should have refused: 78
+executor rows target an area missing from their own checklist; 1,307 executor
+and 104 planner prompts carry the stale-area error in their history.
+
+Also found on 2026-12-11: E7 `evaluate_reply` replayed replies outside the
+stored candidates on a version 1 world; the v4 set is version 2, so the 9B's
+first reply crashed (fixed in `fd8595c`). The old v3b set was version 1, so
+its scores stand. Executor SFT labelling passed the version and is unaffected.
