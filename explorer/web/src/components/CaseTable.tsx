@@ -221,7 +221,15 @@ export function CaseTable({ sid, cases, arms, focus, onClearFocus }: { sid: stri
                     <a href={cellLink(sid, c, main)}>{c.title}</a>
                     <div className="tags">
                       <span className="tag mono">{c.case_id}</span>
-                      {c.tags.filter((t) => !t.startsWith("link:")).map((t) => <span className="tag" key={t}>{t}</span>)}
+                      {c.tags.filter((t) => !t.startsWith("link:")).map((t) => {
+                        // "open:<sid>/<case>/<arm>/<step>": the same example in the source it came from
+                        const m = /^open:([^/]+)\/([^/]+)\/([^/]+)\/(\d+)$/.exec(t);
+                        return m ? (
+                          <a className="tag" key={t} href={href.replay(m[1], m[2], m[3], Number(m[4]))} title="Open this example in the source it came from">
+                            origin: {m[1]} {m[2]} →
+                          </a>
+                        ) : <span className="tag" key={t}>{t}</span>;
+                      })}
                     </div>
                   </td>
                   {armIds.map((id) => <td key={id}><Cell sid={sid} c={c} arm={id} a={c.per_arm[id]} /></td>)}
