@@ -55,6 +55,9 @@ class Navigator:
         # For a model, walking stops when text, a choice or a battle opens:
         # the model reads, chooses and fights. Scripted routes press through.
         self.hand_over = hand_over
+        # RunConfig.target_fixes: a door with no route over seen tiles says
+        # so instead of "the warp did not fire".
+        self.report_no_route = False
 
     def _state(self) -> dict:
         return read_state(self.emu)
@@ -356,7 +359,8 @@ class Navigator:
         if warp is not None:
             # A door is used from a walkable neighbour, never walked through:
             # paths still avoid collision, objects and other warps.
-            result = self._try_warp(warp, warp["to"])
+            result = self._try_warp(warp, warp["to"],
+                                    report_no_route=self.report_no_route)
             current = self._state()
             if (current["map_group"], current["map_num"]) == warp["to"]:
                 return f"ok: entered {current['map_name']}"
@@ -460,7 +464,8 @@ class Navigator:
             key=lambda item: abs(item[1] - state["x"]) + abs(item[2] - state["y"]))
         return candidates
 
-    def _try_warp(self, warp: dict, target: tuple[int, int]) -> str | None:
+    def _try_warp(self, warp: dict, target: tuple[int, int],
+                  report_no_route: bool = False) -> str | None:
         state = self._state()
         mapdata = self._map(state)
         if mapdata is None:
@@ -485,6 +490,7 @@ class Navigator:
         else:
             candidates = self._neighbor_candidates(mapdata, warp, state, extra)
 
+        routed = False
         for direction, nx, ny in candidates:
             state = self._state()
             current = (state["map_group"], state["map_num"])
@@ -497,6 +503,7 @@ class Navigator:
                               extra, seen)
             if path is None:
                 continue
+            routed = True
             walked = self._walk_path(path, allow_map=target)
             state = self._state()
             current = (state["map_group"], state["map_num"])
@@ -526,6 +533,13 @@ class Navigator:
                 return held
             if held == "other":
                 return "other"
+        if report_no_route and not routed:
+            state = self._state()
+            if not self.enforce_seen:
+                return (f"error: no path from ({state['x']}, {state['y']}) to "
+                        f"the door at ({warp['x']}, {warp['y']})")
+            return (f"error: no known path from ({state['x']}, {state['y']}) "
+                    f"to the door at ({warp['x']}, {warp['y']}); explore first")
         return None
 
     def walk_to_map(self, name: str) -> str:
