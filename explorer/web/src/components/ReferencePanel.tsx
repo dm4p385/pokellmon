@@ -138,8 +138,11 @@ function OracleWords({ j }: { j: OracleJudgement }) {
   else verdict = `The model's label ${chosen.label} scores ${f(chosen.score)}, which is ${f(best.score - chosen.score)} below the best label ${best.label} (${f(best.score)}). The harness accepted it, so it counts as fine, not wrong: only a rejected reply is wrong.`;
   return (
     <div className="oracle-words">
-      <p><b>How to read the scores.</b> A label's score is minus the number of planner targets still needed to reach the badge if the player takes that label now: −1 for the target itself, minus the targets left after it. So <b>higher (closer to 0) is better</b>: −3 leaves a short path, −18 a long one. A gap of 1 is about one extra target on the way. Labels that change nothing (a sign, a door that leads nowhere new) share the lowest score{tiedLow.length > 1 ? `; here ${tiedLow.join(", ")} tie at ${f(low)}` : ""}. A half point is the oracle's tie-break: when the best target is not on screen, the unseen area nearest to it scores 0.5 better.</p>
       <p><b>This decision.</b> {best ? <>The best label was <b>{best.label}</b> ({f(best.score)}). </> : null}{verdict}</p>
+      <details style={{ marginTop: 6 }}>
+        <summary className="small" style={{ cursor: "pointer", color: "var(--accent)" }}>How to read these scores</summary>
+  <p>A label's score is minus the number of planner targets still needed to reach the badge if the player takes that label now: −1 for the target itself, minus the targets left after it. So <b>higher (closer to 0) is better</b>: −3 leaves a short path, −18 a long one. A gap of 1 is about one extra target on the way. Labels that change nothing (a sign, a door that leads nowhere new) share the lowest score{tiedLow.length > 1 ? `; here ${tiedLow.join(", ")} tie at ${f(low)}` : ""}. A half point is the oracle's tie-break: when the best target is not on screen, the unseen area nearest to it scores 0.5 better.</p>
+      </details>
       <p className="muted small">The scores are the generator's exact knowledge of the quest. A real player cannot see them, so they are also listed under “Not on screen”. Bars start just below the lowest score; only the ordering and the gaps mean anything.</p>
     </div>
   );

@@ -30,7 +30,8 @@ export default defineConfig({
   server: {
     port: 5180,
     strictPort: true,
-    proxy: { "/api": "http://127.0.0.1:8771" },
+    proxy: { "/api": process.env.EXPLORER_API || "http://127.0.0.1:8771" },
   },
+  base: "./",
   build: { outDir: "dist", sourcemap: false },
 });

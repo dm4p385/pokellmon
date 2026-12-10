@@ -79,6 +79,14 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
     return out;
   }, [steps, n, cur]);
   const checklist = useMemo(() => checklistAt(steps, n), [steps, n]);
+  // a step that changed map: say which map it started on (the prompt shows that one, the map panel the new one)
+  const startedOn = useMemo(() => {
+    if (!cur || cur.state.kind !== "world") return null;
+    const loc = /^Location: (.*?) \(/m.exec(cur.seen.prompt ?? "");
+    const prev = steps[n - 1]?.state;
+    const from = loc ? loc[1] : prev && prev.kind === "world" ? prev.map_name : null;
+    return from && from !== cur.state.map_name ? from : null;
+  }, [steps, n, cur]);
 
   // keyboard
   const ref = useRef({ n, seek, decs, bads, last });
@@ -154,6 +162,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
           <div>Do not trust the steps below until this is explained. Failed checks:</div>
           <table><thead><tr><th>Check</th><th>Recorded</th><th>Replayed</th></tr></thead>
             <tbody>{t.verified.checks.map((k) => <tr key={k.name} className={k.ok ? "" : "f"}><td>{k.ok ? "✓" : "✕"} {k.name}</td><td>{k.recorded}</td><td>{k.replayed}</td></tr>)}</tbody></table>
+          {t.notes.length > 0 && <><div style={{ marginTop: 8 }}><b>Notes from the replay</b></div><ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{t.notes.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
         </div>
       )}
       {checksOpen && failed.length === 0 && (
@@ -193,7 +202,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
         <div className="col">
           <Panel title={kind === "battle" ? "WORLD · the battle" : `WORLD · ${cur.state.kind === "world" ? cur.state.map_name : ""}`}
             right={<span className="muted small">{kindWord} at {cur.t_label}</span>}>
-            <WorldPanelFor step={cur} world={world} paths={paths} checklist={checklist.items} checklistFrom={checklist.from} />
+            <WorldPanelFor step={cur} world={world} paths={paths} checklist={checklist.items} checklistFrom={checklist.from} startedOn={startedOn} />
           </Panel>
           <Panel title="WHAT HAPPENED"><HappenedBody step={cur} /></Panel>
           <Panel title="REFERENCE" right={cur.judgement ? <span className="muted small">{cur.judgement.kind === "solver" ? "solver" : cur.judgement.kind === "oracle" ? "oracle" : "harness check"}</span> : undefined}>

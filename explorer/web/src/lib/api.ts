@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 
 export const FIXTURES = import.meta.env.VITE_FIXTURES === "1";
-const BASE = FIXTURES ? "/__fixtures__/api" : "/api";
+// relative, so the static export works from any folder (the server serves the same paths under /api/)
+const BASE = FIXTURES ? "/__fixtures__/api" : "api";
 
 export class ApiError extends Error {
   constructor(public url: string, public status: number, message: string) {

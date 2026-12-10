@@ -21,7 +21,8 @@ const ROLE_COLOR: Record<string, string> = {
 };
 
 const T = 20; // map pixels per tile
-const PAD = 46; // room around the map for the edge labels
+const PAD_X = 110; // room left and right of the map for the names of the neighbouring maps
+const PAD_Y = 34;
 const FACING: Record<string, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 
 export interface MapPaths {
@@ -58,7 +59,7 @@ export function WorldMapView({ world, st, paths, checklist, checklistFrom, targe
 
   const mw = map ? map.width * T : 0, mh = map ? map.height * T : 0;
   // zoom level 1 = the whole map (plus the label margin) fits in the box
-  const fit = Math.min(box.w / (mw + 2 * PAD), box.h / (mh + 2 * PAD));
+  const fit = Math.min(box.w / (mw + 2 * PAD_X), box.h / (mh + 2 * PAD_Y));
   const px = st.x * T + T / 2, py = st.y * T + T / 2;
   const v: View = view && view.k > 1 ? view : { k: 1, cx: mw / 2, cy: mh / 2 };
   const scale = fit * v.k;
@@ -128,7 +129,7 @@ export function WorldMapView({ world, st, paths, checklist, checklistFrom, targe
         <button className="btn sm" onClick={() => set(Math.max(1, v.k / 1.5))} aria-label="Zoom out" disabled={v.k <= 1}>−</button>
         <button className="btn sm" onClick={() => set(Math.min(8, v.k * 1.5))} aria-label="Zoom in">+</button>
         <button className="btn sm" onClick={() => setView(null)} disabled={v.k <= 1}>Whole map</button>
-        <button className="btn sm" onClick={() => setView({ k: Math.max(3, v.k), cx: px, cy: py })}>Follow the player</button>
+        <button className="btn sm" onClick={() => setView({ k: Math.max(2.4, v.k), cx: px, cy: py })}>Follow the player</button>
         <span className="muted small">{map.width}×{map.height} tiles{map.kind ? `, ${map.kind}` : ""} · drag to pan when zoomed · ⌘/Ctrl + wheel zooms</span>
       </div>
       <div className="mapwrap" ref={wrap} style={{ height: 500, overflow: "hidden", cursor: v.k > 1 ? "grab" : "default", touchAction: "none" }}>
