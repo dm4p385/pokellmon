@@ -352,6 +352,13 @@ class Replay:
         try:
             self.game = SimGame(self.world, Rng(self.world.seed))
             policy = ReplayPolicy(self)
+            if self.world_row.get("battle_calls") is not None:
+                # The recorded battles, call for call (gen_sft_planner logs
+                # them; the solver's wall-clock cap is not reproducible).
+                from eval_executor import replayed_battles
+                from gen_sft_planner import default_battle_player
+                policy.battle_player = replayed_battles(
+                    self.world_row["battle_calls"], default_battle_player())
             self.policy = policy
             self.sim = SimRunner(self.game, policy=policy,
                                  config=sim_config(MAX_STEPS))

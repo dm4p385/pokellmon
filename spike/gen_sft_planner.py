@@ -248,7 +248,13 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
     try:
         game = SimGame(world, Rng(world.seed), **(game_kwargs or {}))
         teacher = teacher_class(game, call)
-        teacher.battle_player = battle_player or default_battle_player()
+        # Every battle call is logged (``battle_calls`` in the summary) so a
+        # replay plays the same battles: the solver's wall-clock cap makes a
+        # second play differ under CPU load.
+        from eval_executor import recorded_battles
+        battle_log: list[str] = []
+        teacher.battle_player = recorded_battles(
+            battle_player or default_battle_player(), battle_log)
         sim = SimRunner(game, policy=teacher, config=sim_config(MAX_STEPS))
         sim.start()
         harness = sim.harness
@@ -325,7 +331,8 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
                    "empty_replies": teacher.empty_replies,
                    "name_resamples": teacher.name_resamples,
                    "key_rollouts": key.rollouts,
-                   "seconds": round(time.monotonic() - started, 1)}
+                   "seconds": round(time.monotonic() - started, 1),
+                   "battle_calls": battle_log}
         handle.write(json.dumps(summary) + "\n")
         handle.close()
         if stop.startswith("provider error"):
