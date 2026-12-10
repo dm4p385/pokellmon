@@ -376,9 +376,23 @@ def opencode_reply(prompt: str, model: str) -> str:
     return "".join(texts)
 
 
+_SUBQ_HTTP: list = []
+
+
+def subq_http(prompt: str, role: str, thinking: bool) -> str:
+    """SubQ over the opencode server's raw generate endpoint (subq_client):
+    one keep-alive connection a thread, rate-limit waits and a disk cache;
+    no process per call, no agent session."""
+    if not _SUBQ_HTTP:
+        from subq_client import SubqClient
+        _SUBQ_HTTP.append(SubqClient())
+    return _SUBQ_HTTP[0].reply(prompt)["text"]
+
+
 ARMS = {"qwen": (qwen, False), "qwen_think": (qwen, True),
         "qwen_sft": (qwen_sft, False),
-        "deepseek": (deepseek, True), "subq": (subq, True)}
+        "deepseek": (deepseek, True), "subq": (subq, True),
+        "subq_http": (subq_http, True)}
 
 
 def ask(arm: str, prompt: str, role: str, thinking: bool | None = None,

@@ -314,6 +314,7 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
         summary = {"kind": "world", "seed": seed, "battle_gates": gates,
                    "first_stage_starter": True,
                    "worldgen_version": world.worldgen_version,
+                   "target_fixes": harness.config.target_fixes,
                    "stop": stop, "steps": harness.step,
                    "battle_player": battle_player_name(teacher.battle_player),
                    "decisions": counts["decisions"],
@@ -424,6 +425,8 @@ def _play_job(seed: int) -> dict:
 
 
 def play(seeds: list[int], workers: int) -> None:
+    from sft_gates import require_fixes
+    require_fixes()
     WORLDS.mkdir(parents=True, exist_ok=True)
     todo = [seed for seed in seeds if not (WORLDS / f"{seed}.jsonl").exists()]
     print(f"{len(seeds) - len(todo)} done, {len(todo)} to play, "

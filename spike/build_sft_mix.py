@@ -409,6 +409,14 @@ def main() -> int:
         rows += executor_examples(executor_dir, work)
         origins.append(("executor", executor_dir))
 
+    from sft_gates import gates
+    gated = Counter((row["source"], name) for row in rows
+                    for name in gates(row["prompt"]))
+    if gated:
+        # Harness bugs that reached the data before (sft_gates): never mix.
+        raise SystemExit("gated rows: " + ", ".join(
+            f"{source} {name} {count}" for (source, name), count
+            in sorted(gated.items())))
     available = Counter(row["source"] for row in rows)
     empty = [f"{source} {folder}" for source, folder in origins
              if not any(row["source"] == source for row in rows)]

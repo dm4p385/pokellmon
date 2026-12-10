@@ -265,7 +265,10 @@ class OracleArm(Arm):
                              teacher.quest_scores or {}, teacher.quest_stay,
                              blocked,
                              bool(runner and runner.config.target_fixes),
-                             lambda: hidden_goals(teacher.game, points))
+                             lambda: hidden_goals(teacher.game, points),
+                             teacher.__dict__.setdefault(
+                                 "oracle_signs_tried", {}).setdefault(
+                                 teacher.game.key, set()))
         if not label:
             raise StopIteration
         teacher.chats.append({

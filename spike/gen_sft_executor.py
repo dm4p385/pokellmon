@@ -9,7 +9,8 @@ progress on the target (``eval_executor.replay``: the target reached, walking
 distance over seen tiles dropped, or the dialogue/menu advanced).
 
 ``SFT_EXECUTOR_TEACHER`` can name another teacher instead (``subq``, the free
-model through ``eval_decisions``): each reply is parsed and replayed by the
+model through ``eval_decisions``, an ``opencode run`` process per call, or
+``subq_http``, the same model over one HTTP connection: subq_client): each reply is parsed and replayed by the
 same check and kept only when it is correct. A provider error is recorded and
 counted, never used as a label, and a reply that fails the check is not
 silently replaced by the scripted call (``export --fallback scripted`` adds it
@@ -60,6 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import eval_executor as base  # noqa: E402
 from pokellmon.output import validate_tool_call  # noqa: E402
 from pokellmon.sim.worldgen import training_seeds  # noqa: E402
+from sft_gates import gates, require_fixes  # noqa: E402
 
 OUT = Path(os.environ.get("SFT_EXECUTOR_OUT",
                           ROOT / "states" / "sft" / "executor"))
@@ -200,7 +202,14 @@ def ask_subq(prompt: str) -> str:
     return retry(call, prompt, "executor", thinking)
 
 
-TEACHERS = {"subq": ask_subq}
+def ask_subq_http(prompt: str) -> str:
+    """One SubQ reply over HTTP (eval_decisions.subq_http, subq_client).
+    It waits out rate limits itself; provider_retry is not used."""
+    from eval_decisions import subq_http
+    return subq_http(prompt, "executor", True)
+
+
+TEACHERS = {"subq": ask_subq, "subq_http": ask_subq_http}
 
 
 def ask_reply(ask, prompt: str) -> tuple[str, str]:
@@ -261,13 +270,26 @@ def label_records(records: list[dict], teacher: str, ask=None,
     if ask is None:
         ask = TEACHERS[teacher]
     for record in records:
-        reply, error = ask_reply(ask, record["prompt"])
-        label_reply(record, teacher, reply, error, replay_call)
+        if not gate(record):
+            reply, error = ask_reply(ask, record["prompt"])
+            label_reply(record, teacher, reply, error, replay_call)
     return records
+
+
+def gate(record: dict) -> list[str]:
+    """sft_gates on the prompt: a gated row is not kept and no teacher is
+    asked for it."""
+    record["gates"] = gates(record["prompt"])
+    if record["gates"]:
+        record["kept"] = False
+        record["kept_reason"] = "gated: " + ", ".join(record["gates"])
+    return record["gates"]
 
 
 def label_one(record: dict, teacher: str, ask,
               replay_call=base.replay) -> dict:
+    if gate(record):
+        return record
     reply, error = ask_reply(ask, record["prompt"])
     return label_reply(record, teacher, reply, error, replay_call)
 
@@ -310,6 +332,7 @@ def play_seed(seed: int, count: int, select: str = "even",
         effect = record["candidates"].get(record["call"])
         record["kept"] = bool(effect and effect["correct"])
         record["kept_reason"] = effect["reason"] if effect else "no candidate"
+        gate(record)
     if TEACHER != "scripted":
         label_records(records, TEACHER)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -318,6 +341,7 @@ def play_seed(seed: int, count: int, select: str = "even",
                "steps": episode["steps"], "turns": len(episode["turns"]),
                "worldgen_version": episode["worldgen_version"],
                "battle_player": episode["battle_player"],
+               "target_fixes": os.environ.get("POKELLMON_TARGET_FIXES") == "1",
                "selected": len(records),
                "situations": dict(Counter(r["situation"] for r in records)),
                "kept": sum(record["kept"] for record in records)}
@@ -341,6 +365,7 @@ def play_seed(seed: int, count: int, select: str = "even",
 
 def play(seeds: list[int], workers: int = 1, select: str = "even",
          per_world: int | None = None, only_target: bool = False) -> None:
+    require_fixes()
     if TEACHER != "scripted" and workers > 1:
         raise SystemExit("a teacher run asks the provider from one process; "
                          f"use 1 worker, not {workers}")
@@ -470,10 +495,19 @@ def label(source: Path = SOURCE, workers: int = WORKERS,
         seeds[path.stem] = (world, decisions)
         if not decisions:
             write_seed(path.stem, world, decisions)
+    old = sorted(stem for stem, (world, _) in seeds.items()
+                 if not (world or {}).get("target_fixes"))
+    if old and os.environ.get("SFT_ALLOW_OLD_HARNESS") != "1":
+        raise SystemExit(f"{len(old)} worlds were played without "
+                         f"target_fixes (first {old[0]}); "
+                         "SFT_ALLOW_OLD_HARNESS=1 overrides")
     jobs = [(stem, index, row)
             for stem, (_, decisions) in seeds.items()
-            for index, row in enumerate(decisions)]
-    pending = {stem: len(decisions) for stem, (_, decisions) in seeds.items()}
+            for index, row in enumerate(decisions) if not gate(row)]
+    pending = Counter(stem for stem, _, _ in jobs)
+    for stem, (world, decisions) in seeds.items():
+        if decisions and not pending[stem]:
+            write_seed(stem, world, decisions)
     ask = TEACHERS[teacher]
     started = time.monotonic()
     labelled = 0

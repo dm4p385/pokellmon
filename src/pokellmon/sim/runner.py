@@ -525,6 +525,7 @@ class WorldPlanner(ScriptedExecutor):
     def __init__(self, game: SimGame) -> None:
         super().__init__("")
         self.game = game
+        self.signs_tried: dict = {}  # oracle_label's tried, per map
 
     def plan(self, obs):
         game = self.game
@@ -543,7 +544,8 @@ class WorldPlanner(ScriptedExecutor):
         runner = getattr(self, "runner", None)
         label = oracle_label(points, scores, stay, blocked,
                              bool(runner and runner.config.target_fixes),
-                             lambda: hidden_goals(game, points))
+                             lambda: hidden_goals(game, points),
+                             self.signs_tried.setdefault(game.key, set()))
         if not label:
             self.unresolved = STUCK
             raise StopIteration
@@ -566,7 +568,8 @@ def hidden_goals(game: SimGame, points: list[dict]) -> list[tuple[int, int]]:
 
 
 def oracle_label(points: list[dict], scores: dict, stay: float,
-                 blocked: set, fixes: bool, goals=lambda: []) -> str:
+                 blocked: set, fixes: bool, goals=lambda: [],
+                 tried: set | None = None) -> str:
     """The quest oracle's choice (WorldPlanner and the E3 oracle arm): the
     label with the best exact score above staying put, ties by label, never
     one blocked in this map visit; "" = stop (STUCK).
@@ -576,8 +579,11 @@ def oracle_label(points: list[dict], scores: dict, stay: float,
     no route over seen tiles yet), the unexplored area nearest to it; seeing
     new ground lifts that kind of block (Runner._visit_failures). When the
     next step is a person out of view (``goals()``: their tiles) and no
-    unexplored area is listed, the sign or door nearest to them, so the walk
-    brings them on screen.
+    unexplored area is listed, the sign nearest to them, so the walk brings
+    them on screen; a door or exit would leave the map (seed 9002: in and
+    out of a Pokemon Center to the step cap). ``tried`` holds the signs
+    already used that way on this map, never picked again: the person may
+    still be out of view after reading one.
 
     The scores come from the quest, which knows the whole world: this is the
     reference arm's choice, never a model prompt's content."""
@@ -609,8 +615,16 @@ def oracle_label(points: list[dict], scores: dict, stay: float,
     goal_tiles = goals()
     if not goal_tiles:
         return ""
-    return (nearest(goal_tiles, ["region"])
-            or nearest(goal_tiles, ["sign", "door"]))
+    label = nearest(goal_tiles, ["region"])
+    if label:
+        return label
+    if tried is not None:
+        allowed = {label: score for label, score in allowed.items()
+                   if label not in tried}
+    label = nearest(goal_tiles, ["sign"])
+    if label and tried is not None:
+        tried.add(label)
+    return label
 
 
 class SnapshotInBattle(SimUnsupported):
