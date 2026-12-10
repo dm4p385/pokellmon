@@ -253,3 +253,64 @@ First findings from the explorer (2026-12-10):
   context: Location "Player's house 1F", a map grid, a CHECKLIST and a goal
   from the stub room the battle is staged in. A real battle prompt carries
   the real map. Realism gap to weigh for SFT; not changed (no regeneration).
+
+## Audit of jobs finished 2026-12-09/10 (written 2026-12-10)
+- Planner parser: a reply with set_target(...) on the same line as prose is
+  rejected as "empty reply" (`src/pokellmon/output.py:632`). E3 v4 9B: 268 of
+  4,849 decisions, repair fixed 161; SubQ 53 of 5,557. The message is wrong
+  (the reply is not empty), so the repair prompt misleads.
+- Unseen-area targets (EW/EE/EN) that cannot be finished: E7 scripted
+  reference fails 33 of its 60 misses on go_to("EW") with distance 0 -> 0;
+  E3 SubQ has 281 "failed or expired twice" refusals on area targets. Likely
+  the same cause (unverified).
+- "Valid targets now: none" dead end: E6 SubQ 13 of 39 episodes, E3 SubQ 3,
+  planner_subq_v3 2 worlds.
+- E6 SubQ: 5 of 39 episodes ended on provider timeouts (no reply in 300 s).
+- E3 v4 arms ran on different commits, but the play path is unchanged
+  (only `battle_stall`, default on = old behaviour).
+- battle_solver data: 33 of 122 battles gave 0 informative decisions.
+- Root cause of the stale area target (verified on E7 point 900101-03):
+  seen tiles update at the start of a step (`runner.py:651`,
+  `world.update(before)`), but the area "done" check runs after the step
+  with the old seen set. The next executor call gets a finished target,
+  go_to("EW") errors "unknown label", that error counts as a target
+  failure, and two in one map visit ban the direction ("EW failed or expired
+  twice"). Area labels are directions, so later, different west areas are
+  banned too. E7: 41 of 400 points have a finished target; without them
+  scripted 0.947, SubQ 0.936, 9B 0.749, random 0.343.
+- E3 9B parser refusals: 89 of 100 episodes touched, 80 would take a
+  different path (median decision 14), so the episode score cannot be
+  rebuilt offline from saved replies.
+- E3 oracle stops "policy exhausted" 38/100: at least 17 on a quest door
+  whose warp "did not fire" (e.g. 900009 D5, Brovale Town (23, 8), not
+  root-caused), 3 on "no way to stand next to N1".
+- E3 decision mix: oracle talks to people on 32% of decisions, SubQ 11%,
+  explorer 11%; SubQ crosses edges on 30%.
+- Correction: SubQ does talk to people. In 34 E3 worlds it talked to 81% of
+  people on maps it visited (86% of quest people); the oracle 46% (83%).
+  "11% of decisions" was a share-of-decisions artefact. SubQ stalls before
+  a gate (17 of 34) or a giver (11 of 34).
+- Dead ends ("Valid targets now: none") are door bans, not area bans:
+  E6 SubQ 11 of 13 banned an exit door (Oak's lab D2 x5: the game blocks
+  leaving before the starter). Two more harness bugs found:
+  (a) `navigation._try_warp` returns None when no path over seen tiles
+  reaches the door's front tile, which `walk_to` reports as "the warp ...
+  did not fire" (E3 900000: door at the view's bottom row, front tile
+  unseen); it counts as a failure and bans the door;
+  (b) the scripted executor carried a town door's blocked reason to the
+  house's D2 (same label, different map) and banned the house exit.
+- Executor rows in mix v2: go_to 1390 and talk_to 544, all copying the
+  planner's target label; choose 570 (no 446, yes 124); explore/walk_to
+  276, of which 78 are on finished area targets (stale-target bug).
+- Battle sets: ordinary 124 battles, 551 labelled (156 in mix); hard 100
+  battles, 603 labelled (17 unsupported), not exported. Honest best differs
+  from the label 43% / 33%; 62 of 100 hard battles are 1-vs-1 wild.
+- Fixes on branch `harness-target-bugs` (e21a77e), behind
+  `RunConfig.target_fixes` (default off so old runs replay): area target
+  finished at step start; "no known path ... explore first" instead of "did
+  not fire"; repeated executor errors counted only since the target was set.
+  `spike/target_fixes_check.py` checks each off and on.
+- With the fixes on, E3 world 900009's oracle stop is confirmed a no-route
+  door (two "no known path" errors at (20, 3) for D5 at (23, 8)), but the
+  oracle still stops: it does not explore toward a door it cannot reach.
+  The oracle's 38 early stops will not fall until the oracle does that.
