@@ -2,6 +2,7 @@
 
 battle.py: e5, e5h, sft_battle_solver, sft_battle_solver_hard (and audits)
 world.py:  e3, e7, sft_planner_*, sft_executor_*
+firered.py: e6, e1, e4 (real-game sources; private, never in a public export)
 """
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import traceback
 
 from .base import Adapter, NotFound  # noqa: F401
 
-MODULES = ("battle", "world", "audit")
+MODULES = ("battle", "world", "audit", "firered")
 
 
 def load() -> dict[str, Adapter]:
