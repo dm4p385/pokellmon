@@ -1,5 +1,6 @@
-"""SubQ over HTTP: one keep-alive connection per thread to the local opencode
-server's raw generate endpoint, a disk cache, and rate-limit waits.
+"""SubQ over HTTP: pooled keep-alive connections to the local opencode server's
+raw generate endpoint, a disk cache, rate-limit waits, and one hedged request
+when a call is slow (SUBQ_HEDGE_S).
 
 Replaces eval_decisions.opencode_reply for data generation. That one started
 an ``opencode run`` process per call (an agent session, a system prompt, a
@@ -25,6 +26,7 @@ import hashlib
 import http.client
 import json
 import os
+import queue
 import sys
 import threading
 import time
@@ -44,6 +46,8 @@ REQUEST_TIMEOUT_S = 300
 GIVE_UP_AFTER_S = 3600
 EMPTY_RETRIES = 2
 BACKOFF_S = (2, 5, 15, 30, 60)
+# One more identical request when none has answered in this time (0 = off).
+HEDGE_S = float(os.environ.get("SUBQ_HEDGE_S", "45"))
 
 
 class SubqError(RuntimeError):
@@ -75,10 +79,10 @@ class SubqClient:
         self.path = ("/api/experimental/generate/text?directory="
                      + quote(DIRECTORY, safe=""))
         Path(DIRECTORY).mkdir(parents=True, exist_ok=True)
-        self.local = threading.local()
+        self.pool: queue.LifoQueue = queue.LifoQueue()
         self.lock = threading.Lock()
         self.stats = {"calls": 0, "cached": 0, "rate_waits": 0,
-                      "retries": 0, "seconds": 0.0}
+                      "retries": 0, "hedges": 0, "seconds": 0.0}
 
     def key(self, prompt: str) -> str:
         return hashlib.sha256(
@@ -88,34 +92,63 @@ class SubqClient:
     def _cache_file(self, key: str) -> Path | None:
         return self.cache / key[:2] / f"{key}.json" if self.cache else None
 
-    def _connection(self, fresh: bool = False) -> http.client.HTTPConnection:
-        conn = getattr(self.local, "conn", None)
-        if fresh and conn is not None:
-            conn.close()
-            conn = None
-        if conn is None:
+    def _connection(self) -> http.client.HTTPConnection:
+        try:
+            return self.pool.get_nowait()
+        except queue.Empty:
             host, port = SERVER.rsplit(":", 1)
-            conn = http.client.HTTPConnection(host, int(port),
+            return http.client.HTTPConnection(host, int(port),
                                               timeout=REQUEST_TIMEOUT_S)
-            self.local.conn = conn
-        return conn
 
-    def _post(self, prompt: str) -> tuple[int, dict | str]:
-        body = json.dumps({"prompt": prompt, "model": self.model})
+    def _post_once(self, body: str) -> tuple[int, dict | str]:
+        """One request on a pooled keep-alive connection (a fresh one if
+        the pooled one was closed by the server)."""
+        conn = self._connection()
         for fresh in (False, True):
             try:
-                conn = self._connection(fresh)
+                if fresh:
+                    conn.close()
                 conn.request("POST", self.path, body=body, headers=self.headers)
                 response = conn.getresponse()
                 raw = response.read().decode("utf-8", "replace")
+                self.pool.put(conn)
                 try:
                     return response.status, json.loads(raw)
                 except ValueError:
                     return response.status, raw
             except (http.client.HTTPException, OSError):
                 if fresh:
+                    conn.close()
                     raise
         raise AssertionError("unreachable")
+
+    def _post(self, prompt: str) -> tuple[int, dict | str]:
+        """The request, hedged: if no answer comes in HEDGE_S, one more
+        identical request is sent and the first answer wins. Planner calls
+        have a long tail (median 13 s, 11% over 60 s taking half of all
+        teacher time), not a slow average."""
+        body = json.dumps({"prompt": prompt, "model": self.model})
+        if not HEDGE_S:
+            return self._post_once(body)
+        results: queue.Queue = queue.Queue()
+
+        def send() -> None:
+            try:
+                results.put((True, self._post_once(body)))
+            except Exception as exc:  # noqa: BLE001 - handed to the caller
+                results.put((False, exc))
+
+        threading.Thread(target=send, daemon=True).start()
+        try:
+            ok, value = results.get(timeout=HEDGE_S)
+        except queue.Empty:
+            with self.lock:
+                self.stats["hedges"] += 1
+            threading.Thread(target=send, daemon=True).start()
+            ok, value = results.get()
+        if not ok:
+            raise value
+        return value
 
     def reply(self, prompt: str) -> dict:
         """{"text", "cached", "transport", "model", "key", "seconds",
