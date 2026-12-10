@@ -100,7 +100,9 @@ export function ModelBody({ step, debug }: { step: Step; debug: boolean }) {
     auto: "Automatic step (text advance): no one chose.",
   };
   const model = seen.prompt != null ? <PromptView text={seen.prompt} label="Prompt as the model saw it" /> : <div className="note">No prompt to show: {seen.prompt_missing ?? "not recorded, no reason given"}.</div>;
-  const player = seen.screen_text != null ? <pre className="prompt" aria-label="What the player could see">{seen.screen_text}</pre> : <div className="note warn">Player view not recorded for this step.</div>;
+  const player = seen.screen_text != null ? <pre className="prompt" aria-label="What the player could see">{seen.screen_text}</pre> : step.state.kind === "world" && seen.prompt != null
+      ? <div className="note warn">No separate screen capture is recorded for world steps. Inside the prompt, the map grid is the player's view: a 15×10 window around the player (P), built only from tiles already seen on screen ("?" = never seen). NOTES, CHECKLIST, YOUR LAST PLANS and CLUES are the harness's memory of earlier screens, not new information. To check for leaks, compare the CHECKLIST and TARGET lines with the grid and TEXT READ.</div>
+      : <div className="note warn">Player view not recorded for this step.</div>;
   return (
     <div>
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>

@@ -28,7 +28,7 @@ def compare(adapter, case_id: str, a: str, b: str) -> dict:
     if first is None:
         summary = f"{a} and {b} made the same {len(da)} decisions."
     else:
-        summary = (f"{a} and {b} agree on the first {first} decisions and differ at decision {first + 1}. "
+        summary = (f"{a} and {b} agree on the first {first} decision{'' if first == 1 else 's'} and differ at decision {first + 1}. "
                    f"After that the situations differ, so later decisions are not like-for-like.")
     return {"sid": adapter.sid, "case_id": case_id, "a": a, "b": b, "aligned": aligned,
             "first_divergence": first, "summary": summary,

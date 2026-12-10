@@ -33,7 +33,20 @@ from .battle_sft import CLAIR, HONEST_TABLE, honest_record
 
 import gen_sft_battle as GEN  # noqa: E402
 
-CV = "audit-v1"
+CV = "audit-v2"
+BIG_LOSS = 0.10  # a label flagged worse that also loses this much honest win rate is a real mistake
+
+
+def severity(rec: dict) -> str | None:
+    """Why the honest check flags a label: a real win-rate loss, or only the HP tiebreak."""
+    if not rec["significantly_worse"]:
+        return None
+    regret = rec.get("regret") or 0.0
+    if regret >= BIG_LOSS:
+        return "loses >=10 win-rate points"
+    if regret == 0:
+        return "HP tiebreak only (same win rate)"
+    return "small win-rate loss (<10 points)"
 
 
 def render(action: str) -> str:
@@ -65,9 +78,10 @@ class SolverAudit(Adapter):
     def counts(rows: list[dict]) -> dict:
         have = [r for r in rows if r["rec"] is not None]
         sw = sum(1 for r in have if r["rec"]["significantly_worse"])
+        big = sum(1 for r in have if severity(r["rec"]) == "loses >=10 win-rate points")
         diff = sum(1 for r in have if r["rec"]["best"] != r["label"])
         regrets = [r["rec"]["regret"] for r in have if r["rec"].get("regret") is not None]
-        return {"n": len(rows), "judged": len(have), "sw": sw, "diff": diff, "regrets": regrets}
+        return {"n": len(rows), "judged": len(have), "sw": sw, "big": big, "diff": diff, "regrets": regrets}
 
     def _sig(self) -> str:
         return "|".join(f"{sid}:{len(a.labelled())}" for sid, a in sft_adapters().items()) \
@@ -118,6 +132,14 @@ class SolverAudit(Adapter):
                                 "honest check: wins test or HP test, depth 1, 200 draws, one policy per action"),
                           lo, hi)
 
+        def big_stat(c):
+            lo, hi = S.wilson(c["big"], c["judged"])
+            return S.stat(c["big"] / c["judged"], c["judged"], "fraction",
+                          S.src(CLAIR["sft_battle_solver"], "labels flagged significantly worse with "
+                                "regret_stored >= 0.10 / judged",
+                                "the rest of the flagged labels have the same honest win rate (HP tiebreak) "
+                                "or lose under 10 points"), lo, hi)
+
         def diff_stat(c):
             lo, hi = S.wilson(c["diff"], c["judged"])
             return S.stat(c["diff"] / c["judged"], c["judged"], "fraction",
@@ -130,6 +152,7 @@ class SolverAudit(Adapter):
                                 "best minus that of the label)"))
 
         breakdowns.append(per_group("label significantly worse under the honest check", sw_stat))
+        breakdowns.append(per_group("label significantly worse AND loses >=10 win-rate points", big_stat))
         breakdowns.append(per_group("honest best differs from the stored label", diff_stat))
         breakdowns.append(per_group("mean honest regret of the label (win-rate points)", regret_stat))
         cases = []
@@ -149,9 +172,9 @@ class SolverAudit(Adapter):
                 if differs:
                     tags.append("label differs from honest best")
                 if sw:
-                    tags.append("significantly worse")
+                    tags += ["significantly worse", severity(rec)]
                 title = (f"{sid} seed {seed}, decision {r['index'] + 1}: label {render(label)}, honest best "
-                         f"{render(best)}" + (" (label significantly worse)" if sw else
+                         f"{render(best)}" + (f" (label significantly worse: {severity(rec)})" if sw else
                                               " (label differs, not significantly worse)" if differs else
                                               " (they agree)"))
                 lab = {"outcome": render(label), "ok": not sw, "steps": 1, "bad_steps": int(sw),

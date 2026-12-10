@@ -64,7 +64,7 @@ function Side({ t, idx, label }: { t: Timeline; idx: number | null; label: strin
             </div>
           </div>
           {step.state.kind === "battle" ? <BattlePanel st={step.state} /> : (
-            <div className="small">At <b>{step.state.map_name}</b> ({step.state.x}, {step.state.y}); target {step.state.target ?? "none"}; quest {Math.round((step.state.quest_progress ?? 0) * 100)}%.</div>
+            <div className="small">After this step: at <b>{step.state.map_name}</b> ({step.state.x}, {step.state.y}); target {step.state.target ?? "none"}; quest {Math.round((step.state.quest_progress ?? 0) * 100)}%.</div>
           )}
           <div><div className="label-row" style={{ marginTop: 0 }}><span>What happened</span></div><HappenedBody step={step} /></div>
           <div><div className="label-row" style={{ marginTop: 0 }}><span>Reference</span></div><ReferencePanel step={step} debug={false} /></div>
