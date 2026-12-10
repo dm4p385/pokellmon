@@ -255,7 +255,10 @@ def score(point: dict, reply: str, arm: str = "") -> dict:
 
 def qwen(prompt: str, role: str, thinking: bool,
          model: str = "Qwen/Qwen3.5-9B") -> str:
-    url = (SERVING / "model_url_modal").read_text().strip()
+    # EVAL_QWEN_URL points the arm at another server (the Kaggle tunnel);
+    # say which backend served a run, as TP and GPU change fp16 outputs.
+    url = (os.environ.get("EVAL_QWEN_URL")
+           or (SERVING / "model_url_modal").read_text()).strip()
     key = (SERVING / "kaggle_boot" / "pilot_api_key").read_text().strip()
     limit = (THINK_TOKENS if thinking else 400 if role == "planner" else 64)
     body = {"model": model,
