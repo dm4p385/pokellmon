@@ -458,3 +458,28 @@ failure modes that SFT should fix:
 One caveat for the write-up: the "door exhausted" refusal is a guard against
 loops that can also block a correct move. In Qwen's E3 v4 runs, it refused
 the oracle's best door 23 times. It applies to every arm alike.
+
+## Run write-ups by SubQ (2026-12-11)
+
+`explorer/writeups.py` writes a review of every run.
+- **Facts from code:** it builds a digest from the verified replay: the quest
+  chain, every decision against the oracle's best pick, refusals, battles and
+  map ping-pong.
+- **Prose from SubQ:** SubQ writes the review from the digest, citing steps.
+- **Checks:** a cited step that isn't in the run, or a tag outside the list,
+  is sent back once.
+
+On Qwen's 900004 run, the first write-up named the same root causes as the
+manual analysis, with no bad citations. The prose is still a model's: in
+SubQ's 900004 write-up it tagged "never-found-key-person" for a run that did
+find REKEL. The page header says to check cited steps.
+
+They have already surfaced one harness message bug.
+- **Where:** `fight(1): error: move slot 1 did not consume PP` appears in 5 of
+  the first 25 SubQ E3 digests.
+- **What happens:** the lead fainted before it could move, and the game asked
+  "Use next POKéMON?". `tools.fight` reports an error only because the next
+  screen is that yes/no box, not the party menu.
+- **Effect:** only the battle history text. The solver plays these battles,
+  so planner decisions are unaffected. Not changed, because a fix would alter
+  prompts already in the data.
