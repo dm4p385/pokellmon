@@ -1,0 +1,35 @@
+E2 replay sample: 30 points, one per seed (random.Random(0)),
+worldgen version 1, 2026-12-10
+
+seed 900010 point 900010:0: prompt identical (2663 chars replayed, 2663 stored) in 0.1 s
+seed 900028 point 900028:3: prompt identical (2914 chars replayed, 2914 stored) in 0.4 s
+seed 900045 point 900045:1: prompt identical (2889 chars replayed, 2889 stored) in 1.1 s
+seed 900067 point 900067:0: prompt identical (3016 chars replayed, 3016 stored) in 0.0 s
+seed 900079 point 900079:2: prompt identical (2907 chars replayed, 2907 stored) in 1.8 s
+seed 900081 point 900081:3: prompt identical (2912 chars replayed, 2912 stored) in 3.4 s
+seed 900088 point 900088:0: prompt identical (2741 chars replayed, 2741 stored) in 0.0 s
+seed 900095 point 900095:3: prompt identical (2932 chars replayed, 2932 stored) in 2.6 s
+seed 900110 point 900110:0: prompt identical (2700 chars replayed, 2700 stored) in 0.0 s
+seed 900120 point 900120:1: prompt identical (2955 chars replayed, 2955 stored) in 0.0 s
+seed 900126 point 900126:0: prompt identical (2687 chars replayed, 2687 stored) in 2.1 s
+seed 900130 point 900130:3: prompt identical (2926 chars replayed, 2926 stored) in 1.0 s
+seed 900145 point 900145:3: prompt identical (2976 chars replayed, 2976 stored) in 4.1 s
+seed 900147 point 900147:1: prompt identical (3010 chars replayed, 3010 stored) in 0.5 s
+seed 900152 point 900152:1: prompt identical (2790 chars replayed, 2790 stored) in 11.0 s
+seed 900154 point 900154:1: prompt identical (2833 chars replayed, 2833 stored) in 4.7 s
+seed 900162 point 900162:0: prompt identical (2983 chars replayed, 2983 stored) in 0.0 s
+seed 900175 point 900175:1: prompt identical (2931 chars replayed, 2931 stored) in 0.2 s
+seed 900188 point 900188:1: prompt identical (2757 chars replayed, 2757 stored) in 1.0 s
+seed 900230 point 900230:1: prompt identical (2778 chars replayed, 2778 stored) in 0.1 s
+seed 900231 point 900231:2: prompt identical (2908 chars replayed, 2908 stored) in 0.0 s
+seed 900239 point 900239:1: prompt identical (2779 chars replayed, 2779 stored) in 18.0 s
+seed 900246 point 900246:3: prompt identical (3107 chars replayed, 3107 stored) in 6.0 s
+seed 900256 point 900256:1: prompt identical (2991 chars replayed, 2991 stored) in 3.5 s
+seed 900260 point 900260:1: prompt identical (2941 chars replayed, 2941 stored) in 0.0 s
+seed 900271 point 900271:0: prompt identical (2941 chars replayed, 2941 stored) in 0.0 s
+seed 900272 point 900272:1: prompt identical (2910 chars replayed, 2910 stored) in 7.1 s
+seed 900274 point 900274:1: prompt identical (2881 chars replayed, 2881 stored) in 0.4 s
+seed 900278 point 900278:3: prompt identical (2925 chars replayed, 2925 stored) in 0.7 s
+seed 900283 point 900283:0: prompt identical (2769 chars replayed, 2769 stored) in 1.5 s
+
+30/30 prompts identical, 71.4 s total, FAILURES: 0

@@ -1,7 +1,8 @@
 """Adapter registry. Each module exports ``adapters() -> list[Adapter]``.
 
-battle.py: e5, e5h, sft_battle_solver, sft_battle_solver_hard (and audits)
+battle.py: e5, e5h, e2, sft_battle_solver, sft_battle_solver_hard (and audits)
 world.py:  e3, e7, sft_planner_*, sft_executor_*
+mix.py:    sft_mix_v2, sft_mix_v1 (the SFT training mixes)
 """
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import traceback
 
 from .base import Adapter, NotFound  # noqa: F401
 
-MODULES = ("battle", "world", "audit")
+MODULES = ("battle", "world", "audit", "mix")
 
 
 def load() -> dict[str, Adapter]:

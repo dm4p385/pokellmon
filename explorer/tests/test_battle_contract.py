@@ -21,6 +21,7 @@ TYPES_TS = paths.ROOT / "explorer" / "web" / "src" / "types.ts"
 # -- a small TypeScript type parser ---------------------------------------------------------------
 
 def tokenize(text: str) -> list[str]:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     text = re.sub(r"//[^\n]*", "", text)
     return re.findall(r'"[^"]*"|[A-Za-z_][A-Za-z_0-9]*|[0-9]+|\[\]|[{}<>()\[\]:;,?|=]', text)
 

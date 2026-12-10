@@ -15,6 +15,7 @@ TYPES = Path(__file__).resolve().parents[1] / "web" / "src" / "types.ts"
 
 
 def strip_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     return re.sub(r"//[^\n]*", "", text)
 
 
