@@ -222,6 +222,24 @@ def selection_case(seeds=(6000, 6001, 6002)) -> tuple[bool, str]:
     return ok, "; ".join(details)
 
 
+def replay_version_case() -> tuple[bool, str]:
+    """A reply outside the stored candidates is replayed on the record's own
+    world version (E7 v4 900100-00: go_to("N1") on a v1 world crashed)."""
+    asked = []
+    real = base.replay
+    base.replay = lambda *args, **kwargs: (asked.append(
+        kwargs.get("worldgen_version")), {"reason": "stub"})[1]
+    try:
+        for version in (2, None):
+            record = {"seed": 900100, "snapshot": "unused", "candidates": {}}
+            if version is not None:
+                record["worldgen_version"] = version
+            base.evaluate_reply(record, 'go_to("N1")')
+    finally:
+        base.replay = real
+    return asked == [2, 1], f"versions replayed {asked}, expected [2, 1]"
+
+
 def main() -> int:
     ok = True
     print("progress_rule:")
@@ -247,6 +265,9 @@ def main() -> int:
     good, detail = seed_guard_case()
     ok &= good
     print(f"{'PASS' if good else 'FAIL'} eval_seed_guard: {detail}")
+    good, detail = replay_version_case()
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} replay_version: {detail}")
     print("ALL PASS" if ok else "SOME FAIL")
     return 0 if ok else 1
 
