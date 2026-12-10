@@ -25,13 +25,19 @@ import gen_sft_executor as gse  # noqa: E402
 from pokellmon.sim.worldgen import register, unregister  # noqa: E402
 
 ARM_LABEL = {"qwen": "Qwen 3.5 9B (prompted)", "subq": "SubQ (teacher)",
+             "subq_http": "SubQ (teacher, HTTP)",
+             "qwen_sft": "Qwen 3.5 9B (fine-tuned)",
              "scripted": "Scripted executor", "random": "Random valid call"}
-ARM_ROLE = {"qwen": "model", "subq": "teacher", "scripted": "reference",
-            "random": "baseline"}
+ARM_ROLE = {"qwen": "model", "subq": "teacher", "subq_http": "teacher",
+            "qwen_sft": "model", "scripted": "reference", "random": "baseline"}
 ARM_GLOSS = {
     "qwen": "Qwen 3.5 9B as the executor, thinking off: it reads the prompt "
             "and answers with one tool call.",
     "subq": "The teacher LLM (SubQ) as the executor, answering the same prompt.",
+    "subq_http": "The teacher LLM (SubQ) as the executor, one raw HTTP request "
+                 "per prompt (the transport the final training data used).",
+    "qwen_sft": "Qwen 3.5 9B with the SFT LoRA adapter, same server, template "
+                "and sampling as the prompted arm.",
     "scripted": "The scripted executor: the code that carried the plan out when "
                 "the data was generated; its own call at this moment.",
     "random": "A uniformly random call from those the harness would accept here.",
@@ -63,15 +69,21 @@ class ExecutorPoints(Adapter):
     @classmethod
     def make_all(cls) -> list["ExecutorPoints"]:
         s = paths.STATES
-        out = [cls({
-            "sid": "e7", "title": "Executor decisions (E7)", "group": "eval",
-            "question": "Given a target, does the model make the right next tool call?",
-            "layout": "e7", "root": s / "eval" / "executor_v3b",
-            "prompts": s / "eval" / "executor_v3b" / "prompts",
-            "snap": s / "eval" / "executor_v3b" / "snap",
-            "results": s / "eval" / "executor_v3b" / "results",
-            "arms": ["qwen", "subq", "scripted", "random"], "version": 1})]
-        for v, ver in (("v3", 2), ("v2", 1), ("v1", 1)):
+        out = []
+        for sid, folder, arms, title, ver in (
+                ("e7", "executor_v5", ["qwen", "qwen_sft", "subq_http", "scripted", "random"],
+                 "Executor decisions (E7, final harness)", 2),
+                ("e7_v3b", "executor_v3b", ["qwen", "subq", "scripted", "random"],
+                 "Executor decisions (E7 v3b, before the target fixes)", 1)):
+            out.append(cls({
+                "sid": sid, "title": title, "group": "eval",
+                "question": "Given a target, does the model make the right next tool call?",
+                "layout": "e7", "root": s / "eval" / folder,
+                "prompts": s / "eval" / folder / "prompts",
+                "snap": s / "eval" / folder / "snap",
+                "results": s / "eval" / folder / "results",
+                "arms": arms, "version": ver}))
+        for v, ver in (("v4", 2), ("v3", 2), ("v2", 1), ("v1", 1)):
             out.append(cls({
                 "sid": f"sft_executor_{v}",
                 "title": f"Executor training prompts ({v}, scripted vs SubQ labels)",

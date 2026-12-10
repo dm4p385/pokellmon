@@ -22,6 +22,7 @@
   --unknown-soft: #e8ebef;
 
   --arm-model: #2456c9;
+  --arm-sft: #0f8a6a;
   --arm-teacher: #8446c9;
   --arm-ref: #15202b;
   --arm-base: #6f7b88;
@@ -66,6 +67,7 @@
     --unknown: #8b97a4;
     --unknown-soft: #232c35;
     --arm-model: #7fa6ff;
+    --arm-sft: #4fd1a8;
     --arm-teacher: #b48cf0;
     --arm-ref: #e7ecf2;
     --arm-base: #8b97a4;
@@ -99,6 +101,7 @@
   --unknown: #8b97a4;
   --unknown-soft: #232c35;
   --arm-model: #7fa6ff;
+  --arm-sft: #4fd1a8;
   --arm-teacher: #b48cf0;
   --arm-ref: #e7ecf2;
   --arm-base: #8b97a4;

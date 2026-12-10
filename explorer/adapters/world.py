@@ -72,7 +72,7 @@ def sft_planner_explain(label: str, teacher: str, note: str):
 def adapters() -> list:
     out = []
     for sid, folder, arms, title in (
-        ("e3", "episodes_v6", ("oracle", "explorer", "random", "qwen", "subq_http"),
+        ("e3", "episodes_v6", ("oracle", "explorer", "random", "qwen", "qwen_sft", "subq_http"),
          "Planner episodes (E3, final harness)"),
         ("e3_v4", "episodes_v4", ("oracle", "explorer", "random", "qwen", "subq"),
          "Planner episodes (E3 v4, before the target fixes)"),

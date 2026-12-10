@@ -88,7 +88,7 @@ class Numbers(unittest.TestCase):
 
     # -- E7 -------------------------------------------------------------------
     def test_e7_equal_report(self):
-        adapter = self.adapters["e7"]
+        adapter = self.adapters["e7_v3b"]
         root = STATES / "eval" / "executor_v3b"
         ex.PROMPTS = root / "prompts"
         ex.RESULTS = root / "results"
@@ -122,7 +122,7 @@ class Numbers(unittest.TestCase):
                 self.assertEqual(stat["n"], int(m.group(4)))
 
     def test_e7_paired_counts_and_ci_use_the_report_bootstrap(self):
-        adapter = self.adapters["e7"]
+        adapter = self.adapters["e7_v3b"]
         adapter._load()
         page = adapter.page()
         for c in page["comparisons"]:

@@ -15,7 +15,7 @@ from explorer.server import ADAPTERS, route
 from explorer.tests import tscheck
 from explorer.tests.tscheck import Checker
 
-SIDS = ("e6", "e1", "e4")
+SIDS = ("e6", "e6_v1", "e1", "e4")
 
 
 class Contract(unittest.TestCase):
@@ -53,8 +53,8 @@ class Contract(unittest.TestCase):
                                   f"{sid}/{case}")
 
     def test_timelines(self):
-        picks = (("e6", "oaks_lab_plain_off0", "qwen"),
-                 ("e6", "oaks_lab_masked_off0", "qwen"),
+        picks = (("e6_v1", "oaks_lab_plain_off0", "qwen"),
+                 ("e6_v1", "oaks_lab_masked_off0", "qwen"),
                  ("e1", "deepseek_flash_v031_newgame_seed1:163", "subq"),
                  ("e1", "deepseek_flash_v031_newgame_seed1:189", "qwen"),
                  ("e4", "deepseek_flash_v030_seed1:141", "qwen-masked"),

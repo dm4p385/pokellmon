@@ -44,6 +44,13 @@ LOCAL_MODEL = "/kaggle/input/pokellmon-qwen35-4b"
 MODEL_SOURCE = os.environ.get("POKELLMON_MODEL_SOURCE", "hf").strip().lower()
 MODEL_PATH_OVERRIDE = os.environ.get("POKELLMON_MODEL_PATH", "").strip()
 PORT = 8000
+# A fine-tuned LoRA adapter (PEFT format, train/sft_lora.py) attached as a
+# Kaggle dataset is found by its adapter_config.json and served next to the
+# base model as LORA_NAME (the eval arm qwen_sft asks for that name). The
+# base model keeps its own name, so the qwen arm runs on the same server.
+LORA_PATH_OVERRIDE = os.environ.get("POKELLMON_LORA_PATH", "").strip()
+LORA_NAME = os.environ.get("POKELLMON_LORA_NAME", "pokellmon-sft")
+LORA_MAX_RANK = os.environ.get("POKELLMON_LORA_RANK", "16")
 SERVE_SECONDS = 3 * 60 * 60
 WORK = "/kaggle/working"
 HF_CACHE = os.path.join(WORK, "hf-cache")
@@ -82,6 +89,21 @@ def find_local_model() -> str:
                     and "model.safetensors.index.json" in files):
                 return root
             if root.count(os.sep) > 5:
+                dirs[:] = []
+    except OSError:
+        pass
+    return ""
+
+
+def find_lora() -> str:
+    """The attached adapter folder, or "" (then no LoRA is served)."""
+    if LORA_PATH_OVERRIDE:
+        return LORA_PATH_OVERRIDE
+    try:
+        for root, dirs, files in os.walk("/kaggle/input"):
+            if "adapter_config.json" in files:
+                return root
+            if root.count(os.sep) > 6:
                 dirs[:] = []
     except OSError:
         pass
@@ -189,6 +211,14 @@ def main() -> int:
            "--max-model-len", "8192", "--gpu-memory-utilization", "0.90"]
     if gpu_count >= 2:
         cmd += ["--tensor-parallel-size", "2"]
+    lora = find_lora()
+    if lora:
+        log("LoRA adapter:", lora, "served as", LORA_NAME)
+        cmd += ["--enable-lora", "--max-loras", "1",
+                "--max-lora-rank", LORA_MAX_RANK,
+                "--lora-modules", f"{LORA_NAME}={lora}"]
+    else:
+        log("no LoRA adapter attached")
     # Text-only inference: do not profile or cache the vision encoder.
     cmd += ["--limit-mm-per-prompt", '{"image": 0, "video": 0}']
     vllm_env = dict(os.environ)

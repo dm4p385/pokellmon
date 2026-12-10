@@ -2,7 +2,9 @@ import type { ArmRole, ArmSummary } from "../types";
 
 const KNOWN: Record<string, string> = {
   qwen: "var(--arm-model)",
+  qwen_sft: "var(--arm-sft)",
   subq: "var(--arm-teacher)",
+  subq_http: "var(--arm-teacher)",
   solver: "var(--arm-ref)",
   oracle: "var(--arm-ref)",
   label: "var(--arm-ref)",

@@ -38,7 +38,7 @@ def cell(values, digits: int = 2) -> str:
 class E6Numbers(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.adapter = next(a for a in adapters() if a.sid == "e6")
+        cls.adapter = next(a for a in adapters() if a.sid == "e6_v1")
         cls.page = cls.adapter.page()
         cls.arms = {a["id"]: a for a in cls.page["summary"]["arms"]}
         cls.text = capture(EF.report, ["qwen", "random", "subq"])

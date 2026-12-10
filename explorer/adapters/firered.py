@@ -160,8 +160,10 @@ START_LABEL = {"oaks_lab": "Oak's lab", "route1": "Route 1", "viridian": "Viridi
 
 
 class E6Episodes(FireRedSource):
-    sid = "e6"
-    title = "FireRed episodes (E6)"
+    sid = "e6_v1"
+    title = "FireRed episodes (E6 v1, before the target fixes)"
+    OUT = EF.OUT
+    PARTIAL = ("subq",)
     kind = "world"
     question = ("On the real game, how many new checkpoints does a model planner reach from a "
                 "save state in 40 decisions, compared with random planning?")
@@ -183,7 +185,7 @@ class E6Episodes(FireRedSource):
     def files(self) -> list[Path]:
         out = []
         for arm in self.ARMS:
-            out += sorted((EF.OUT / arm).glob("*.json"))
+            out += sorted((self.OUT / arm).glob("*.json"))
         return out
 
     def _load(self) -> dict:
@@ -191,7 +193,7 @@ class E6Episodes(FireRedSource):
         self._skipped = []
         for arm in self.ARMS:
             episodes = {}
-            for path in sorted((EF.OUT / arm).glob("*.json")):
+            for path in sorted((self.OUT / arm).glob("*.json")):
                 try:
                     record = json.loads(path.read_text())
                 except (OSError, ValueError):
@@ -215,7 +217,7 @@ class E6Episodes(FireRedSource):
 
     def _arm_stat(self, arm: str) -> dict | None:
         values = [EF.new_count(e) for e in self._scored(arm)]
-        source = ref(EF.OUT / arm, rows=f"{len(values)} scored episodes",
+        source = ref(self.OUT / arm, rows=f"{len(values)} scored episodes",
                      rule="mean new checkpoints per episode, 95% bootstrap CI "
                           "(10,000 resamples, seed 0; eval_fr_episodes.bootstrap_ci)",
                      note="episodes that failed with a provider error are dropped, as the report does")
@@ -279,7 +281,7 @@ class E6Episodes(FireRedSource):
     def comparisons(self) -> list[dict]:
         arms = self.load()["arms"]
         out = []
-        pairs = [("qwen", "random"), ("qwen", "subq"), ("random", "subq")]
+        pairs = [(a, b) for i, a in enumerate(self.ARMS) for b in self.ARMS[i + 1:]]
         for a, b in pairs:
             one, two = arms[a], arms[b]
             keys = sorted(set(one) & set(two))
@@ -298,7 +300,7 @@ class E6Episodes(FireRedSource):
                     "a": a, "b": b, "metric": metric_name, "n": len(keys),
                     "both": tie_pos, "only_a": ahead, "only_b": behind, "neither": tie_zero,
                     "diff": stat(value, len(keys), "count",
-                                 ref(EF.OUT, rows=f"{len(keys)} shared episodes",
+                                 ref(self.OUT, rows=f"{len(keys)} shared episodes",
                                      rule="paired bootstrap of the per-episode difference "
                                           "(10,000 resamples, seed 0; eval_fr_episodes.paired)"),
                                  lo, hi),
@@ -319,7 +321,7 @@ class E6Episodes(FireRedSource):
                 for arm in arms:
                     values = [EF.new_count(e) for e in self._scored(arm)
                               if e.get(by) == key]
-                    st = _stat(values, ref(EF.OUT / arm,
+                    st = _stat(values, ref(self.OUT / arm,
                                            rows=f"{len(values)} scored {by}={key} episodes",
                                            rule="mean new checkpoints, 95% bootstrap CI "
                                                 "(10,000 resamples, seed 0)"),
@@ -458,7 +460,7 @@ class E6Episodes(FireRedSource):
             "has an empty party.",
             "Checkpoints are the game's memory flags (docs/milestones.md), not a human's view.",
         ]
-        if arm == "subq":
+        if arm in self.PARTIAL:
             notes.append("The SubQ arm is partial and was still running when this was written: "
                          "more episodes may appear.")
         if episode.get("variant") == "masked":
@@ -477,6 +479,24 @@ class E6Episodes(FireRedSource):
 # =============================================================================
 # E1: FireRed battle decisions
 # =============================================================================
+
+class E6Final(E6Episodes):
+    """E6 on the final harness (target fixes on), FR_EPISODES_OUT=fr_episodes_v2."""
+    sid = "e6"
+    title = "FireRed episodes (E6, final harness)"
+    OUT = paths.STATES / "eval" / "fr_episodes_v2"
+    PARTIAL = ()
+    ARMS = ("qwen", "qwen_sft", "subq_http", "random")
+    LABEL = {"qwen": "Qwen 3.5 9B (prompted)", "qwen_sft": "Qwen 3.5 9B (fine-tuned)",
+             "random": "Random label", "subq_http": "SubQ (teacher, HTTP)"}
+    ROLE = {"qwen": "model", "qwen_sft": "model", "random": "baseline", "subq_http": "teacher"}
+    GLOSS = {
+        "qwen": "Qwen 3.5 9B as the planner, thinking off; the scripted executor carries out its targets.",
+        "qwen_sft": "Qwen 3.5 9B with the SFT LoRA adapter, same server and settings as the prompted arm.",
+        "random": "Picks uniformly among the CHECKLIST labels the harness would accept.",
+        "subq_http": "The teacher LLM (SubQ) as the planner, one raw HTTP request per decision.",
+    }
+
 
 class E1BattlePoints(FireRedSource):
     sid = "e1"
@@ -1076,4 +1096,4 @@ class E4PlannerPoints(FireRedSource):
 
 
 def adapters() -> list:
-    return [E6Episodes(), E1BattlePoints(), E4PlannerPoints()]
+    return [E6Final(), E6Episodes(), E1BattlePoints(), E4PlannerPoints()]

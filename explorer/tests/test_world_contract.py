@@ -76,10 +76,12 @@ class Contract(unittest.TestCase):
         self.check(sft, "CaseDetail", "case sft exec")
 
     def test_timelines(self):
-        for path in ("/api/timeline/e3/900004/qwen.json",
+        for path in ("/api/timeline/e3_v4/900004/qwen.json",
+                     "/api/timeline/e3/900004/subq_http.json",
                      "/api/timeline/e3/900004/oracle.json",
                      "/api/timeline/e7/900100-00/qwen.json",
-                     "/api/timeline/e7/900100-03/subq.json",
+                     "/api/timeline/e7/900100-03/subq_http.json",
+                     "/api/timeline/e7_v3b/900100-03/subq.json",
                      "/api/timeline/sft_executor_v3/9000-01/subq.json",
                      "/api/timeline/sft_executor_v3/9000-01/scripted.json"):
             tl = self.get(path)
