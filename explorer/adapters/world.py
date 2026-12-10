@@ -71,17 +71,24 @@ def sft_planner_explain(label: str, teacher: str, note: str):
 
 def adapters() -> list:
     out = []
-    ep = STATES / "eval" / "episodes_v4"
-    out.append(PlannerWorlds({
-        "sid": "e3", "title": "Planner episodes (E3)", "group": "eval",
-        "question": "Can a planner get further through a quest in a world it has never seen?",
-        "layout": "e3", "root": ep,
-        "arms": [{"id": a, "dir": a} for a in ("oracle", "explorer", "random", "qwen", "subq")],
-        "defaults": {"worldgen_version": 2, "first_stage_starter": True,
-                     "battle_name": "solver_fast"},
-        "explain": e3_explain}))
+    for sid, folder, arms, title in (
+        ("e3", "episodes_v6", ("oracle", "explorer", "random", "qwen", "subq_http"),
+         "Planner episodes (E3, final harness)"),
+        ("e3_v4", "episodes_v4", ("oracle", "explorer", "random", "qwen", "subq"),
+         "Planner episodes (E3 v4, before the target fixes)"),
+    ):
+        out.append(PlannerWorlds({
+            "sid": sid, "title": title, "group": "eval",
+            "question": "Can a planner get further through a quest in a world it has never seen?",
+            "layout": "e3", "root": STATES / "eval" / folder,
+            "arms": [{"id": a, "dir": a} for a in arms],
+            "defaults": {"worldgen_version": 2, "first_stage_starter": True,
+                         "battle_name": "solver_fast"},
+            "explain": e3_explain}))
     sft = STATES / "sft"
     for sid, folder, arm, title, version, fss, battle, note in (
+        ("sft_planner_subq_v4", "planner_subq_v4", "subq", "Planner training worlds (SubQ HTTP, v4, final harness)", 2, True, "solver_fast",
+         "Version 2 worlds, fast battle solver, target fixes on; battle calls are replayed from the logged ones."),
         ("sft_planner_subq_v3", "planner_subq_v3", "subq", "Planner training worlds (SubQ, v3)", 2, True, "solver_fast",
          "Version 2 worlds, fast battle solver."),
         ("sft_planner_subq_v2", "planner_subq_v2", "subq", "Planner training worlds (SubQ, v2)", 1, True, "rule_battle",

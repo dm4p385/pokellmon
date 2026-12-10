@@ -7,6 +7,7 @@ import { go, href } from "../lib/router";
 import { badSteps, decisionSteps } from "../lib/verdict";
 import { Await, copyText, Crumbs, Menu, Panel, Src } from "../components/common";
 import { Strips } from "../components/Strips";
+import { WriteupPanel } from "../components/Writeup";
 import { HappenedBody, HiddenBox, ModelBody, QuestBar, SetupView, WorldPanelBody, WorldPanelFor } from "../components/StepViews";
 import type { MapPaths } from "../components/WorldMap";
 import { checklistAt, parseChecklist } from "../lib/checklist";
@@ -229,6 +230,10 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
         )}
       </div>
 
+      {kind !== "battle" && (
+        <WriteupPanel sid={sid} caseId={c.case_id} arm={t.arm}
+          onStep={(i) => { const k = steps.findIndex((st) => st.i === i); if (k >= 0) seek(k); }} />
+      )}
       <div className="stage">
         <div className="controls">
           <button className="btn sm" onClick={() => seek(0)} disabled={n === 0} aria-label="First step">⏮</button>

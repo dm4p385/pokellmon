@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import os
 import re
 import shutil
 import tempfile
@@ -277,11 +278,25 @@ def uncapped_solver(base, enabled: bool):
         configs["fast"].update(saved)
 
 
+@contextlib.contextmanager
+def fixes_env(on: bool):
+    """POKELLMON_TARGET_FIXES as the run was recorded (sim_config reads it)."""
+    old = os.environ.get("POKELLMON_TARGET_FIXES")
+    os.environ["POKELLMON_TARGET_FIXES"] = "1" if on else "0"
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("POKELLMON_TARGET_FIXES", None)
+        else:
+            os.environ["POKELLMON_TARGET_FIXES"] = old
+
+
 def run_planner_world(seed: int, arm: str, *, replies: list[dict] | None,
                       worldgen_version: int, first_stage_starter: bool,
                       battle_name: str, max_decisions: int,
                       battle_log: list | None = None,
-                      uncapped: bool = False) -> dict:
+                      uncapped: bool = False, target_fixes: bool = False) -> dict:
     """Replay one world. Returns the collector's steps, the rows play_seed
     wrote (decisions with prompt and quest scores, then the world line) and
     the battle call log."""
@@ -292,7 +307,8 @@ def run_planner_world(seed: int, arm: str, *, replies: list[dict] | None,
         player = ex.replayed_battles(list(battle_log), base)
     else:
         player = ex.recorded_battles(base, log)
-    with REPLAY_LOCK, uncapped_solver(base, uncapped and not battle_log):
+    with REPLAY_LOCK, uncapped_solver(base, uncapped and not battle_log), \
+            fixes_env(target_fixes):
         original = gen.generate_world
         def patched(seed, battle_gates=False, **kw):
             return original(seed, battle_gates=battle_gates,

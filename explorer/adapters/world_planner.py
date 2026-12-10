@@ -477,6 +477,8 @@ class PlannerWorlds(Adapter):
         log_parts = (f"battlelog-{CV}", self.sid, str(seed), arm)
         stored = read_cached(log_parts)
         stored_log = list(stored["calls"]) if stored and stored.get("calls") else None
+        if stored_log is None and end.get("battle_calls"):
+            stored_log = list(end["battle_calls"])  # logged by the data run itself
         for attempt in range(2):
             attempts += 1
             # A verified earlier run's battle calls are fed back exactly, which
@@ -487,7 +489,8 @@ class PlannerWorlds(Adapter):
                 first_stage_starter=p["first_stage_starter"],
                 battle_name=p["battle_name"], max_decisions=max_decisions,
                 battle_log=list(stored_log) if stored_log and attempt == 0 else None,
-                uncapped=attempt == 0)
+                uncapped=attempt == 0,
+                target_fixes=bool(end.get("target_fixes")))
             verified = self.verify(entry, res)
             score = sum(c["ok"] for c in verified["checks"])
             if best is None or score > best[0]:

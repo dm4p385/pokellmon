@@ -72,6 +72,14 @@ def route(path: str):
     if head == "compare" and len(rest) == 4:
         a = adapter(rest[0])
         return compare(a, rest[1], rest[2], rest[3])
+    if head == "writeup" and len(rest) == 3:
+        sid, case, arm = rest
+        folder = paths.STATES / "writeups" / sid / arm
+        md, meta = folder / f"{case}.md", folder / f"{case}.json"
+        if "/" in sid + case + arm or ".." in sid + case + arm or not md.is_file():
+            raise NotFound(f"no write-up for {sid}/{case}/{arm}")
+        return {"markdown": md.read_text(),
+                "meta": json.loads(meta.read_text()) if meta.is_file() else {}}
     if head == "world" and len(rest) == 3:
         return adapter(rest[0]).world(int(rest[1]), int(rest[2]))
     raise NotFound(path)

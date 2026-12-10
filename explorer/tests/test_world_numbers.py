@@ -35,7 +35,7 @@ class Numbers(unittest.TestCase):
 
     # -- E3 -----------------------------------------------------------------
     def test_e3_arm_rows_equal_report(self):
-        adapter = self.adapters["e3"]
+        adapter = self.adapters["e3_v4"]
         folder = STATES / "eval" / "episodes_v4"
         summary = adapter.summary()
         checked = 0
@@ -52,7 +52,7 @@ class Numbers(unittest.TestCase):
         self.assertGreaterEqual(checked, 4)
 
     def test_e3_paired_equal_report(self):
-        adapter = self.adapters["e3"]
+        adapter = self.adapters["e3_v4"]
         folder = STATES / "eval" / "episodes_v4"
         loaded = {a["id"]: ee.load_arm(a["id"], folder)
                   for a in adapter.summary()["arms"]}
@@ -79,7 +79,7 @@ class Numbers(unittest.TestCase):
     def test_e3_documented_numbers(self):
         """docs/eval-v3.md Amendment 4: oracle 0.658 [0.599, 0.716], explorer
         0.356 [0.322, 0.391], random 0.194 [0.162, 0.227]."""
-        arms = {a["id"]: a for a in self.adapters["e3"].summary()["arms"]}
+        arms = {a["id"]: a for a in self.adapters["e3_v4"].summary()["arms"]}
         for name in ("oracle", "explorer", "random"):
             m = re.search(rf"{name} (\d\.\d{{3}}) \[(\d\.\d{{3}}), (\d\.\d{{3}})\]", DOC)
             self.assertIsNotNone(m, name)
