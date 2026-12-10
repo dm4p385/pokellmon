@@ -153,6 +153,11 @@ class RunConfig:
     # uses of one move in a battle ask the planner. Off: only decisions out of
     # battle count (E5 Amendment 5: a whole-battle eval must not end on it).
     battle_stall: bool = True
+    # On: the target bookkeeping fixes of 2026-12-10 (an area finished at
+    # step start once its tiles are seen; a door with no seen route says so
+    # instead of "did not fire"; repeated errors count only since the target
+    # was set). Off: the old behaviour, so recorded runs replay unchanged.
+    target_fixes: bool = False
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -235,6 +240,7 @@ class Runner:
         self.nav = Navigator(emu, self.world,
                              enforce_seen=policy.is_model,
                              hand_over=policy.is_model)
+        self.nav.report_no_route = self.config.target_fixes
         self.journal = Journal()
         self.initial_plan = (Plan.from_dict(initial_plan.to_dict())
                              if initial_plan is not None else None)
@@ -651,6 +657,19 @@ class Runner:
             self.world.update(before, step)
         self.new_tiles = (sum(len(tiles) for tiles in self.world.seen.values())
                           - seen_before)
+        target = self.target
+        if (self.config.target_fixes and target is not None
+                and target.kind == "region"
+                and target_done(target, before, self.world)):
+            # The area's last unseen tiles came into view on the last step,
+            # after its done check ran on the old seen tiles: finish it now,
+            # before the executor is asked to go to a label that is gone.
+            self.pending_triggers.append(self._finish_target(
+                "done", before,
+                Trigger("target done", f"target done: {target.label}",
+                        "target done", {"label": target.label})))
+            self.pending_trigger_step = self.pending_trigger_step or step
+            self.targets_since_progress += 1
         situation = before["situation"]
         if situation == "non_gameplay" and before["map_name"] == NEW_GAME:
             # Nothing on screen takes input: let it play out, ask no one.
@@ -1990,6 +2009,7 @@ class Runner:
                              "expiry_place": TARGET_EXPIRY_PLACE,
                              "history": TARGET_HISTORY},
             "harness_walks": self.config.harness_walks,
+            "target_fixes": self.config.target_fixes,
             "tools": {label: ([] if label == "free"
                               and self.config.harness_walks else list(names))
                       for label, names in TOOL_SETS.items()},

@@ -270,9 +270,16 @@ class ScriptedExecutor(LLMPolicy):
         if runner is None or not getattr(nav, "enforce_seen", False):
             return ""
         wanted = call.render()
+        # With target_fixes on, only calls made for the current target count:
+        # labels are numbered per map, so the town's go_to("D2") errors are
+        # not the house's D2 (eval_episodes_v4 subq 900000 step 50).
+        target = runner.target
+        since = (target.set_step if runner.config.target_fixes
+                 and target is not None else -1)
         results = [str(item.get("result") or "")
                    for item in getattr(runner, "recent_calls", [])
-                   if not item.get("auto") and item.get("call") == wanted]
+                   if not item.get("auto") and item.get("call") == wanted
+                   and item.get("step", 0) >= since]
         if len(results) < NAV_RETRY_LIMIT:
             return ""
         last = results[-NAV_RETRY_LIMIT:]
@@ -373,6 +380,7 @@ class SimRunner:
         self.harness.nav = SimNav(self.emu, self.harness.world,
                                   enforce_seen=self.policy.is_model,
                                   hand_over=self.policy.is_model)
+        self.harness.nav.report_no_route = self.harness.config.target_fixes
         if hasattr(self.policy, "runner"):
             self.policy.runner = self.harness
         self._thread: threading.Thread | None = None
