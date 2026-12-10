@@ -403,3 +403,58 @@ without `POKELLMON_TARGET_FIXES=1` and record it on each world.
 
 In a 10-world executor dry run, 40 prompts were labelled in 59 s: 7 from
 recorded replies and 33 over HTTP. No row was gated, and 38 of 40 were kept.
+
+## Case study: E3 v4 world 900004, Qwen 9B (2026-12-11)
+
+The run stopped at the decision cap with quest progress 0.2: it got the
+ANTIDOTE from GREJER (flag `g1`) but never reached `g0`. To get `g0` it had
+to talk to REKEL in the Todeafield Town house (door D2), who gives a MAREEP.
+That opens the road on Route 85 to Gushaw City and its gym.
+
+- **Step 23 (model error).** REKEL was on screen as N1, the oracle's best
+  pick. Qwen wrote "confirmed no new items or clues remain" and left by D2.
+- **Step 35 (harness: person forgotten).** On its second visit the player
+  stood at the door with REKEL off screen. People are listed only while
+  visible, and `last_points` keeps only the last render of each map, so
+  "Not done on other maps" lost "person N1" for good.
+- **Step 36 (harness: door exhausted).** Back in town, Qwen picked D2 again,
+  which was the oracle's best. The harness refused it ("D2 is exhausted"),
+  although the house still had an unread sign and the forgotten person.
+  `door_exhausted` does not check what is still undone inside.
+- **Steps 101-116 (edge confusion).** Qwen wanted Route 85, which is through
+  XW, but picked XE, which leads to Route 58. It did this eight times, until
+  the decision cap.
+  - The CHECKLIST shows edges as `XW edge crossed`, with no destination.
+  - The destination appears only on the exits line, as "left -> Route 85;
+    right -> Route 58".
+  - The model itself wrote "re-cross XE to Route 85" at step 76.
+  - It also invented targets such as `N1@Route 85`, copying the
+    `label@map` form that TARGET HISTORY prints.
+
+Across all 100 E3 v4 Qwen worlds (explorer replays):
+
+| Issue | Count |
+|---|---|
+| A person dropped from "Not done on other maps" without a talk | 73 events in 49 worlds |
+| "Door exhausted" refusals | 169 |
+| Refusals where the refused door was the oracle's best | 23 |
+| Edge picks whose reply names a different destination than the edge's (rough heuristic) | 39 of 217 |
+
+The current harness still behaves this way, but **SubQ solves the same
+world with it**. In E3 v6 (current harness), SubQ talked to the Route 85
+guard, went into the house, explored north, saw REKEL and talked to them
+(`g0`), then whited out on Route 58 in a battle. In its first 29 v6 worlds it
+had 0 first-reply "exhausted" refusals.
+
+Decision: no harness change. The prompt already holds what a careful player
+needs: the exits line names where each edge leads, and exploring the house
+shows REKEL again. Telling the model that a building is unfinished would be
+the harness solving the task (user's call, 2026-12-11). These are Qwen
+failure modes that SFT should fix:
+- leaving a person on screen without talking to them;
+- mixing up which edge leads where;
+- inventing `label@map` targets.
+
+One caveat for the write-up: the "door exhausted" refusal is a guard against
+loops that can also block a correct move. In Qwen's E3 v4 runs, it refused
+the oracle's best door 23 times. It applies to every arm alike.
