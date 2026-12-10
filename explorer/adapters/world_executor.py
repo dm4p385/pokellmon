@@ -56,6 +56,8 @@ class ExecutorPoints(Adapter):
         self.worlds: dict[int, dict] = {}
         self._summary = None
         self._page = None
+        self._point_index: dict[tuple, str] = {}
+        self._point_index_sig = None
 
     # -- registry --------------------------------------------------------------
     @classmethod
@@ -155,6 +157,20 @@ class ExecutorPoints(Adapter):
 
     def snapshot_stem(self, row: dict) -> Path:
         return self.cfg["snap"] / row["id"]
+
+    def find_point(self, seed: int, step: int, prompt: str) -> str | None:
+        """The point id for a (seed, harness step, exact prompt) triple.
+
+        This is the join the SFT mix uses (its meta row names the world seed and
+        step, not the point id). The prompt must match exactly so two prompts of
+        one world at the same step are never confused.
+        """
+        self._load()
+        if self._point_index_sig != self._loaded_sig:
+            self._point_index = {(row["seed"], row.get("step"), row["prompt"]): pid
+                                 for pid, row in self.points.items()}
+            self._point_index_sig = self._loaded_sig
+        return self._point_index.get((seed, step, prompt))
 
     # -- per-arm outcome ----------------------------------------------------------------
     @staticmethod
