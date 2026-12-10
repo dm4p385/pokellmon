@@ -230,7 +230,7 @@ prompt ever shows the battle log. Fix site: `src/pokellmon/sim/battle.py`.
 Explorer frontend on real data (2026-12-10): every breakdown cell that counts
 cases opens the case table filtered to that row and arm, and
 `explorer/web/scripts/click.mjs` checks the table count against the cell for
-all 195 such cells on e3, e5, e7, sft_planner_subq_v3, sft_executor_v1/v3 and
+all 218 such cells on e3, e5, e7, sft_planner_subq_v3, sft_executor_v1/v3 and
 sft_battle_solver (0 mismatches). Breakdowns that count decisions or per-step
 rows (tool called, trigger, first rejection, label action) cannot be opened
 as a case list: the case table has no field for them. E3 oracle scores are
