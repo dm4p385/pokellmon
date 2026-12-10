@@ -395,7 +395,12 @@ def main() -> int:
     work = scratch / "export" / args.battle_dir.name
     run_export("gen_sft_battle.py", "export-solver", args.battle_dir, work,
                "SFT_BATTLE_SOLVER_DIR", ("scenarios",), args.reuse_export)
-    rows += battle_examples(args.battle_dir, work, args.battle_set)
+    battle = battle_examples(args.battle_dir, work, args.battle_set)
+    drops = {tuple(row) for row in json.loads(
+        (ROOT / "spike/battle_label_drops.json").read_text())["rows"]}
+    label_drops = [row for row in battle
+                   if (row["origin"], row["seed"], row["step"]) in drops]
+    rows += [row for row in battle if row not in label_drops]
     origins.append(("battle", args.battle_dir))
     for executor_dir in executor_dirs:
         work = scratch / "export" / executor_dir.name
@@ -405,6 +410,11 @@ def main() -> int:
         origins.append(("executor", executor_dir))
 
     available = Counter(row["source"] for row in rows)
+    empty = [f"{source} {folder}" for source, folder in origins
+             if not any(row["source"] == source for row in rows)]
+    if empty:
+        # A wrong path once wrote an empty mix without a word.
+        raise SystemExit("no examples from: " + "; ".join(empty))
     rows, duplicates = dedupe(rows)
     after_dedupe = Counter(row["source"] for row in rows)
     caps = {"planner": args.planner_cap, "battle": args.battle_cap,
@@ -480,6 +490,8 @@ def main() -> int:
             f"{share:6.1%}")
     lines += [f"{'total':9} {sum(available.values()):8} {len(rows):8} "
               f"{len(rows):8} {len(train):7} {len(val):4} {1.0:6.1%}", ""]
+    lines += [f"battle labels dropped (spike/battle_label_drops.json, "
+              f"lose >= 10 honest win-rate points): {len(label_drops)}", ""]
     if duplicates:
         lines.append("dropped exact duplicates:")
         lines += [f"  {key}: {count}" for key, count in
