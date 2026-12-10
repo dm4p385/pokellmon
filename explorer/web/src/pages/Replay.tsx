@@ -7,9 +7,9 @@ import { go, href } from "../lib/router";
 import { badSteps, decisionSteps } from "../lib/verdict";
 import { Await, copyText, Crumbs, Menu, Panel, Src } from "../components/common";
 import { Strips } from "../components/Strips";
-import { HappenedBody, HiddenBox, ModelBody, QuestBar, SetupView, WorldPanelFor } from "../components/StepViews";
+import { HappenedBody, HiddenBox, ModelBody, QuestBar, SetupView, WorldPanelBody, WorldPanelFor } from "../components/StepViews";
 import type { MapPaths } from "../components/WorldMap";
-import { checklistAt } from "../lib/checklist";
+import { checklistAt, parseChecklist } from "../lib/checklist";
 import { ReferencePanel } from "../components/ReferencePanel";
 import { useSourceTitle } from "./hooks";
 
@@ -64,10 +64,21 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
     return () => { live = false; };
   }, [wp]);
 
+  // a decision whose step changed map (its executor call went through a door or edge): by default the map shows
+  // where the arm was when it chose (the previous step's end state and this prompt's CHECKLIST), not where the
+  // step ended; a toggle shows the end
+  const [mapView, setMapView] = useState<"chose" | "after">("chose");
+  const before = useMemo(() => {
+    if (!cur || !cur.decision || n === 0 || cur.state.kind !== "world") return null;
+    const prev = steps[n - 1]?.state;
+    return prev && prev.kind === "world" && prev.map !== cur.state.map ? prev : null;
+  }, [steps, n, cur]);
+  const showBefore = before !== null && mapView === "chose";
+
   const paths = useMemo<MapPaths>(() => {
     const out: MapPaths = { past: [], recent: [], future: [] };
     if (!cur || cur.state.kind !== "world") return out;
-    const map = cur.state.map;
+    const map = showBefore && before ? before.map : cur.state.map;
     for (const s of steps) {
       if (s.i === n || s.state.kind !== "world" || s.state.map !== map || s.state.path.length < 2) continue;
       if (s.i > n) out.future.push(s.state.path);
@@ -77,7 +88,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
       }
     }
     return out;
-  }, [steps, n, cur]);
+  }, [steps, n, cur, showBefore, before]);
   const checklist = useMemo(() => checklistAt(steps, n), [steps, n]);
   // a step that changed map: say which map it started on (the prompt shows that one, the map panel the new one)
   const startedOn = useMemo(() => {
@@ -236,9 +247,17 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
 
       <div className="grid2">
         <div className="col">
-          <Panel title={kind === "battle" ? "WORLD · the battle" : `WORLD · ${cur.state.kind === "world" ? cur.state.map_name : ""}`}
-            right={<span className="muted small">{kindWord} at {cur.t_label}</span>}>
-            <WorldPanelFor step={cur} world={world} paths={paths} checklist={checklist.items} checklistFrom={checklist.from} startedOn={startedOn} />
+          <Panel title={kind === "battle" ? "WORLD · the battle" : `WORLD · ${showBefore && before ? before.map_name : cur.state.kind === "world" ? cur.state.map_name : ""}`}
+            right={before ? (
+              <span className="seg small" role="group" aria-label="Map shown">
+                <button className="btn sm" aria-pressed={mapView === "chose"} onClick={() => setMapView("chose")}>When it chose</button>
+                <button className="btn sm" aria-pressed={mapView === "after"} onClick={() => setMapView("after")}>After the step</button>
+              </span>
+            ) : <span className="muted small">{kindWord} at {cur.t_label}</span>}>
+            {showBefore && before
+              ? <WorldPanelBody st={{ ...before, path: [] }} world={world} paths={paths} checklist={parseChecklist(cur.seen.prompt)} checklistFrom={n}
+                  target={/"([^"]+)"/.exec(cur.reply.parsed ?? "")?.[1] ?? null} startedOn={null} when="chose" />
+              : <WorldPanelFor step={cur} world={world} paths={paths} checklist={checklist.items} checklistFrom={checklist.from} startedOn={startedOn} />}
           </Panel>
           <Panel title="WHAT HAPPENED"><HappenedBody step={cur} /></Panel>
           <Panel title="REFERENCE" right={cur.judgement ? <span className="muted small">{cur.judgement.kind === "solver" ? "solver" : cur.judgement.kind === "oracle" ? "oracle" : "harness check"}</span> : undefined}>

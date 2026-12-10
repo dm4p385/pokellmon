@@ -31,14 +31,15 @@ function BattleSetupView({ s }: { s: BattleSetup }) {
   );
 }
 
-export function WorldPanelBody({ st, world, paths, checklist, checklistFrom, target, startedOn }: { target: string | null; startedOn: string | null; st: WorldState; world: WorldData | null | "error"; paths: MapPaths; checklist: CheckItem[]; checklistFrom: number | null }) {
-  const start = st.path.length > 1 ? st.path[0] : null;
+export function WorldPanelBody({ st, world, paths, checklist, checklistFrom, target, startedOn, when = "after" }: { target: string | null; startedOn: string | null; st: WorldState; world: WorldData | null | "error"; paths: MapPaths; checklist: CheckItem[]; checklistFrom: number | null; when?: "chose" | "after" }) {
+  const start = when === "after" && st.path.length > 1 ? st.path[0] : null;
   return (
     <div>
       <dl className="kv" style={{ marginBottom: 10 }}>
-        <dt>Where</dt><dd><b>{st.map_name}</b> at ({st.x}, {st.y}){st.facing ? `, facing ${st.facing}` : ""}, after this step{startedOn ? <span className="muted"> (the step started on {startedOn} and ended here)</span> : null}{start ? <span className="muted"> (it started at ({start[0]}, {start[1]}), the position the prompt shows)</span> : null}</dd>
+        <dt>Where</dt><dd><b>{st.map_name}</b> at ({st.x}, {st.y}){st.facing ? `, facing ${st.facing}` : ""}{when === "chose" ? ", when it chose (the position and CHECKLIST of the prompt)" : ", after this step"}{startedOn ? <span className="muted"> (the step started on {startedOn} and ended here)</span> : null}{start ? <span className="muted"> (it started at ({start[0]}, {start[1]}), the position the prompt shows)</span> : null}</dd>
         {st.situation && <><dt>Situation</dt><dd><Term k="situation">{st.situation.replace(/_/g, " ")}</Term></dd></>}
-        {st.target && <><dt>Target</dt><dd>{st.target}</dd></>}
+        {when === "after" && st.target && <><dt>Target</dt><dd>{st.target}</dd></>}
+        {when === "chose" && target && <><dt>Chose</dt><dd>{target}</dd></>}
         {st.quest_progress != null && <><dt>Quest</dt><dd>{pct(st.quest_progress)} of the steps done{st.flags.length ? `: ${st.flags.join(", ")}` : ""}</dd></>}
         {st.party.length > 0 && <><dt>Party</dt><dd>{st.party.map((m) => `${m.species} Lv${m.level} ${m.hp}/${m.max_hp}`).join(", ")}</dd></>}
       </dl>
