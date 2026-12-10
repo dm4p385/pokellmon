@@ -172,7 +172,7 @@ export function WorldMapView({ world, st, paths, checklist, checklistFrom, targe
             if (o.says) lines.push(`says: ${o.says}`);
             if (o.gives) lines.push(`gives: ${o.gives}`);
             if (o.asks) lines.push(`asks for: ${o.asks}`);
-            if (o.blocks) lines.push(`blocks: ${o.blocks}`);
+            if (o.blocks) lines.push(`blocks tile (${o.blocks[0]}, ${o.blocks[1]})`);
             return (
               <g key={`o${i}`}>
                 <title>{lines.join("\n")}</title>
