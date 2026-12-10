@@ -779,7 +779,10 @@ def evaluate_reply(record: dict, call_text: str) -> dict:
     """A parsed call's stored effect, or a replay when it was not sampled."""
     effect = record["candidates"].get(call_text)
     if effect is None:
-        effect = replay(record["seed"], Path(record["snapshot"]), call_text)
+        # The record's world version: a v2 set replayed on a v1 world scored
+        # the call on another map (E7 v4 900100-00 go_to("N1") crashed).
+        effect = replay(record["seed"], Path(record["snapshot"]), call_text,
+                        worldgen_version=record.get("worldgen_version", 1))
     return effect
 
 

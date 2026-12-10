@@ -205,6 +205,7 @@ class LLMPolicy(Policy):
                 failed=getattr(self, "failed_targets", set()),
                 done=getattr(self, "done_labels", {}),
                 exhausted=getattr(self, "exhausted_targets", {}),
+                call_line_hint=getattr(self, "call_line_hint", False),
                 **context)
 
         result, error = parse(text)

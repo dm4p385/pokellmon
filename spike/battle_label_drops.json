@@ -1,0 +1,15 @@
+{
+  "why": "Battle labels the honest open-loop check calls significantly worse AND that lose >= 10 honest win-rate points (explorer solver_audit, severity 'loses >=10 win-rate points', 2026-12-10). Dropped from every SFT mix (user, 2026-12-11).",
+  "rows": [
+    ["battle_solver", 20005, 2], ["battle_solver", 20005, 3],
+    ["battle_solver", 20005, 4], ["battle_solver", 20005, 5],
+    ["battle_solver", 20022, 2], ["battle_solver", 20022, 6],
+    ["battle_solver", 20029, 0], ["battle_solver", 20029, 1],
+    ["battle_solver", 20029, 2], ["battle_solver", 20029, 3],
+    ["battle_solver", 20031, 3], ["battle_solver", 20095, 4],
+    ["battle_solver", 20098, 3],
+    ["battle_solver_hard", 30021, 4], ["battle_solver_hard", 30037, 3],
+    ["battle_solver_hard", 30051, 1], ["battle_solver_hard", 30051, 2],
+    ["battle_solver_hard", 30060, 4], ["battle_solver_hard", 30060, 6]
+  ]
+}

@@ -314,3 +314,92 @@ First findings from the explorer (2026-12-10):
   door (two "no known path" errors at (20, 3) for D5 at (23, 8)), but the
   oracle still stops: it does not explore toward a door it cannot reach.
   The oracle's 38 early stops will not fall until the oracle does that.
+
+## 2026-12-11: how much SFT data the target bugs touched (exact count)
+
+`spike/data_regen_count.py` replays every world behind SFT mix v2 with
+`target_fixes` off and on and compares each training prompt byte for byte.
+With the fixes off, 2,776 of 2,780 executor rows and all 234 planner rows
+reproduce exactly, so the replay is faithful.
+
+| Source | Rows | Same under the fixes | Changed | Worlds with a change |
+|---|---|---|---|---|
+| Planner (`planner_subq_v2`) | 234 | 47 | 187 (80%) | 30 of 30 |
+| Executor (`executor_subq_v1-v3`) | 2,780 | 680 | 2,096 (75%), 4 not reproduced | 1,043 of 1,260 |
+| Battle | 156 | not affected | 0 | - |
+
+A changed row is not one wrong line: the stale-area error early in an episode
+shifts the whole trajectory, so by the row's step the player is elsewhere with
+another target (executor 9144 step 47: Nailey Town (21, 3) target EW became
+(7, 2) target XN). Text invariants a generator should have refused: 78
+executor rows target an area missing from their own checklist; 1,307 executor
+and 104 planner prompts carry the stale-area error in their history.
+
+Also found on 2026-12-11: E7 `evaluate_reply` replayed replies outside the
+stored candidates on a version 1 world; the v4 set is version 2, so the 9B's
+first reply crashed (fixed in `fd8595c`). The old v3b set was version 1, so
+its scores stand. Executor SFT labelling passed the version and is unaffected.
+
+## 2026-12-11: four more harness bugs, found by making the oracle finish
+
+Each fix is behind `target_fixes` and checked off and on in
+`spike/target_fixes_check.py` (cases F-I).
+
+- Failure bans never reset. The planner is told a label "failed twice in this
+  map visit", but `FailureCounter.reset_map` was never called, so a ban
+  lasted the whole run. A door that failed only for want of a seen route also
+  stayed banned after the route came into view. Now counts reset on a map
+  change, and "no known path" or "no way to stand next to" failures are
+  lifted when new tiles are seen or a talk on the map is done.
+- A gate person who steps aside. In E3 world 900052, talking to the gym's
+  gate person opened the gate and the person left. The harness reported the
+  talk as "blocked: object gone", and the gym door it had blocked stayed
+  banned. Now that talk is done.
+- The planner asked mid-battle. A gym leader's talk is done once the battle
+  starts, so "target done" asked the planner at every battle step. The oracle
+  named the leader again each time: 1,432 of 1,453 planner calls in world
+  900080 came during battles, and 27 of 100 E3 oracle worlds hit the decision
+  cap. A model would lose about one call per battle. Now the trigger waits
+  for the battle to end.
+- The oracle's next step can be a person out of view when no unexplored area
+  is listed. Only what is on screen is listed, so nothing leads there. The
+  oracle now walks to the nearest sign it has not used yet. Doors are
+  excluded: one looped in and out of a Pokemon Center (seed 9002).
+
+E3 oracle progress, same 100 worlds: 0.688 at the start of the day, 0.797
+with the ban fix, 0.838 with the gate fix, and 0.864 [0.833, 0.893] with the
+battle fix. Badges went from 0.27 to 0.40, and decision-cap stops from 25 to
+1; no world stops stuck any more. The rest are mostly whiteouts (55), which
+are down to the battle player, not the planner.
+
+## 2026-12-11: SubQ over HTTP, and gates on the data
+
+The old SubQ path (`eval_decisions.opencode_reply`) started an `opencode
+run` process for every call: an agent session, a title call, and a hedged
+second process after a delay. Planner worlds took about an hour each (3,089
+to 4,174 s mean per world in `planner_subq_v1` to `v3`). `spike/subq_client.py`
+sends one request per call over a kept-alive connection to the opencode
+server's raw generate endpoint, with only our prompt. One call took 1.3 s,
+and 16 real mix prompts on 8 threads took 22.5 s of wall time (5.6 s mean per
+call), with no rate limits.
+
+A disk cache keyed by prompt hash makes reruns free. It is seeded with the
+7,460 recorded SubQ replies (`spike/subq_cache_seed.py`), so a regenerated
+world replays the recorded replies until the fixed harness first shows a
+different prompt. That is the "replay until divergence" plan with no
+separate replay code. Each reply records its transport.
+
+`spike/sft_gates.py` lists the bug text that reached training data:
+- stale-area errors;
+- an area target missing from its checklist;
+- "did not fire" and "object gone";
+- "Valid targets now: none";
+- runner exceptions.
+
+In mix v2, 1,303 of 2,656 executor rows and 102 of 226 planner rows hit a
+gate. Generators now skip a gated prompt without asking the teacher, and
+`build_sft_mix` refuses to write a mix with one. Data runs refuse to start
+without `POKELLMON_TARGET_FIXES=1` and record it on each world.
+
+In a 10-world executor dry run, 40 prompts were labelled in 59 s: 7 from
+recorded replies and 33 over HTTP. No row was gated, and 38 of 40 were kept.

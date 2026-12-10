@@ -27,6 +27,7 @@ battle tools, through ``SimEmu``).
 from __future__ import annotations
 
 import hashlib
+import os
 import queue
 import threading
 from pathlib import Path
@@ -207,11 +208,17 @@ class SimNav(Navigator):
 
 
 def sim_config(max_steps: int | None = 0) -> RunConfig:
-    """outcome_table.replay_config: the model's clock pauses while it thinks."""
+    """outcome_table.replay_config: the model's clock pauses while it thinks.
+
+    ``POKELLMON_TARGET_FIXES=1`` turns on ``RunConfig.target_fixes`` (off by
+    default, so recorded runs and datasets replay unchanged); an env switch
+    so the eval scripts' worker processes inherit it."""
     return RunConfig(policy_name="llm", max_steps=max_steps,
                      max_model_calls=10_000, max_tokens=10**9,
                      max_seconds=10**6, store_prompts=False,
-                     game_clock="pause", fps=60)
+                     game_clock="pause", fps=60,
+                     target_fixes=os.environ.get(
+                         "POKELLMON_TARGET_FIXES") == "1")
 
 
 class ScriptedExecutor(LLMPolicy):
@@ -518,6 +525,7 @@ class WorldPlanner(ScriptedExecutor):
     def __init__(self, game: SimGame) -> None:
         super().__init__("")
         self.game = game
+        self.signs_tried: dict = {}  # oracle_label's tried, per map
 
     def plan(self, obs):
         game = self.game
@@ -533,16 +541,90 @@ class WorldPlanner(ScriptedExecutor):
         # oracle that ignored it kept re-targeting one unreachable door to
         # the decision cap.
         blocked = set(getattr(self, "failed_targets", set()) or ())
-        allowed = {label: score for label, score in scores.items()
-                   if label not in blocked}
-        best = max(allowed.values(), default=stay)
-        if best <= stay:
+        runner = getattr(self, "runner", None)
+        label = oracle_label(points, scores, stay, blocked,
+                             bool(runner and runner.config.target_fixes),
+                             lambda: hidden_goals(game, points),
+                             self.signs_tried.setdefault(game.key, set()))
+        if not label:
             self.unresolved = STUCK
             raise StopIteration
-        self.label = min(label for label, score in allowed.items()
-                         if score == best)
+        self.label = label
         self.forced = False
         return super().plan(obs)
+
+
+def hidden_goals(game: SimGame, points: list[dict]) -> list[tuple[int, int]]:
+    """Tiles of the doors and people on this map that are a best next step
+    for the quest but not on the checklist (a person out of view)."""
+    quest = game.world.quest
+    here = quest.node(game.key, (game.x, game.y), game.quest_flags)
+    base = quest.distance(here)
+    listed = {tuple(item["tile"]) for item in points
+              if item["kind"] in ("door", "npc") and item.get("tile")}
+    return sorted(entity[1] for entity, after in quest.actions(here)
+                  if entity[0] in ("door", "npc") and entity[1] not in listed
+                  and quest.distance(after) + 1 == base)
+
+
+def oracle_label(points: list[dict], scores: dict, stay: float,
+                 blocked: set, fixes: bool, goals=lambda: [],
+                 tried: set | None = None) -> str:
+    """The quest oracle's choice (WorldPlanner and the E3 oracle arm): the
+    label with the best exact score above staying put, ties by label, never
+    one blocked in this map visit; "" = stop (STUCK).
+
+    With ``fixes`` (RunConfig.target_fixes): when nothing allowed beats
+    staying put but a blocked label would (most often a door or person with
+    no route over seen tiles yet), the unexplored area nearest to it; seeing
+    new ground lifts that kind of block (Runner._visit_failures). When the
+    next step is a person out of view (``goals()``: their tiles) and no
+    unexplored area is listed, the sign nearest to them, so the walk brings
+    them on screen; a door or exit would leave the map (seed 9002: in and
+    out of a Pokemon Center to the step cap). ``tried`` holds the signs
+    already used that way on this map, never picked again: the person may
+    still be out of view after reading one.
+
+    The scores come from the quest, which knows the whole world: this is the
+    reference arm's choice, never a model prompt's content."""
+    allowed = {label: score for label, score in scores.items()
+               if label not in blocked}
+    best = max(allowed.values(), default=stay)
+    if best > stay:
+        return min(label for label, score in allowed.items() if score == best)
+    if not fixes:
+        return ""
+    wanted = sorted((score, label) for label, score in scores.items()
+                    if label in blocked and score > stay)
+    tiles = {item["label"]: tuple(item["tile"]) for item in points
+             if item.get("tile")}
+    kinds = {item["label"]: item["kind"] for item in points}
+
+    def nearest(goal_tiles, wanted_kinds):
+        options = [(min(abs(tile[0] - gx) + abs(tile[1] - gy)
+                        for gx, gy in goal_tiles),
+                    wanted_kinds.index(kinds[label]), label)
+                   for label, tile in tiles.items()
+                   if label in allowed and kinds.get(label) in wanted_kinds]
+        return min(options)[2] if options else ""
+
+    if wanted and wanted[-1][1] in tiles:
+        label = nearest([tiles[wanted[-1][1]]], ["region"])
+        if label:
+            return label
+    goal_tiles = goals()
+    if not goal_tiles:
+        return ""
+    label = nearest(goal_tiles, ["region"])
+    if label:
+        return label
+    if tried is not None:
+        allowed = {label: score for label, score in allowed.items()
+                   if label not in tried}
+    label = nearest(goal_tiles, ["sign"])
+    if label and tried is not None:
+        tried.add(label)
+    return label
 
 
 class SnapshotInBattle(SimUnsupported):

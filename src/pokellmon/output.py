@@ -593,7 +593,8 @@ def validate_planner_reply(
         failed: set[str] | None = None, done: dict[str, str] | None = None,
         exhausted: dict[str, str] | None = None, objective_text: str = "", clues: list[dict] | None = None,
         texts: list[str] | None = None, visited_maps: list[str] | None = None,
-        current_map: str = "", done_places: set[str] | None = None
+        current_map: str = "", done_places: set[str] | None = None,
+        call_line_hint: bool = False
         ) -> tuple[dict | None, str]:
     """Return ({note, objective, objective_error, target, queued, said},
     None) or (None, error).
@@ -629,6 +630,15 @@ def validate_planner_reply(
             # Cut rather than refuse: a refusal costs the whole reply's target.
             note = note[:NOTE_MAX - 1].rstrip() + "…"
     if not lines:
+        if call_line_hint and "set_target(" in str(text):
+            # The 9B wrote the call after prose on the same line (268 of
+            # 4,849 E3 v4 decisions), which the old message called empty.
+            return None, ('error: set_target must start its own line; put '
+                          'the call on a line by itself, for example '
+                          'set_target("D1")')
+        if call_line_hint and str(text).strip():
+            return None, ('error: no set_target call; end the reply with '
+                          'set_target("<label>") on a line by itself')
         return None, "error: empty reply; expected set_target(\"<label>\")"
     if len(lines) > 2:
         return None, ("error: reply has too many calls; use at most note, "
