@@ -46,8 +46,8 @@ export interface SourceSummary {
 export interface Overview {
   project: { title: string; blurb: string[] };
   sources: SourceSummary[];
-  /** OPTIONAL addition (not in the original contract): a case worth watching first. The UI falls back to
-   *  scanning source pages when absent. */
+  // OPTIONAL addition (not in the original contract): a case worth watching first. The UI picks one by a
+  // stated rule from the source pages when absent.
   featured?: { sid: string; case_id: string; arm: string; step: number; why: string };
 }
 
@@ -209,15 +209,22 @@ export interface WorldMap {
   name: string; width: number; height: number;
   terrain: string[];       // rows of chars: '#' wall, '.' floor, 'G' grass, 'D' door, ...
   warps: { x: number; y: number; to: string }[];
-  objects: { x: number; y: number; kind: string; name?: string }[];
+  // `label` is the checklist label the prompt uses for this person ("N1"); `role` is the quest role. The other
+  // optional fields are what the generator knows about the person (not on screen for a player).
+  objects: { x: number; y: number; kind: string; name?: string; label?: string; role?: string; says?: string; gives?: string; needs_flag?: string; sets_flag?: string; blocks?: [number, number]; asks?: string; heals?: boolean; party_size?: number }[];
   signs: { x: number; y: number; text?: string }[];
+  kind?: string;           // town, route, house, gym ...
 }
 export interface WorldData {
   seed: number;
   worldgen_version: number;
   maps: Record<string, WorldMap>;
-  connections: { from: string; to: string; direction: string }[];
-  quest: { steps: string[] };
+  connections: { from: string; to: string; direction: string; offset?: number }[];
+  // `steps` are the flag ids that tick as the quest advances ("got:g0"); `steps_plain` the same steps in words.
+  quest: { steps: string[]; steps_plain?: string[] };
+  start?: { map: string; x: number; y: number };
+  battle_gates?: boolean;
+  start_party?: { species_id: number; level: number }[];
 }
 
 export interface CompareResult {

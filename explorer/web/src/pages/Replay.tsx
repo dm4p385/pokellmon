@@ -7,7 +7,9 @@ import { go, href } from "../lib/router";
 import { badSteps, decisionSteps } from "../lib/verdict";
 import { Await, copyText, Crumbs, Menu, Panel, Src } from "../components/common";
 import { Strips } from "../components/Strips";
-import { HappenedBody, HiddenBox, ModelBody, SetupView, WorldPanelFor } from "../components/StepViews";
+import { HappenedBody, HiddenBox, ModelBody, QuestBar, SetupView, WorldPanelFor } from "../components/StepViews";
+import type { MapPaths } from "../components/WorldMap";
+import { checklistAt } from "../lib/checklist";
 import { ReferencePanel } from "../components/ReferencePanel";
 import { useSourceTitle } from "./hooks";
 
@@ -22,7 +24,11 @@ export function Replay({ sid, caseId, arm, step }: { sid: string; caseId: string
   const tl = useApi<Timeline>(paths.timeline(sid, caseId, arm));
   return (
     <Await res={caseRes}>
-      {(c) => <Await res={tl}>{(t) => <Body sid={sid} c={c} t={t} step={step} />}</Await>}
+      {(c) => (
+        <Await res={tl} loading={<span><b>Replaying {c.setup.kind === "battle" ? "the battle" : "the run"} from the seed…</b> <span className="muted">The game is rebuilt step by step from the recorded replies and checked against the recorded result. The first time this takes from about a second to twenty; after that it is cached.</span></span>}>
+          {(t) => <Body sid={sid} c={c} t={t} step={step} />}
+        </Await>
+      )}
     </Await>
   );
 }
@@ -58,17 +64,28 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
     return () => { live = false; };
   }, [wp]);
 
-  const { trail, full } = useMemo(() => {
-    if (!cur || cur.state.kind !== "world") return { trail: [] as [number, number][][], full: [] as [number, number][][] };
+  const paths = useMemo<MapPaths>(() => {
+    const out: MapPaths = { past: [], recent: [], future: [] };
+    if (!cur || cur.state.kind !== "world") return out;
     const map = cur.state.map;
-    const f: [number, number][][] = [];
-    const tr: [number, number][][] = [];
-    steps.slice(0, n).forEach((s) => {
-      if (s.state.kind !== "world" || s.state.map !== map || s.state.path.length < 2) return;
-      f.push(s.state.path);
-      if (s.i >= n - 8) tr.push(s.state.path);
-    });
-    return { trail: tr, full: f };
+    for (const s of steps) {
+      if (s.i === n || s.state.kind !== "world" || s.state.map !== map || s.state.path.length < 2) continue;
+      if (s.i > n) out.future.push(s.state.path);
+      else {
+        out.past.push(s.state.path);
+        if (s.i >= n - 8) out.recent.push(s.state.path);
+      }
+    }
+    return out;
+  }, [steps, n, cur]);
+  const checklist = useMemo(() => checklistAt(steps, n), [steps, n]);
+  // a step that changed map: say which map it started on (the prompt shows that one, the map panel the new one)
+  const startedOn = useMemo(() => {
+    if (!cur || cur.state.kind !== "world") return null;
+    const loc = /^Location: (.*?) \(/m.exec(cur.seen.prompt ?? "");
+    const prev = steps[n - 1]?.state;
+    const from = loc ? loc[1] : prev && prev.kind === "world" ? prev.map_name : null;
+    return from && from !== cur.state.map_name ? from : null;
   }, [steps, n, cur]);
 
   // keyboard
@@ -102,9 +119,40 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
     return () => clearInterval(id);
   }, [playing]);
 
-  if (!cur) return <div className="stateview err"><b>This timeline has no steps.</b><pre>{`${t.sid}/${t.case_id}/${t.arm}`}</pre></div>;
+  if (!cur) {
+    const rec = t.recorded;
+    return (
+      <>
+        <Crumbs items={[{ label: "Home", href: href.home() }, { label: title ?? sid, href: href.source(sid) }, { label: c.title }, { label: `${t.arm}, no steps to replay` }]} />
+        <div className="case-head">
+          <div><h1>{c.title}</h1><SetupView c={c} /></div>
+          <div className="tools">
+            <div className="armpick" role="group" aria-label="Arm">
+              {c.arms.map((a) => <a key={a} href={href.replay(sid, c.case_id, a, 0)} aria-current={a === t.arm ? "true" : undefined}><i className="sw" style={{ background: armColor(a) }} />{a}</a>)}
+            </div>
+          </div>
+        </div>
+        <div className="banner-bad" role="alert">
+          <h3>There is no replay to show for {t.arm} on this case.</h3>
+          <div>What the backend says about it:</div>
+          {t.verified.checks.length > 0 && (
+            <table><thead><tr><th>Check</th><th>Recorded</th><th>Replayed</th></tr></thead>
+              <tbody>{t.verified.checks.map((k) => <tr key={k.name} className={k.ok ? "" : "f"}><td>{k.ok ? "✓" : "✕"} {k.name}</td><td>{k.recorded}</td><td>{k.replayed}</td></tr>)}</tbody></table>
+          )}
+          {t.notes.length > 0 && <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>{t.notes.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+        </div>
+        <div className="panel"><div className="pb">
+          <b>The stored result</b> (an aggregate, not a replay): {cap(rec.outcome)}{rec.ok === true ? " (pass)" : rec.ok === false ? " (fail)" : ""}, {plural(rec.steps, "step")}
+          {rec.score != null ? `, score ${rec.score.toFixed(2)}` : ""}.{rec.flags.length ? ` Flags: ${rec.flags.join(", ")}.` : ""}
+        </div></div>
+      </>
+    );
+  }
 
-  const failed = t.verified.checks.filter((k) => !k.ok);
+  // a check the backend labels "informational" (e.g. prompt text rebuilt at HEAD) does not make the replay untrustworthy
+  const allFailed = t.verified.checks.filter((k) => !k.ok);
+  const failed = allFailed.filter((k) => !/informational/i.test(k.name));
+  const infoOnly = allFailed.filter((k) => /informational/i.test(k.name));
   const others = c.arms.filter((a) => a !== t.arm);
   const kindWord = kind === "battle" ? "battle" : "world";
   const rec = t.recorded;
@@ -131,19 +179,26 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
           )}
           {failed.length === 0 ? (
             <button className="badge-ok" onClick={() => setChecksOpen((v) => !v)} aria-expanded={checksOpen} title="Show what was checked">
-              ✓ Replay matches the recorded run
+              {infoOnly.length ? "✓ Decisions and outcome match the recorded run" : "✓ Replay matches the recorded run"}
             </button>
           ) : null}
           <button className="btn" aria-pressed={debug} onClick={() => setDebug((d) => !d)}>{debug ? "Debug: on" : "Debug"}</button>
           <span className="muted small">{t.commit ? <>commit <code>{t.commit}</code></> : "commit not recorded"}</span>
         </div>
       </div>
+      <QuestBar world={world} c={c} steps={steps} n={n} onSeek={seek} />
       {failed.length > 0 && (
         <div className="banner-bad" role="alert">
           <h3>This replay does NOT match the recorded run.</h3>
           <div>Do not trust the steps below until this is explained. Failed checks:</div>
           <table><thead><tr><th>Check</th><th>Recorded</th><th>Replayed</th></tr></thead>
             <tbody>{t.verified.checks.map((k) => <tr key={k.name} className={k.ok ? "" : "f"}><td>{k.ok ? "✓" : "✕"} {k.name}</td><td>{k.recorded}</td><td>{k.replayed}</td></tr>)}</tbody></table>
+          {t.notes.length > 0 && <><div style={{ marginTop: 8 }}><b>Notes from the replay</b></div><ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{t.notes.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
+        </div>
+      )}
+      {failed.length === 0 && infoOnly.length > 0 && (
+        <div className="note warn" style={{ marginBottom: 10 }}>
+          <b>One informational check differs:</b> {infoOnly.map((k) => `${k.name}: recorded ${k.recorded}, replayed ${k.replayed}`).join("; ")}. The decisions, outcome and states replay exactly; only the prompt text shown here is rebuilt from today's code, not the bytes the model got.
         </div>
       )}
       {checksOpen && failed.length === 0 && (
@@ -183,7 +238,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
         <div className="col">
           <Panel title={kind === "battle" ? "WORLD · the battle" : `WORLD · ${cur.state.kind === "world" ? cur.state.map_name : ""}`}
             right={<span className="muted small">{kindWord} at {cur.t_label}</span>}>
-            <WorldPanelFor step={cur} world={world} trail={trail} full={full} />
+            <WorldPanelFor step={cur} world={world} paths={paths} checklist={checklist.items} checklistFrom={checklist.from} startedOn={startedOn} />
           </Panel>
           <Panel title="WHAT HAPPENED"><HappenedBody step={cur} /></Panel>
           <Panel title="REFERENCE" right={cur.judgement ? <span className="muted small">{cur.judgement.kind === "solver" ? "solver" : cur.judgement.kind === "oracle" ? "oracle" : "harness check"}</span> : undefined}>
@@ -202,7 +257,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
           <button className="btn sm" onClick={() => copyText(location.href)}>Copy link to this step</button>
         </div></div>
         <div className="pb">
-          <dl className="kv"><dt>File</dt><dd><code>{cur.source.file}</code></dd><dt>Rows</dt><dd>{cur.source.rows ? <code>{cur.source.rows}</code> : <span className="muted">not recorded</span>}</dd><dt>Commit</dt><dd>{cur.source.commit ? <code>{cur.source.commit}</code> : <span className="muted">not recorded</span>}</dd></dl>
+          <dl className="kv"><dt>File</dt><dd><code>{cur.source.file}</code></dd><dt>Rows</dt><dd>{cur.source.rows ? <code>{cur.source.rows}</code> : <span className="muted">not recorded</span>}</dd><dt>Commit</dt><dd>{cur.source.commit ?? t.commit ? <code>{cur.source.commit ?? t.commit}</code> : <span className="muted">not recorded</span>}</dd></dl>
           {debug ? <pre style={{ marginTop: 10 }}>{JSON.stringify({ ...cur, seen: { ...cur.seen, prompt: cur.seen.prompt ? `(${cur.seen.prompt.length} chars, shown above)` : cur.seen.prompt } }, null, 1)}</pre> : <div className="muted small" style={{ marginTop: 8 }}>Turn on Debug in the header to see the raw step JSON.</div>}
         </div>
       </div>

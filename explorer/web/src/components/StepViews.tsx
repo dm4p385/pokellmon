@@ -1,10 +1,12 @@
 import { useState } from "react";
 import type { BattleSetup, CaseDetail, Step, WorldData, WorldState } from "../types";
+import type { CheckItem } from "../lib/checklist";
+import { targetLabel } from "../lib/checklist";
 import { pct } from "../lib/format";
 import { Src, Term } from "./common";
 import { BattlePanel } from "./BattlePanel";
 import { PromptView } from "./PromptView";
-import { WorldMapView } from "./WorldMap";
+import { WorldMapView, type MapPaths } from "./WorldMap";
 
 export function SetupView({ c }: { c: CaseDetail }) {
   const s = c.setup;
@@ -12,8 +14,7 @@ export function SetupView({ c }: { c: CaseDetail }) {
   if (s.kind === "world")
     return (
       <div className="setup">
-        Quest in a generated world (seed {s.seed}, start: {s.start_map}). The arm must, in order:
-        <ol>{s.quest_steps.map((q, i) => <li key={i}>{q}</li>)}</ol>
+        A quest in a generated world (seed {s.seed}, worldgen v{s.worldgen_version}, starting in {s.start_map}). The quest steps, which tick off as the replay passes them, are listed below.
       </div>
     );
   return <div className="setup">{s.note}</div>;
@@ -30,11 +31,12 @@ function BattleSetupView({ s }: { s: BattleSetup }) {
   );
 }
 
-export function WorldPanelBody({ st, world, trail, full }: { st: WorldState; world: WorldData | null | "error"; trail: [number, number][][]; full: [number, number][][] }) {
+export function WorldPanelBody({ st, world, paths, checklist, checklistFrom, target, startedOn }: { target: string | null; startedOn: string | null; st: WorldState; world: WorldData | null | "error"; paths: MapPaths; checklist: CheckItem[]; checklistFrom: number | null }) {
+  const start = st.path.length > 1 ? st.path[0] : null;
   return (
     <div>
       <dl className="kv" style={{ marginBottom: 10 }}>
-        <dt>Where</dt><dd><b>{st.map_name}</b> at ({st.x}, {st.y}){st.facing ? `, facing ${st.facing}` : ""}</dd>
+        <dt>Where</dt><dd><b>{st.map_name}</b> at ({st.x}, {st.y}){st.facing ? `, facing ${st.facing}` : ""}, after this step{startedOn ? <span className="muted"> (the step started on {startedOn} and ended here)</span> : null}{start ? <span className="muted"> (it started at ({start[0]}, {start[1]}), the position the prompt shows)</span> : null}</dd>
         {st.situation && <><dt>Situation</dt><dd><Term k="situation">{st.situation.replace(/_/g, " ")}</Term></dd></>}
         {st.target && <><dt>Target</dt><dd>{st.target}</dd></>}
         {st.quest_progress != null && <><dt>Quest</dt><dd>{pct(st.quest_progress)} of the steps done{st.flags.length ? `: ${st.flags.join(", ")}` : ""}</dd></>}
@@ -42,15 +44,47 @@ export function WorldPanelBody({ st, world, trail, full }: { st: WorldState; wor
       </dl>
       {world === null && <div className="muted"><span className="spinner" />Loading the map…</div>}
       {world === "error" && <div className="note warn">The map could not be loaded for this world, so only text is shown.</div>}
-      {world && world !== "error" && <WorldMapView world={world} st={st} trail={trail} full={full} />}
+      {world && world !== "error" && <WorldMapView world={world} st={st} paths={paths} checklist={checklist} checklistFrom={checklistFrom} target={target} />}
     </div>
   );
 }
 
-export function WorldPanelFor({ step, world, trail, full }: { step: Step; world: WorldData | null | "error"; trail: [number, number][][]; full: [number, number][][] }) {
+export function WorldPanelFor({ step, world, paths, checklist, checklistFrom, startedOn }: { startedOn: string | null; step: Step; world: WorldData | null | "error"; paths: MapPaths; checklist: CheckItem[]; checklistFrom: number | null }) {
   const st = step.state;
   if (st.kind === "battle") return <BattlePanel st={st} />;
-  return <WorldPanelBody st={st} world={world} trail={trail} full={full} />;
+  const chosen = step.judgement?.kind === "oracle" ? step.judgement.chosen : null;
+  return <WorldPanelBody st={st} world={world} paths={paths} checklist={checklist} checklistFrom={checklistFrom} target={targetLabel(st.target) ?? chosen} startedOn={startedOn} />;
+}
+
+/** The quest steps of a world, ticked as the replay passes the step that set each flag. */
+export function QuestBar({ world, c, steps, n, onSeek }: { world: WorldData | null | "error"; c: CaseDetail; steps: Step[]; n: number; onSeek: (i: number) => void }) {
+  if (c.setup.kind !== "world") return null;
+  const ids = world && world !== "error" ? world.quest.steps : null;
+  const plain = (world && world !== "error" ? world.quest.steps_plain : undefined) ?? c.setup.quest_steps;
+  const doneAt = (id: string): number | null => {
+    const hit = steps.find((s) => s.state.kind === "world" && s.state.flags.includes(id));
+    return hit ? hit.i : null;
+  };
+  return (
+    <div className="questbar" aria-label="Quest steps">
+      <div className="qh"><b>Quest</b><span className="muted small">{ids ? "a step ticks when the replay reaches the step that completed it; click a tick to jump there" : "step flags are loading…"}</span></div>
+      <ol>
+        {plain.map((text, i) => {
+          const id = ids?.[i];
+          const at = id ? doneAt(id) : null;
+          const done = at != null && at <= n;
+          return (
+            <li key={i} className={done ? "done" : at != null ? "later" : ""}>
+              <span className="tick" aria-hidden="true">{done ? "✓" : i + 1}</span>
+              <span className="qt">{text}</span>
+              {at != null && <button className="btn sm" onClick={() => onSeek(at)} title={done ? "Jump to the step that completed this" : "Jump to the step that completes this"}>{done ? "done at" : "done at (later)"} {steps[at]?.t_label ?? at}</button>}
+              {at == null && ids && <span className="muted small">not reached in this run</span>}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
 }
 
 type View = "model" | "player" | "both";
@@ -123,12 +157,16 @@ export function HappenedBody({ step }: { step: Step }) {
 }
 
 export function HiddenBox({ step }: { step: Step }) {
+  const j = step.judgement;
+  const hidden = [...step.hidden];
+  if (j?.kind === "oracle" && j.scores.length && !hidden.some((h) => /oracle/i.test(h.label)))
+    hidden.push({ label: "Oracle scores (what each target is worth for finishing the quest)", value: j.scores.map((x) => `${x.label} ${x.score.toFixed(2)}`).join(", ") });
   return (
     <div className="hiddenbox">
       <h4>Not on screen</h4>
       <p className="muted small" style={{ marginBottom: 6 }}>Inputs a human player could not see, but the judge or the arm used.</p>
-      {step.hidden.length === 0 ? <div className="muted small">None recorded for this step.</div> : (
-        <dl>{step.hidden.map((h, i) => <div key={i}><dt>{h.label}</dt><dd>{h.value}</dd></div>)}</dl>
+      {hidden.length === 0 ? <div className="muted small">None recorded for this step.</div> : (
+        <dl>{hidden.map((h, i) => <div key={i}><dt>{h.label}</dt><dd>{h.value}</dd></div>)}</dl>
       )}
     </div>
   );

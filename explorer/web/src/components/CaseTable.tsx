@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ArmCaseSummary, ArmSummary, CaseRow } from "../types";
 import { armColor } from "../lib/arms";
 import { cap } from "../lib/format";
 import { href } from "../lib/router";
+import { inRow, type Focus } from "../lib/breakdown";
 
 const PAGE = 50;
 
@@ -53,7 +54,7 @@ function Cell({ sid, c, arm, a }: { sid: string; c: CaseRow; arm: string; a: Arm
 
 type SortKey = "case" | "title" | "bad" | string;
 
-export function CaseTable({ sid, cases, arms }: { sid: string; cases: CaseRow[]; arms: ArmSummary[] }) {
+export function CaseTable({ sid, cases, arms, focus, onClearFocus }: { sid: string; cases: CaseRow[]; arms: ArmSummary[]; focus?: Focus | null; onClearFocus?: () => void }) {
   const armIds = useMemo(() => {
     const present = new Set<string>();
     cases.forEach((c) => Object.keys(c.per_arm).forEach((a) => present.add(a)));
@@ -71,6 +72,15 @@ export function CaseTable({ sid, cases, arms }: { sid: string; cases: CaseRow[];
   const [tag, setTag] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "case", dir: 1 });
   const [page, setPage] = useState(0);
+  const [failOnly, setFailOnly] = useState(false);
+  // a clicked breakdown cell sets the arm and shows only its rows
+  useEffect(() => {
+    if (!focus) return;
+    setArmF(focus.arm);
+    setOutF("");
+    setPage(0);
+    setFailOnly(false);
+  }, [focus]);
 
   const situations = useMemo(() => [...new Set(cases.map((c) => c.situation).filter(Boolean) as string[])].sort(), [cases]);
   const tags = useMemo(() => [...new Set(cases.flatMap((c) => c.tags).filter((t) => !t.startsWith("link:")))].sort(), [cases]);
@@ -79,6 +89,17 @@ export function CaseTable({ sid, cases, arms }: { sid: string; cases: CaseRow[];
     cases.forEach((c) => Object.entries(c.per_arm).forEach(([id, a]) => (!armF || id === armF) && set.add(a.outcome)));
     return [...set].sort();
   }, [cases, armF]);
+
+  // the tags worth one click: shared by some but not all cases (ids like seed:20000 are not)
+  const quickTags = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const c of cases)
+      for (const t of c.tags) {
+        if (t.startsWith("link:") || /^[\w-]+:\S+$/.test(t) || /^\d+ quest steps$/.test(t)) continue;
+        count.set(t, (count.get(t) ?? 0) + 1);
+      }
+    return [...count.entries()].filter(([, n]) => n < cases.length).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  }, [cases]);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -93,6 +114,8 @@ export function CaseTable({ sid, cases, arms }: { sid: string; cases: CaseRow[];
         if (!hit) return false;
       }
       if (armF && !c.per_arm[armF]) return false;
+      if (focus && inRow(focus.by, focus.key, focus.arm, c) === false) return false;
+      if (focus && failOnly && c.per_arm[focus.arm]?.ok !== false) return false;
       return true;
     });
     const val = (c: CaseRow): string | number => {
@@ -106,7 +129,7 @@ export function CaseTable({ sid, cases, arms }: { sid: string; cases: CaseRow[];
       const a = val(x), b = val(y);
       return (a < b ? -1 : a > b ? 1 : 0) * sort.dir;
     });
-  }, [cases, q, sit, tag, dis, bad, outF, armF, sort]);
+  }, [cases, q, sit, tag, dis, bad, outF, armF, sort, focus, failOnly]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
   const cur = Math.min(page, pages - 1);
@@ -123,6 +146,21 @@ export function CaseTable({ sid, cases, arms }: { sid: string; cases: CaseRow[];
   const reset = (f: () => void) => { f(); setPage(0); };
   return (
     <div>
+      {focus && (
+        <div className="focus-chip" role="status">
+          <span>Showing the cases in <b>{focus.by}: {focus.rowLabel}</b> for <b>{focus.armLabel}</b>.</span>
+          <label><input type="checkbox" checked={failOnly} onChange={(e) => reset(() => setFailOnly(e.target.checked))} /> only where {focus.armLabel.split(" (")[0]} failed</label>
+          <button className="btn sm" onClick={onClearFocus}>Show all cases</button>
+        </div>
+      )}
+      {quickTags.length > 1 && (
+        <div className="quicktags" aria-label="Quick filters">
+          <span className="muted small">Quick filters:</span>
+          {quickTags.map(([t, n]) => (
+            <button key={t} className="btn sm" aria-pressed={tag === t} onClick={() => { setTag(tag === t ? "" : t); setPage(0); }}>{t} <span className="muted">{n.toLocaleString()}</span></button>
+          ))}
+        </div>
+      )}
       <div className="filters" role="search">
         <input type="search" placeholder="Search title, id, tag" value={q} onChange={(e) => reset(() => setQ(e.target.value))} aria-label="Search cases" />
         <label>

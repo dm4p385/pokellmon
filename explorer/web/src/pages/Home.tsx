@@ -20,6 +20,10 @@ interface Featured {
   why: string;
 }
 
+/** The case behind "Watch one case". Rule (shown on the page): take the first eval, in the order of the overview, that has
+ *  a model arm and a reference arm. Among its cases where the reference arm passed and the model arm failed with at
+ *  least one bad step, take the one where the model arm has the fewest steps (the shortest replay), lowest case id on
+ *  a tie. Open it at the model arm's first bad step. Everything comes from the source page JSON, nothing is typed in. */
 function useFeatured(o: Overview): Featured | null {
   const [f, setF] = useState<Featured | null>(o.featured ?? null);
   useEffect(() => {
@@ -28,16 +32,22 @@ function useFeatured(o: Overview): Featured | null {
     (async () => {
       for (const s of o.sources.filter((x) => x.group === "eval" && x.n_cases > 0)) {
         const model = s.arms.find((a) => a.role === "model");
-        if (!model) continue;
+        const ref = s.arms.find((a) => a.role === "reference");
+        if (!model || !ref) continue;
         try {
           const page = await apiGet<SourcePage>(paths.source(s.id));
-          const hit = page.cases.find((c) => {
-            const a = c.per_arm[model.id];
-            return a && a.bad_steps > 0 && a.ok === false && a.first_bad_step != null;
+          const hits = page.cases.filter((c) => {
+            const a = c.per_arm[model.id], r = c.per_arm[ref.id];
+            return a && r && r.ok === true && a.ok === false && a.bad_steps > 0 && a.first_bad_step != null && a.steps > 0;
           });
+          hits.sort((x, y) => x.per_arm[model.id].steps - y.per_arm[model.id].steps || (x.case_id < y.case_id ? -1 : 1));
+          const hit = hits[0];
           if (hit && live) {
             const a = hit.per_arm[model.id];
-            setF({ sid: s.id, case_id: hit.case_id, arm: model.id, step: a.first_bad_step ?? 0, why: `First case in “${s.title}” where ${model.label} has a wrong step and does not finish well.` });
+            setF({
+              sid: s.id, case_id: hit.case_id, arm: model.id, step: a.first_bad_step ?? 0,
+              why: `Chosen by a fixed rule: in “${s.title}”, of the ${hits.length} cases where ${ref.label} passed and ${model.label} failed with a bad step, the one with the fewest steps (${a.steps}). It opens at ${model.label}'s first bad step.`,
+            });
             return;
           }
         } catch {
@@ -108,6 +118,7 @@ function HomeBody({ o }: { o: Overview }) {
         {audits.map((s) => (
           <Mini key={s.id} s={s} />
         ))}
+        {audits.length === 0 && <p className="muted small">No audit source is served by this build of the backend yet (the solver audit comes with the battle sources).</p>}
       </div>
     </>
   );
