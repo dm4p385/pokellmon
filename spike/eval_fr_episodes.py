@@ -27,6 +27,7 @@ import argparse
 import concurrent.futures as cf
 import hashlib
 import json
+import os
 import random
 import statistics
 import sys
@@ -51,7 +52,8 @@ from eval_decisions import ARMS, ask  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
-OUT = STATES / "eval" / "fr_episodes"
+OUT = Path(os.environ.get("FR_EPISODES_OUT",
+                        STATES / "eval" / "fr_episodes"))
 OFFSETS = (0, 19, 53, 97)
 VARIANTS = ("plain", "masked")
 MASK_SEED = 1
@@ -108,9 +110,12 @@ def commit() -> str:
 
 
 def config() -> RunConfig:
+    # POKELLMON_TARGET_FIXES=1: RunConfig.target_fixes, as sim_config.
     return RunConfig(policy_name="llm", max_model_calls=10**9,
                      max_tokens=10**9, max_seconds=10**6,
-                     store_prompts=False, game_clock="pause", fps=60)
+                     store_prompts=False, game_clock="pause", fps=60,
+                     target_fixes=os.environ.get(
+                         "POKELLMON_TARGET_FIXES") == "1")
 
 
 # -- arms ---------------------------------------------------------------------
@@ -206,7 +211,9 @@ class EpisodePolicy(LLMPolicy):
         spec, error = validate_planner_reply(
             mapped, points=context["points"], named=context["named"],
             failed=context["failed"], done=context["done"],
-            exhausted=context["exhausted"], **context["objective"])
+            exhausted=context["exhausted"],
+            call_line_hint=getattr(self, "call_line_hint", False),
+            **context["objective"])
         repaired = False
         if error is not None:
             # One repair with the harness's error, as the live harness does.
@@ -220,7 +227,9 @@ class EpisodePolicy(LLMPolicy):
             spec, error = validate_planner_reply(
                 mapped, points=context["points"], named=context["named"],
                 failed=context["failed"], done=context["done"],
-                exhausted=context["exhausted"], **context["objective"])
+                exhausted=context["exhausted"],
+            call_line_hint=getattr(self, "call_line_hint", False),
+            **context["objective"])
             repaired = True
         state = read_state(self.runner.emu)
         self.decisions.append({
@@ -368,6 +377,7 @@ def run_episode(job: dict, arm_name: str, decisions: int = DECISIONS,
         "final_position": summary["final_position"],
         "steps": summary["steps"] - first_step,
         "stop_cause": summary["stop_reason"],
+        "target_fixes": runner.config.target_fixes,
         "scored": not error,
         "error": error,
         "commit": runner.harness_commit,
