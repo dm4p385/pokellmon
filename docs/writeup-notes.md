@@ -240,3 +240,16 @@ one extra target and a gap of 0.5 is the oracle's tie-break for unseen areas
 timelines replay with a mismatch against the record (900005 subq, 900011
 oracle) and show the red banner. The home page's featured case is chosen by a
 stated rule from the source JSON, not typed in.
+
+First findings from the explorer (2026-12-10):
+- Of the 44 battle labels the honest check calls significantly worse, only
+  19 lose win rate (all by >= 10 points: 13 ordinary, 6 hard); 24 have the
+  same honest win rate as the honest best and are flagged on HP left (the
+  rule's tiebreak), 1 by a few points. So the labels that clearly need
+  fixing are 19, not 44 (seen on the solver audit page, e.g.
+  `sft_battle_solver` seed 20000 decision 1: every action wins 200/200, the
+  flag is HP only).
+- Standalone battle prompts (battle training data and E5) carry filler
+  context: Location "Player's house 1F", a map grid, a CHECKLIST and a goal
+  from the stub room the battle is staged in. A real battle prompt carries
+  the real map. Realism gap to weigh for SFT; not changed (no regeneration).
