@@ -148,9 +148,13 @@ function Cmp({ c, arms }: { c: Comparison; arms: ArmSummary[] }) {
 function BreakdownTable({ b, arms, onOpen, focus }: { b: Breakdown; arms: ArmSummary[]; onOpen?: (f: Focus) => void; focus?: Focus | null }) {
   const armIds = arms.map((a) => a.id).filter((id) => b.rows.some((r) => r.per_arm[id]));
   const canOpen = onOpen && canFilter(b.by);
+  // Rates share a 0..100% axis; other units (counts, points) scale to the largest upper bound in this table.
+  const cells = b.rows.flatMap((r) => Object.values(r.per_arm));
+  const rateTable = cells.every((st) => st.unit === "rate" || st.unit === "fraction");
+  const max = rateTable ? 1 : Math.max(1, Math.ceil(Math.max(...cells.map((st) => st.hi ?? st.value))));
   return (
     <div style={{ marginBottom: 14 }}>
-      <div className="muted small" style={{ margin: "0 0 4px" }}>By {b.by}. The number is the share of cases (95% interval as a bar); n is the number of cases in that row.</div>
+      <div className="muted small" style={{ margin: "0 0 4px" }}>By {b.by}. {rateTable ? "The number is the share of cases" : `The number is the mean (axis 0 to ${max})`} (95% interval as a bar); n is the number of cases in that row.</div>
       <div className="panel" style={{ overflowX: "auto" }}>
         <table className="bk-table" style={{ margin: 0 }}>
           <thead>
@@ -168,7 +172,7 @@ function BreakdownTable({ b, arms, onOpen, focus }: { b: Breakdown; arms: ArmSum
                   if (!st) return <td key={id}><span className="muted small">not recorded</span></td>;
                   const body = (
                     <div className="bk-cell">
-                      <IntervalBar stat={st} color={armColor(id, arms.find((a) => a.id === id)?.role)} width={120} height={16} />
+                      <IntervalBar stat={st} color={armColor(id, arms.find((a) => a.id === id)?.role)} width={120} height={16} max={max} />
                       <span className="t"><b>{st.unit === "rate" || st.unit === "fraction" ? pct(st.value) : num(st.value)}</b> <span className="muted">n={st.n}</span></span>
                     </div>
                   );

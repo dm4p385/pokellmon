@@ -138,7 +138,12 @@ function Mini({ s }: { s: SourceSummary }) {
 
 function EvalCard({ s }: { s: SourceSummary }) {
   const scored = s.arms.filter((a): a is ArmSummary & { score: NonNullable<ArmSummary["score"]> } => !!a.score);
-  const bar = scored.filter((a) => a.score.unit === "rate" || a.score.unit === "fraction");
+  const rates = scored.filter((a) => a.score.unit === "rate" || a.score.unit === "fraction");
+  // Sources scored in another unit (e.g. E6: mean new checkpoints) get their own 0..max axis.
+  const bar = rates.length > 0 ? rates : scored;
+  const isRate = rates.length > 0;
+  const max = isRate ? 1 : Math.max(1, Math.ceil(Math.max(...bar.map((a) => a.score.hi ?? a.score.value))));
+  const tick = (f: number) => (isRate ? `${Math.round(f * 100)}%` : `${+(f * max).toFixed(1)}`);
   return (
     <div className="eval-card">
       <div className="l">
@@ -158,7 +163,7 @@ function EvalCard({ s }: { s: SourceSummary }) {
                   <i className="sw" style={{ background: armColor(a.id, a.role) }} />
                   {a.label}
                 </div>
-                <IntervalBar stat={a.score} color={armColor(a.id, a.role)} />
+                <IntervalBar stat={a.score} color={armColor(a.id, a.role)} max={max} />
                 <div className="val">
                   <StatText stat={a.score} title={`${a.label}, ${s.title}`} /> <span className="muted">n={a.score.n}</span>
                 </div>
@@ -167,9 +172,9 @@ function EvalCard({ s }: { s: SourceSummary }) {
             <div className="ivaxis">
               <span />
               <span style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>0%</span>
-                <span>50%</span>
-                <span>100%</span>
+                <span>{tick(0)}</span>
+                <span>{tick(0.5)}</span>
+                <span>{tick(1)}{isRate ? "" : ` (${bar[0]?.score.unit})`}</span>
               </span>
               <span />
             </div>

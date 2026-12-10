@@ -35,7 +35,7 @@ import eval_battle_v3 as EB  # noqa: E402
 import eval_fr_episodes as EF  # noqa: E402
 import eval_planner_v3 as EP  # noqa: E402
 
-CV = "fr2"  # bump when this module's output changes
+CV = "fr3"  # bump when this module's output changes
 
 NO_REPLAY = "served from the stored record (no replay)"
 NO_REPLAY_REPLAYED = "nothing: no emulator run (the ROM is never used by the explorer)"
@@ -219,7 +219,7 @@ class E6Episodes(FireRedSource):
                      rule="mean new checkpoints per episode, 95% bootstrap CI "
                           "(10,000 resamples, seed 0; eval_fr_episodes.bootstrap_ci)",
                      note="episodes that failed with a provider error are dropped, as the report does")
-        return _stat(values, source, EF.bootstrap_ci)
+        return _stat(values, source, EF.bootstrap_ci, unit="count")
 
     def _build_summary(self) -> dict:
         arms = []
@@ -297,7 +297,7 @@ class E6Episodes(FireRedSource):
                 out.append({
                     "a": a, "b": b, "metric": metric_name, "n": len(keys),
                     "both": tie_pos, "only_a": ahead, "only_b": behind, "neither": tie_zero,
-                    "diff": stat(value, len(keys), "rate" if which == "new" else "points",
+                    "diff": stat(value, len(keys), "count",
                                  ref(EF.OUT, rows=f"{len(keys)} shared episodes",
                                      rule="paired bootstrap of the per-episode difference "
                                           "(10,000 resamples, seed 0; eval_fr_episodes.paired)"),
@@ -323,7 +323,7 @@ class E6Episodes(FireRedSource):
                                            rows=f"{len(values)} scored {by}={key} episodes",
                                            rule="mean new checkpoints, 95% bootstrap CI "
                                                 "(10,000 resamples, seed 0)"),
-                               EF.bootstrap_ci)
+                               EF.bootstrap_ci, unit="count")
                     if st is not None:
                         per_arm[arm] = st
                 if per_arm:
