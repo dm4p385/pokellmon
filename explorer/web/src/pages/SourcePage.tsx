@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { ArmSummary, Breakdown, Comparison, SourcePage } from "../types";
-import { FILTERABLE, type Focus } from "../lib/breakdown";
+import { canFilter, type Focus } from "../lib/breakdown";
 import { paths, useApi } from "../lib/api";
 import { armColor, armLabel, roleWords } from "../lib/arms";
 import { num, pct, plural, signed } from "../lib/format";
@@ -23,8 +23,8 @@ function Body({ p }: { p: SourcePage }) {
     setFocus(f);
     setTimeout(() => casesRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   };
-  const clickable = p.breakdowns.filter((b) => FILTERABLE.has(b.by));
-  const other = p.breakdowns.filter((b) => !FILTERABLE.has(b.by));
+  const clickable = p.breakdowns.filter((b) => canFilter(b.by));
+  const other = p.breakdowns.filter((b) => !canFilter(b.by));
   const cmps = allCmp ? p.comparisons : p.comparisons.slice(0, 4);
   const group = s.group === "eval" ? "evals" : s.group === "dataset" ? "datasets" : "audits";
   return (
@@ -147,7 +147,7 @@ function Cmp({ c, arms }: { c: Comparison; arms: ArmSummary[] }) {
 
 function BreakdownTable({ b, arms, onOpen, focus }: { b: Breakdown; arms: ArmSummary[]; onOpen?: (f: Focus) => void; focus?: Focus | null }) {
   const armIds = arms.map((a) => a.id).filter((id) => b.rows.some((r) => r.per_arm[id]));
-  const canOpen = onOpen && FILTERABLE.has(b.by);
+  const canOpen = onOpen && canFilter(b.by);
   return (
     <div style={{ marginBottom: 14 }}>
       <div className="muted small" style={{ margin: "0 0 4px" }}>By {b.by}. The number is the share of cases (95% interval as a bar); n is the number of cases in that row.</div>

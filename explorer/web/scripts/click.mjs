@@ -31,7 +31,8 @@ for (const sid of sids) {
     const count = (await page.locator(".filters .count").innerText()).replace(/,/g, "");
     const shown = /^(\d+) of/.exec(count)?.[1];
     // the table counts cases in the row; for stop cause / quest step the cell n is all cases, so compare against the share
-    const ok = shown === nn || (pctv != null && nn != null && Math.abs(Number(shown) / Number(nn) - Number(pctv) / 100) < 0.006);
+    const raw = /^\s*(\d+)\s+n=/.exec(text)?.[1];
+    const ok = shown === nn || (raw != null && shown === raw) || (pctv != null && nn != null && Math.abs(Number(shown) / Number(nn) - Number(pctv) / 100) < 0.006);
     if (!ok) { bad++; console.log("MISMATCH", sid, title, "| cell:", text, "| table shows", shown); }
   }
   console.log(sid, "cells", n, "mismatches", bad);

@@ -443,3 +443,5 @@ select, input[type="search"], input[type="text"] { font: inherit; font-size: 13p
 .focus-chip { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 8px 12px; margin-bottom: 8px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 6px; font-size: 13.5px; }
 .more-bk { margin-bottom: 8px; }
 .more-bk summary { cursor: pointer; padding: 6px 2px; font-weight: 600; }
+.quicktags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.quicktags .btn[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }

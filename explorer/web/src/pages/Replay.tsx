@@ -119,9 +119,40 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
     return () => clearInterval(id);
   }, [playing]);
 
-  if (!cur) return <div className="stateview err"><b>This timeline has no steps.</b><pre>{`${t.sid}/${t.case_id}/${t.arm}`}</pre></div>;
+  if (!cur) {
+    const rec = t.recorded;
+    return (
+      <>
+        <Crumbs items={[{ label: "Home", href: href.home() }, { label: title ?? sid, href: href.source(sid) }, { label: c.title }, { label: `${t.arm}, no steps to replay` }]} />
+        <div className="case-head">
+          <div><h1>{c.title}</h1><SetupView c={c} /></div>
+          <div className="tools">
+            <div className="armpick" role="group" aria-label="Arm">
+              {c.arms.map((a) => <a key={a} href={href.replay(sid, c.case_id, a, 0)} aria-current={a === t.arm ? "true" : undefined}><i className="sw" style={{ background: armColor(a) }} />{a}</a>)}
+            </div>
+          </div>
+        </div>
+        <div className="banner-bad" role="alert">
+          <h3>There is no replay to show for {t.arm} on this case.</h3>
+          <div>What the backend says about it:</div>
+          {t.verified.checks.length > 0 && (
+            <table><thead><tr><th>Check</th><th>Recorded</th><th>Replayed</th></tr></thead>
+              <tbody>{t.verified.checks.map((k) => <tr key={k.name} className={k.ok ? "" : "f"}><td>{k.ok ? "✓" : "✕"} {k.name}</td><td>{k.recorded}</td><td>{k.replayed}</td></tr>)}</tbody></table>
+          )}
+          {t.notes.length > 0 && <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>{t.notes.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+        </div>
+        <div className="panel"><div className="pb">
+          <b>The stored result</b> (an aggregate, not a replay): {cap(rec.outcome)}{rec.ok === true ? " (pass)" : rec.ok === false ? " (fail)" : ""}, {plural(rec.steps, "step")}
+          {rec.score != null ? `, score ${rec.score.toFixed(2)}` : ""}.{rec.flags.length ? ` Flags: ${rec.flags.join(", ")}.` : ""}
+        </div></div>
+      </>
+    );
+  }
 
-  const failed = t.verified.checks.filter((k) => !k.ok);
+  // a check the backend labels "informational" (e.g. prompt text rebuilt at HEAD) does not make the replay untrustworthy
+  const allFailed = t.verified.checks.filter((k) => !k.ok);
+  const failed = allFailed.filter((k) => !/informational/i.test(k.name));
+  const infoOnly = allFailed.filter((k) => /informational/i.test(k.name));
   const others = c.arms.filter((a) => a !== t.arm);
   const kindWord = kind === "battle" ? "battle" : "world";
   const rec = t.recorded;
@@ -148,7 +179,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
           )}
           {failed.length === 0 ? (
             <button className="badge-ok" onClick={() => setChecksOpen((v) => !v)} aria-expanded={checksOpen} title="Show what was checked">
-              ✓ Replay matches the recorded run
+              {infoOnly.length ? "✓ Decisions and outcome match the recorded run" : "✓ Replay matches the recorded run"}
             </button>
           ) : null}
           <button className="btn" aria-pressed={debug} onClick={() => setDebug((d) => !d)}>{debug ? "Debug: on" : "Debug"}</button>
@@ -163,6 +194,11 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
           <table><thead><tr><th>Check</th><th>Recorded</th><th>Replayed</th></tr></thead>
             <tbody>{t.verified.checks.map((k) => <tr key={k.name} className={k.ok ? "" : "f"}><td>{k.ok ? "✓" : "✕"} {k.name}</td><td>{k.recorded}</td><td>{k.replayed}</td></tr>)}</tbody></table>
           {t.notes.length > 0 && <><div style={{ marginTop: 8 }}><b>Notes from the replay</b></div><ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{t.notes.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
+        </div>
+      )}
+      {failed.length === 0 && infoOnly.length > 0 && (
+        <div className="note warn" style={{ marginBottom: 10 }}>
+          <b>One informational check differs:</b> {infoOnly.map((k) => `${k.name}: recorded ${k.recorded}, replayed ${k.replayed}`).join("; ")}. The decisions, outcome and states replay exactly; only the prompt text shown here is rebuilt from today's code, not the bytes the model got.
         </div>
       )}
       {checksOpen && failed.length === 0 && (

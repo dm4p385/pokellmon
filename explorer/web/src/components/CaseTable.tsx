@@ -90,6 +90,17 @@ export function CaseTable({ sid, cases, arms, focus, onClearFocus }: { sid: stri
     return [...set].sort();
   }, [cases, armF]);
 
+  // the tags worth one click: shared by some but not all cases (ids like seed:20000 are not)
+  const quickTags = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const c of cases)
+      for (const t of c.tags) {
+        if (t.startsWith("link:") || /^[\w-]+:\S+$/.test(t) || /^\d+ quest steps$/.test(t)) continue;
+        count.set(t, (count.get(t) ?? 0) + 1);
+      }
+    return [...count.entries()].filter(([, n]) => n < cases.length).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  }, [cases]);
+
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const out = cases.filter((c) => {
@@ -140,6 +151,14 @@ export function CaseTable({ sid, cases, arms, focus, onClearFocus }: { sid: stri
           <span>Showing the cases in <b>{focus.by}: {focus.rowLabel}</b> for <b>{focus.armLabel}</b>.</span>
           <label><input type="checkbox" checked={failOnly} onChange={(e) => reset(() => setFailOnly(e.target.checked))} /> only where {focus.armLabel.split(" (")[0]} failed</label>
           <button className="btn sm" onClick={onClearFocus}>Show all cases</button>
+        </div>
+      )}
+      {quickTags.length > 1 && (
+        <div className="quicktags" aria-label="Quick filters">
+          <span className="muted small">Quick filters:</span>
+          {quickTags.map(([t, n]) => (
+            <button key={t} className="btn sm" aria-pressed={tag === t} onClick={() => { setTag(tag === t ? "" : t); setPage(0); }}>{t} <span className="muted">{n.toLocaleString()}</span></button>
+          ))}
         </div>
       )}
       <div className="filters" role="search">

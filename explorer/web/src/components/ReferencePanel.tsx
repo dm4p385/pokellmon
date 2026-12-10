@@ -81,8 +81,11 @@ function Solver({ j, src, debug }: { j: SolverJudgement; src: SourceRef; debug: 
       {j.honest && (
         <div className={`note ${j.honest.significantly_worse ? "bad" : ""}`} style={{ marginTop: 10 }}>
           <b>◆ <Term k="honest">Honest check</Term>:</b> {j.honest.method.name}, {j.honest.method.draws} draws. Honest best is{" "}
-          <b>{j.honest.actions.find((a) => a.action === j.honest!.best)?.label ?? j.honest.best}</b>.
+          <b>{j.honest.actions.find((a) => a.action === j.honest!.best)?.label ?? j.actions.find((a) => a.action === j.honest!.best)?.label ?? j.honest.best.replace(/^(\w+):(.+)$/, "$1($2)")}</b>
+          {j.honest.regret != null ? <>; the chosen action's honest regret is <b>{(j.honest.regret * 100).toFixed(1)} win-rate points</b></> : null}.
           {j.honest.significantly_worse ? <> The chosen action is <b>significantly worse</b> under the honest check, so the clairvoyant verdict above may be too kind. The honest rule also compares HP left, so a choice can be flagged even when win rates look equal.</> : <> The verdict holds under the honest check.</>}
+          {j.honest.actions_missing && <div className="muted small" style={{ marginTop: 4 }}>Per-action honest values are not shown: {j.honest.actions_missing}</div>}
+          {j.honest.rule && <details style={{ marginTop: 4 }}><summary className="small" style={{ cursor: "pointer" }}>How the honest check is judged</summary><blockquote className="note" style={{ margin: "4px 0 0" }}>{j.honest.rule}</blockquote></details>}
         </div>
       )}
       {!j.honest && m.clairvoyant && <div className="muted small" style={{ marginTop: 8 }}>No honest check was recorded for this decision.</div>}
