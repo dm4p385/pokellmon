@@ -145,7 +145,11 @@ class E2Adapter(Adapter):
                   for key in ("old", "new")}
         commits = {arm: sorted({r.get("commit", "?") for taken in by_id.values() for r in taken})
                    for arm, by_id in replies.items()}
-        self._data = {"points": points, "solver": solver, "solver_rows": solver_rows,
+        # E2-hard (eval-v3 secondary metric): the states where a named pick is one of the
+        # solver key's wrong actions, defined from the stored results only (hard_rows).
+        hard = {pick: {r["id"] for r in EBS.hard_rows(list(solver.values()), points, pick)}
+                for pick in ("fight(1)", "rule_battle")}
+        self._data = {"points": points, "solver": solver, "solver_rows": solver_rows, "hard": hard,
                       "replies": replies, "tables": tables, "dropped": dict(dropped),
                       "commits": commits, "sig": sig}
         self._sig = sig
@@ -215,7 +219,7 @@ class E2Adapter(Adapter):
     def page(self) -> dict:
         sig = self.data()["sig"]
         if self._page is None or self._page.get("_sig") != sig:
-            out = cache.cached(("e2-page-v1", sig), self._build_page)
+            out = cache.cached(("e2-page-v2", sig), self._build_page)
             self._page = dict(out, _sig=sig)
         return {k: v for k, v in self._page.items() if k != "_sig"}
 
@@ -260,12 +264,21 @@ class E2Adapter(Adapter):
                 "cases": self._case_rows()}
 
     def _comparisons(self) -> list[dict]:
+        hard = self.data()["hard"]["fight(1)"]
+        out = self._compare_on(None, "correct")
+        # E2-hard: always fight(1) scores 0 here by construction, so compare the LLM arms
+        # with each other and with the rule.
+        out += self._compare_on(hard, "correct on E2-hard (fight(1) is wrong)",
+                                pairs=(("qwen", "subq"), ("qwen", "rule"), ("subq", "rule")))
+        return out
+
+    def _compare_on(self, subset: set[str] | None, metric: str, pairs=None) -> list[dict]:
         table = self._table("new")
         out = []
-        for a, b in (("qwen", "subq"), ("qwen", "always_fight1"), ("subq", "always_fight1"),
-                     ("rule", "always_fight1"), ("qwen", "rule")):
+        for a, b in pairs or (("qwen", "subq"), ("qwen", "always_fight1"), ("subq", "always_fight1"),
+                              ("rule", "always_fight1"), ("qwen", "rule")):
             ta, tb = table.get(a, {}), table.get(b, {})
-            ids = sorted(set(ta) & set(tb))
+            ids = sorted(i for i in set(ta) & set(tb) if subset is None or i in subset)
             if not ids:
                 continue
             both = sum(ta[i] == 1.0 and tb[i] == 1.0 for i in ids)
@@ -282,7 +295,9 @@ class E2Adapter(Adapter):
             words = (f"Of {len(ids)} shared states, both right on {both}, only {la} on {only_a}, "
                      f"only {lb} on {only_b}, neither on {neither} (a state counts as right when "
                      f"every sample is right; the difference uses the mean score). ")
-            out.append({"a": a, "b": b, "metric": "correct", "n": len(ids), "both": both,
+            if subset is not None:
+                words = "E2-hard (states where always fight(1) is wrong). " + words
+            out.append({"a": a, "b": b, "metric": metric, "n": len(ids), "both": both,
                         "only_a": only_a, "only_b": only_b, "neither": neither, "diff": diff,
                         "verdict": words + S.verdict_words(la, lb, diff, what="correct")})
         return out
@@ -306,7 +321,12 @@ class E2Adapter(Adapter):
             return out
 
         situations = Counter(d["points"][i]["situation"] for i in ids)
-        out = [{"by": "situation", "rows": rows([
+        hard_f, hard_r = d["hard"]["fight(1)"], d["hard"]["rule_battle"]
+        out = [{"by": "E2-hard subset", "rows": rows([
+            ("hard-fight1", f"E2-hard: always fight(1) is wrong ({len(hard_f)} states)", hard_f),
+            ("hard-rule", f"rule_battle's pick is wrong ({len(hard_r)} states)", hard_r),
+            ("all", f"all {len(ids)} stored states", ids)])},
+            {"by": "situation", "rows": rows([
             (s, {"battle_menu": "battle menu (choose an action)"}.get(s, s),
              group(lambda r, s=s: r["situation"] == s)) for s in sorted(situations)])},
             {"by": "trainer", "rows": rows([
@@ -412,7 +432,9 @@ class E2Adapter(Adapter):
         return ["trainer" if point["trainer"] else "wild",
                 f"your party {point['party_size']}", f"foe team {point['enemy_party_size']}",
                 f"decision {point['index']}",
-                "informative" if row.get("wrong") else "not informative"]
+                "informative" if row.get("wrong") else "not informative"] + \
+            (["E2-hard: fight(1) wrong"] if point["id"] in self.data()["hard"]["fight(1)"] else []) + \
+            (["rule pick wrong"] if point["id"] in self.data()["hard"]["rule_battle"] else [])
 
     # -- one case ----------------------------------------------------------------------------------
     def _point(self, case_id: str) -> dict:
