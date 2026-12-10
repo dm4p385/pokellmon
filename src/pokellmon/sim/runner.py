@@ -540,16 +540,77 @@ class WorldPlanner(ScriptedExecutor):
         # oracle that ignored it kept re-targeting one unreachable door to
         # the decision cap.
         blocked = set(getattr(self, "failed_targets", set()) or ())
-        allowed = {label: score for label, score in scores.items()
-                   if label not in blocked}
-        best = max(allowed.values(), default=stay)
-        if best <= stay:
+        runner = getattr(self, "runner", None)
+        label = oracle_label(points, scores, stay, blocked,
+                             bool(runner and runner.config.target_fixes),
+                             lambda: hidden_goals(game, points))
+        if not label:
             self.unresolved = STUCK
             raise StopIteration
-        self.label = min(label for label, score in allowed.items()
-                         if score == best)
+        self.label = label
         self.forced = False
         return super().plan(obs)
+
+
+def hidden_goals(game: SimGame, points: list[dict]) -> list[tuple[int, int]]:
+    """Tiles of the doors and people on this map that are a best next step
+    for the quest but not on the checklist (a person out of view)."""
+    quest = game.world.quest
+    here = quest.node(game.key, (game.x, game.y), game.quest_flags)
+    base = quest.distance(here)
+    listed = {tuple(item["tile"]) for item in points
+              if item["kind"] in ("door", "npc") and item.get("tile")}
+    return sorted(entity[1] for entity, after in quest.actions(here)
+                  if entity[0] in ("door", "npc") and entity[1] not in listed
+                  and quest.distance(after) + 1 == base)
+
+
+def oracle_label(points: list[dict], scores: dict, stay: float,
+                 blocked: set, fixes: bool, goals=lambda: []) -> str:
+    """The quest oracle's choice (WorldPlanner and the E3 oracle arm): the
+    label with the best exact score above staying put, ties by label, never
+    one blocked in this map visit; "" = stop (STUCK).
+
+    With ``fixes`` (RunConfig.target_fixes): when nothing allowed beats
+    staying put but a blocked label would (most often a door or person with
+    no route over seen tiles yet), the unexplored area nearest to it; seeing
+    new ground lifts that kind of block (Runner._visit_failures). When the
+    next step is a person out of view (``goals()``: their tiles) and no
+    unexplored area is listed, the sign or door nearest to them, so the walk
+    brings them on screen.
+
+    The scores come from the quest, which knows the whole world: this is the
+    reference arm's choice, never a model prompt's content."""
+    allowed = {label: score for label, score in scores.items()
+               if label not in blocked}
+    best = max(allowed.values(), default=stay)
+    if best > stay:
+        return min(label for label, score in allowed.items() if score == best)
+    if not fixes:
+        return ""
+    wanted = sorted((score, label) for label, score in scores.items()
+                    if label in blocked and score > stay)
+    tiles = {item["label"]: tuple(item["tile"]) for item in points
+             if item.get("tile")}
+    kinds = {item["label"]: item["kind"] for item in points}
+
+    def nearest(goal_tiles, wanted_kinds):
+        options = [(min(abs(tile[0] - gx) + abs(tile[1] - gy)
+                        for gx, gy in goal_tiles),
+                    wanted_kinds.index(kinds[label]), label)
+                   for label, tile in tiles.items()
+                   if label in allowed and kinds.get(label) in wanted_kinds]
+        return min(options)[2] if options else ""
+
+    if wanted and wanted[-1][1] in tiles:
+        label = nearest([tiles[wanted[-1][1]]], ["region"])
+        if label:
+            return label
+    goal_tiles = goals()
+    if not goal_tiles:
+        return ""
+    return (nearest(goal_tiles, ["region"])
+            or nearest(goal_tiles, ["sign", "door"]))
 
 
 class SnapshotInBattle(SimUnsupported):

@@ -93,7 +93,8 @@ from pokellmon.output import validate_planner_reply  # noqa: E402
 from pokellmon.sim.game import SimEpisodeEnd, SimGame  # noqa: E402
 from pokellmon.sim.quest import BADGE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
-from pokellmon.sim.runner import BridgePolicy, SimRunner, sim_config  # noqa: E402
+from pokellmon.sim.runner import (BridgePolicy, SimRunner,  # noqa: E402
+                                  hidden_goals, oracle_label, sim_config)
 from pokellmon.sim.worldgen import EVAL_SEEDS, generate_world, register, \
     unregister  # noqa: E402
 
@@ -258,13 +259,15 @@ class OracleArm(Arm):
         # A label the harness reported blocked is not named again in this map
         # visit, the same veto a model's prompt shows (failed_targets).
         blocked = set(getattr(teacher, "failed_targets", set()) or ())
-        scores = {label: score
-                  for label, score in (teacher.quest_scores or {}).items()
-                  if label not in blocked}
-        best = max(scores.values(), default=teacher.quest_stay)
-        if best <= teacher.quest_stay:
+        runner = getattr(teacher, "runner", None)
+        points = list(getattr(obs, "point_items", None) or [])
+        label = oracle_label(points,
+                             teacher.quest_scores or {}, teacher.quest_stay,
+                             blocked,
+                             bool(runner and runner.config.target_fixes),
+                             lambda: hidden_goals(teacher.game, points))
+        if not label:
             raise StopIteration
-        label = min(label for label, score in scores.items() if score == best)
         teacher.chats.append({
             "prompt": teacher.planner_prompt or "", "raw": f'set_target("{label}")',
             "repair": False, "name_hits": [], "seconds": 0.0})

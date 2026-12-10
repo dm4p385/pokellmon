@@ -228,6 +228,10 @@ def speaker_for(call, result: str, points: list[dict], after: dict) -> str:
         kind, "no speaker")
 
 
+# Errors that mean "no route over the tiles seen so far" (seen-only walking).
+ROUTE_UNKNOWN = ("no known path", "no way to stand next to")
+
+
 class Runner:
     def __init__(self, emu, policy: Policy, config: RunConfig | None = None,
                  log_path: str | Path | None = None,
@@ -320,6 +324,11 @@ class Runner:
         self.off_target = False
         self.target_history = TargetHistory()
         self.target_failures = FailureCounter()
+        # target_fixes: failures that only said "no route over seen tiles"
+        # (lifted when new ground on that map is seen), and the map whose
+        # visit the failure counts belong to.
+        self.route_failures: dict[tuple[tuple[int, int], str], int] = {}
+        self.failure_map: tuple[int, int] | None = None
         self.target_trigger = ""
 
     # -- setup ------------------------------------------------------------
@@ -383,6 +392,10 @@ class Runner:
             data.get("target_history"))
         self.target_failures = FailureCounter.from_dict(
             data.get("target_failures") or {})
+        self.route_failures = dict(FailureCounter.from_dict(
+            data.get("route_failures") or {}).counts)
+        self.failure_map = (tuple(data["failure_map"])
+                            if data.get("failure_map") else None)
         self.no_target_fired = bool(data.get("no_target_fired", False))
         self.failed_plans = list(data.get("failed_plans", []))
         self.planner_stall = bool(data.get("planner_stall", False))
@@ -453,6 +466,10 @@ class Runner:
             "targets_since_progress": self.targets_since_progress,
             "target_history": self.target_history.to_dict(),
             "target_failures": self.target_failures.to_dict(),
+            **({"route_failures": self._route_failures_dict(),
+                "failure_map": (list(self.failure_map)
+                                if self.failure_map else None)}
+               if self.config.target_fixes else {}),
             "no_target_fired": self.no_target_fired,
             "loop_history": list(self.loop_history),
             "failed_plans": list(self.failed_plans),
@@ -661,13 +678,18 @@ class Runner:
             self.world.update(before, step)
         self.new_tiles = (sum(len(tiles) for tiles in self.world.seen.values())
                           - seen_before)
+        if self.config.target_fixes:
+            self._visit_failures(before)
         target = self.target
         if (self.config.target_fixes and target is not None
-                and target.kind == "region"
-                and target_done(target, before, self.world)):
+                and (target.kind == "region"
+                     and target_done(target, before, self.world)
+                     or target.kind == "npc" and self._talked_and_gone(
+                         target, before))):
             # The area's last unseen tiles came into view on the last step,
-            # after its done check ran on the old seen tiles: finish it now,
-            # before the executor is asked to go to a label that is gone.
+            # after its done check ran on the old seen tiles (or the person
+            # left as the talk ended): finish it now, before the executor is
+            # asked to go to a label that is gone.
             self.pending_triggers.append(self._finish_target(
                 "done", before,
                 Trigger("target done", f"target done: {target.label}",
@@ -702,7 +724,12 @@ class Runner:
             # No target or plan exists before the bedroom: the intro is
             # answered by the executor alone, and planning starts there.
             self.pending_triggers = []
-        if self.pending_triggers:
+        if self.pending_triggers and not (self.config.target_fixes
+                                          and before.get("in_battle")):
+            # target_fixes: a trigger raised in a battle (a gym leader's
+            # talk is done once the battle starts) waits for the battle to
+            # end; before, the planner was asked at every battle step and
+            # named the leader again each time.
             pending = self.pending_triggers
             self.pending_triggers = []
             planner_trigger_step = self.pending_trigger_step
@@ -990,6 +1017,50 @@ class Runner:
         self.counters.latency_ms += latency * 1000
         return self._planner_reply(step, state, key, spec, idle, latency,
                                    rendered, primary, reasons, trigger_step)
+
+    def _note_route_failure(self, map_key, label: str, reason: str) -> None:
+        """target_fixes: count a failure that only said no route over seen
+        tiles, so new ground on that map can lift it."""
+        if self.config.target_fixes and any(
+                words in reason for words in ROUTE_UNKNOWN):
+            key = (tuple(map_key), label)
+            self.route_failures[key] = self.route_failures.get(key, 0) + 1
+
+    def _visit_failures(self, state: dict) -> None:
+        """target_fixes: failure counts are per map visit, as the planner is
+        told ("failed twice in this map visit"); before, they were never
+        reset. A failure for want of a seen route is lifted once new tiles
+        on that map are seen, or a talk there is done (_finish_target): a
+        door that had no known path may have one."""
+        key = (state["map_group"], state["map_num"])
+        if self.failure_map is not None and key != self.failure_map:
+            self.target_failures = FailureCounter()
+            self.route_failures = {}
+        self.failure_map = key
+        if self.new_tiles:
+            self._lift_route_failures(key)
+
+    def _talked_and_gone(self, target, state: dict) -> bool:
+        """An npc target talked to in this scene whose person has left."""
+        key = (state["map_group"], state["map_num"])
+        return (key == tuple(target.map_key) and bool(target.object_id)
+                and self.world.npc_object(key, target.object_id) is None
+                and self.world.talk_done(key, target.label))
+
+    def _lift_route_failures(self, key) -> None:
+        """Undo the failures on map ``key`` that only said no route."""
+        counts = self.target_failures.counts
+        for failure in [f for f in self.route_failures if f[0] == key]:
+            left = counts.get(failure, 0) - self.route_failures.pop(failure)
+            if left > 0:
+                counts[failure] = left
+            else:
+                counts.pop(failure, None)
+
+    def _route_failures_dict(self) -> dict:
+        counter = FailureCounter()
+        counter.counts = dict(self.route_failures)
+        return counter.to_dict()
 
     def _targets_left(self, obs) -> bool:
         """A CHECKLIST label the planner could still set (as resolve_target
@@ -1327,6 +1398,12 @@ class Runner:
         if outcome.startswith(("blocked", "failed")) or (
                 outcome.startswith("expired") and target.attempts):
             self.target_failures.bump(target.map_key, target.label)
+            self._note_route_failure(target.map_key, target.label, outcome)
+        if (self.config.target_fixes and outcome == "done"
+                and target.kind == "npc"):
+            # Talking can move people (a gate steps aside): a way that had
+            # no route may have one now.
+            self._lift_route_failures(tuple(target.map_key))
         self.target = None
         return trigger
 
@@ -1407,6 +1484,15 @@ class Runner:
                 target.attempts += 1
         if (target.kind == "npc" and target.object_id
                 and self.world.npc_object(key, target.object_id) is None):
+            if (self.config.target_fixes
+                    and self._talked_and_gone(target, after)):
+                # Talked to in this scene, then the person left (a gate
+                # person stepping aside): done, as target_done counts a
+                # talk, not "blocked: object gone".
+                return self._finish_target(
+                    "done", after,
+                    Trigger("target done", f"target done: {target.label}",
+                            "target done", {"label": target.label}))
             return self._finish_target(
                 "blocked: object gone", after,
                 Trigger("target_blocked",
@@ -1450,6 +1536,7 @@ class Runner:
                 related = True
             if related:
                 self.target_failures.bump(target.map_key, label)
+                self._note_route_failure(target.map_key, label, result)
                 if self.target_failures.count(target.map_key, label) >= 2:
                     return self._finish_target(
                         f"blocked: {result.split(':', 1)[-1].strip()[:60]}",
