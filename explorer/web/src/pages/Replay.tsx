@@ -7,7 +7,9 @@ import { go, href } from "../lib/router";
 import { badSteps, decisionSteps } from "../lib/verdict";
 import { Await, copyText, Crumbs, Menu, Panel, Src } from "../components/common";
 import { Strips } from "../components/Strips";
-import { HappenedBody, HiddenBox, ModelBody, SetupView, WorldPanelFor } from "../components/StepViews";
+import { HappenedBody, HiddenBox, ModelBody, QuestBar, SetupView, WorldPanelFor } from "../components/StepViews";
+import type { MapPaths } from "../components/WorldMap";
+import { checklistAt } from "../lib/checklist";
 import { ReferencePanel } from "../components/ReferencePanel";
 import { useSourceTitle } from "./hooks";
 
@@ -22,7 +24,11 @@ export function Replay({ sid, caseId, arm, step }: { sid: string; caseId: string
   const tl = useApi<Timeline>(paths.timeline(sid, caseId, arm));
   return (
     <Await res={caseRes}>
-      {(c) => <Await res={tl}>{(t) => <Body sid={sid} c={c} t={t} step={step} />}</Await>}
+      {(c) => (
+        <Await res={tl} loading={<span><b>Replaying {c.setup.kind === "battle" ? "the battle" : "the run"} from the seed…</b> <span className="muted">The game is rebuilt step by step from the recorded replies and checked against the recorded result. The first time this takes from about a second to twenty; after that it is cached.</span></span>}>
+          {(t) => <Body sid={sid} c={c} t={t} step={step} />}
+        </Await>
+      )}
     </Await>
   );
 }
@@ -58,18 +64,21 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
     return () => { live = false; };
   }, [wp]);
 
-  const { trail, full } = useMemo(() => {
-    if (!cur || cur.state.kind !== "world") return { trail: [] as [number, number][][], full: [] as [number, number][][] };
+  const paths = useMemo<MapPaths>(() => {
+    const out: MapPaths = { past: [], recent: [], future: [] };
+    if (!cur || cur.state.kind !== "world") return out;
     const map = cur.state.map;
-    const f: [number, number][][] = [];
-    const tr: [number, number][][] = [];
-    steps.slice(0, n).forEach((s) => {
-      if (s.state.kind !== "world" || s.state.map !== map || s.state.path.length < 2) return;
-      f.push(s.state.path);
-      if (s.i >= n - 8) tr.push(s.state.path);
-    });
-    return { trail: tr, full: f };
+    for (const s of steps) {
+      if (s.i === n || s.state.kind !== "world" || s.state.map !== map || s.state.path.length < 2) continue;
+      if (s.i > n) out.future.push(s.state.path);
+      else {
+        out.past.push(s.state.path);
+        if (s.i >= n - 8) out.recent.push(s.state.path);
+      }
+    }
+    return out;
   }, [steps, n, cur]);
+  const checklist = useMemo(() => checklistAt(steps, n), [steps, n]);
 
   // keyboard
   const ref = useRef({ n, seek, decs, bads, last });
@@ -138,6 +147,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
           <span className="muted small">{t.commit ? <>commit <code>{t.commit}</code></> : "commit not recorded"}</span>
         </div>
       </div>
+      <QuestBar world={world} c={c} steps={steps} n={n} onSeek={seek} />
       {failed.length > 0 && (
         <div className="banner-bad" role="alert">
           <h3>This replay does NOT match the recorded run.</h3>
@@ -183,7 +193,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
         <div className="col">
           <Panel title={kind === "battle" ? "WORLD · the battle" : `WORLD · ${cur.state.kind === "world" ? cur.state.map_name : ""}`}
             right={<span className="muted small">{kindWord} at {cur.t_label}</span>}>
-            <WorldPanelFor step={cur} world={world} trail={trail} full={full} />
+            <WorldPanelFor step={cur} world={world} paths={paths} checklist={checklist.items} checklistFrom={checklist.from} />
           </Panel>
           <Panel title="WHAT HAPPENED"><HappenedBody step={cur} /></Panel>
           <Panel title="REFERENCE" right={cur.judgement ? <span className="muted small">{cur.judgement.kind === "solver" ? "solver" : cur.judgement.kind === "oracle" ? "oracle" : "harness check"}</span> : undefined}>
@@ -202,7 +212,7 @@ function Body({ sid, c, t, step }: { sid: string; c: CaseDetail; t: Timeline; st
           <button className="btn sm" onClick={() => copyText(location.href)}>Copy link to this step</button>
         </div></div>
         <div className="pb">
-          <dl className="kv"><dt>File</dt><dd><code>{cur.source.file}</code></dd><dt>Rows</dt><dd>{cur.source.rows ? <code>{cur.source.rows}</code> : <span className="muted">not recorded</span>}</dd><dt>Commit</dt><dd>{cur.source.commit ? <code>{cur.source.commit}</code> : <span className="muted">not recorded</span>}</dd></dl>
+          <dl className="kv"><dt>File</dt><dd><code>{cur.source.file}</code></dd><dt>Rows</dt><dd>{cur.source.rows ? <code>{cur.source.rows}</code> : <span className="muted">not recorded</span>}</dd><dt>Commit</dt><dd>{cur.source.commit ?? t.commit ? <code>{cur.source.commit ?? t.commit}</code> : <span className="muted">not recorded</span>}</dd></dl>
           {debug ? <pre style={{ marginTop: 10 }}>{JSON.stringify({ ...cur, seen: { ...cur.seen, prompt: cur.seen.prompt ? `(${cur.seen.prompt.length} chars, shown above)` : cur.seen.prompt } }, null, 1)}</pre> : <div className="muted small" style={{ marginTop: 8 }}>Turn on Debug in the header to see the raw step JSON.</div>}
         </div>
       </div>

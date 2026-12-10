@@ -7,12 +7,24 @@ import { verdictWords } from "../lib/verdict";
 
 /* ---------- loading and errors ---------- */
 
-export function Await<T>({ res, children }: { res: Loaded<T>; children: (d: T) => ReactNode }) {
+function Elapsed() {
+  const [s, setS] = useState(0);
+  useEffect(() => {
+    const t0 = Date.now();
+    const id = setInterval(() => setS(Math.floor((Date.now() - t0) / 1000)), 500);
+    return () => clearInterval(id);
+  }, []);
+  return <span className="muted small"> {s}s</span>;
+}
+
+/** `loading` replaces the plain "Loading…" for slow requests (a world timeline is replayed from its seed). */
+export function Await<T>({ res, children, loading }: { res: Loaded<T>; children: (d: T) => ReactNode; loading?: ReactNode }) {
   if (res.state === "loading")
     return (
       <div className="stateview" role="status">
         <span className="spinner" />
-        Loading…
+        {loading ?? "Loading…"}
+        <Elapsed />
       </div>
     );
   if (res.state === "error")

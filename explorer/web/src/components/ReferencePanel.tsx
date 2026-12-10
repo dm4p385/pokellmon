@@ -119,7 +119,28 @@ function Oracle({ j, v }: { j: OracleJudgement; v: ReturnType<typeof stepVerdict
           <div className="num">{s.score.toFixed(2)}</div>
         </div>
       ))}
-      <p className="muted small" style={{ marginTop: 8 }}>Higher is better. Scores are the generator's exact value of each target for finishing the quest. A real player cannot see them, so they are listed under “Not on screen”. Bars start just below the lowest score, so only the ordering and gaps are meaningful.</p>
+      <OracleWords j={j} />
+    </div>
+  );
+}
+
+/** The oracle's scores in plain words (rule: Quest.score_labels_at in src/pokellmon/sim/quest.py). */
+function OracleWords({ j }: { j: OracleJudgement }) {
+  const f = (v: number) => v.toFixed(2).replace(/\.00$/, "");
+  const chosen = j.scores.find((x) => x.label === j.chosen);
+  const best = j.scores.find((x) => x.label === j.best);
+  const low = Math.min(...j.scores.map((x) => x.score));
+  const tiedLow = j.scores.filter((x) => x.score === low).map((x) => x.label);
+  let verdict: string;
+  if (j.accepted === false) verdict = `The harness rejected the reply${j.rejected_reason ? ` (${j.rejected_reason})` : ""}, so no target was taken and this step counts as wrong.`;
+  else if (!chosen || !best) verdict = "The chosen label is not among the scored labels, so there is nothing to compare.";
+  else if (chosen.score >= best.score) verdict = `The model's label ${chosen.label} has the top score (${f(chosen.score)}), so it counts as best.`;
+  else verdict = `The model's label ${chosen.label} scores ${f(chosen.score)}, which is ${f(best.score - chosen.score)} below the best label ${best.label} (${f(best.score)}). The harness accepted it, so it counts as fine, not wrong: only a rejected reply is wrong.`;
+  return (
+    <div className="oracle-words">
+      <p><b>How to read the scores.</b> A label's score is minus the number of planner targets still needed to reach the badge if the player takes that label now: −1 for the target itself, minus the targets left after it. So <b>higher (closer to 0) is better</b>: −3 leaves a short path, −18 a long one. A gap of 1 is about one extra target on the way. Labels that change nothing (a sign, a door that leads nowhere new) share the lowest score{tiedLow.length > 1 ? `; here ${tiedLow.join(", ")} tie at ${f(low)}` : ""}. A half point is the oracle's tie-break: when the best target is not on screen, the unseen area nearest to it scores 0.5 better.</p>
+      <p><b>This decision.</b> {best ? <>The best label was <b>{best.label}</b> ({f(best.score)}). </> : null}{verdict}</p>
+      <p className="muted small">The scores are the generator's exact knowledge of the quest. A real player cannot see them, so they are also listed under “Not on screen”. Bars start just below the lowest score; only the ordering and the gaps mean anything.</p>
     </div>
   );
 }
