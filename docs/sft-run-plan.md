@@ -11,7 +11,7 @@ evaluation. Everything up to renting the GPU is prepared.
 
 | Input | Where | State |
 |---|---|---|
-| Planner data | `states/sft/planner_subq_v4` | 150 worlds, seeds 5000-5149, final harness (`target_fixes`), SubQ over HTTP; 512/512 dry-run prompts re-render byte-exact |
+| Planner data | `states/sft/planner_subq_v4` | 150 worlds, seeds 5000-5149, final harness (`target_fixes`), SubQ over HTTP; 8,078/8,078 prompts re-render byte-exact |
 | Executor data | `states/sft/executor_subq_v4` | 5,485 kept rows from 1,400 worlds, 0 gated |
 | Battle data | `states/sft/battle_solver` | 144 strategic rows after the 12 losing-label drops |
 | Trainer | `train/sft_lora.py`, `train/vast_run.sh` | smoke-tested on 0.8B (CPU); never run on CUDA yet |
@@ -19,9 +19,10 @@ evaluation. Everything up to renting the GPU is prepared.
 | Eval arm | `qwen_sft` in `spike/eval_decisions.py` | E3, E6 and E7 accept it; the explorer shows it |
 | Eval runner | `scratch/serving/run_final_arm_kaggle.sh` | `ARM=qwen_sft SLUG=<kernel>`; E7, E3 and E6 together, resumable |
 
-## 1. Build mix v3
+## 1. Build mix v3 (done)
 
-This takes about 20 s. Run it after the planner regen has finished:
+`scratch/after_regen.sh` built it at 09:19 with these commands. A rebuild
+takes about 20 s.
 
 ```bash
 cd .superpowers/wt/dead-end-stop
@@ -35,11 +36,24 @@ S=$PWD/states/sft
 **Decision: cap the executor at 2,400 rows.** Easy to change: the
 `--executor-cap` flag, and a rebuild takes 20 s.
 
-| | Uncapped (dry run on 80 of 150 worlds) | Capped at 2,400 (expected, 150 worlds) |
+| | Uncapped (dry run on 80 of 150 worlds) | Capped at 2,400 (built 09:19, 150 worlds) |
 |---|---|---|
-| Planner | 415 rows, 6.9% | about 780 rows, about 24% |
-| Battle | 144 rows, 2.4% | 144 rows, about 4% |
-| Executor | 5,485 rows, 90.8% | 2,400 rows, about 72% |
+| Planner | 415 rows, 6.9% | 1,047 rows, 29.2% |
+| Battle | 144 rows, 2.4% | 144 rows, 4.0% |
+| Executor | 5,485 rows, 90.8% | 2,400 rows, 66.8% |
+
+**Built:** `states/sft/mix/v3` has 3,591 rows, split 3,371 train and 220
+validation, from 1,602 seeds.
+
+**Checks:**
+- `sft_mix_check`: ALL PASS.
+- Replay check: 8,078 of 8,078 planner prompts re-render identical.
+- No row over 8,192 tokens.
+
+**Tokens:** 6.42M per epoch. Medians:
+- planner: 2,687 tokens per example (reply 94);
+- executor: 1,519 (reply 7);
+- battle: 1,054.
 
 Why cap:
 - Executor replies are 6-8 tokens and mostly deterministic: SubQ matched the
@@ -69,7 +83,7 @@ Skip the Quadro RTX 8000 offers: Turing has no bf16.
 `cuda_max_good` of 12.8 or higher and at least 300 Mbps down.
 
 **Estimate:**
-- Tokens: about 5.8M per epoch, 3 epochs, so about 17M.
+- Tokens: 6.42M per epoch, 3 epochs, so about 19M.
 - Time: about 2 h of training, plus about 30 min of setup and smoke test.
 - Cost: **about $1-1.5**.
 
