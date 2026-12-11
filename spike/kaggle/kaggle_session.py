@@ -236,6 +236,8 @@ def main() -> int:
     parser.add_argument("--gpus", type=int, default=2, help="GPUs the session must have")
     parser.add_argument("--poll", type=float, default=30)
     parser.add_argument("--max-hours", type=float, default=11.5)
+    parser.add_argument("--wait-hours", type=float, default=4,
+                        help="how long to wait for a machine before giving up")
     parser.add_argument("--until-screen", default="",
                         help="cancel once this screen has run and ended")
     parser.add_argument("--ca", type=Path, default=DEFAULT_CA)
@@ -263,7 +265,11 @@ def main() -> int:
     op = kaggle.create_session(args.kernel, args.shape, internet=True)
     session_id = (op.get("metadata") or {}).get("kernelSessionId")
     stamp("session id", session_id, "- waiting for the machine")
-    op = kaggle.wait_operation(op, deadline_s=1800)
+    try:
+        op = kaggle.wait_operation(op, deadline_s=args.wait_hours * 3600)
+    except TimeoutError as error:
+        stamp("FATAL=", error)
+        cancel(1)
     session_id = session_id or (op.get("metadata") or {}).get("kernelSessionId")
     url = (op.get("response") or {}).get("jupyterUrl")
     if not url:
