@@ -514,3 +514,38 @@ fixes A-I. Qwen is served on Kaggle T4x2 (TP=2, fp16). SubQ runs over HTTP.
   (`spike/eval_fr_episodes.py`), so the harness is the same.
 - **Pending:** Qwen's last 48 E3 worlds and 8 E6 episodes wait on Kaggle
   kernel live22, queued since 07:09.
+
+## SFT v1 run (2026-12-11)
+
+- **Box:** Vast RTX 6000 Ada 48 GB, spot at the minimum bid $0.2005/h
+  (instance 65270139). Kaggle's T4 queue and interactive sessions never
+  allocated a GPU in more than 4 h (7.4 of 30 weekly hours used), so the
+  9B baseline arm moves to the Vast eval box with the SFT arm.
+- **Run:** Qwen3.5-9B, bf16 LoRA r16/alpha 32 on all attention and MLP
+  projections (29.1M trainable), mix v3 (3,371 train / 220 val), 3 epochs,
+  1,266 steps, effective batch 8, lr 1e-4 cosine. About 4.6-5.3 s/step,
+  2,300-2,650 tokens/s, 37.5 GB of 48 GB, GPU at 100%.
+- **Cost:** $0.47 GPU on the ledger (2.31 h incl. loading), no reclaims.
+- **Val loss:** 0.366 (100), 0.329, 0.311, 0.303 (400), 0.311, 0.307,
+  **0.2945 (700, best)**, 0.301, 0.310, 0.310, 0.313, 0.314, 0.3135 (1266).
+  Train loss fell to ~0.22-0.28 in epoch 3: epoch 3 overfits.
+- **Behaviour probe (30 held-out val prompts, exact action match):**
+
+| Step | Planner (10) | Executor (15) | Battle (5) |
+|---|---|---|---|
+| 422 (epoch 1) | 3 | 15 | 1 |
+| 844 (epoch 2) | 7 | 15 | 1 |
+| 1266 (epoch 3) | 6 | 15 | 1 |
+
+- **Adapters:** `states/sft/runs/sft-v1/best_adapter` (step 700, default
+  for the evals) and the final one in `states/sft/runs/sft-v1/`.
+- **Incidents, both mine:** (1) the val-patience check was inverted (`<`
+  for `>`) and stopped the run at step 400 with val loss still falling;
+  the format checks only produced two evals, so it never fired. The driver
+  was hard-killed before it destroyed the box; resumed from checkpoint-400
+  after clearing `should_training_stop` saved in its trainer state. Lost
+  about 3 GPU-minutes. (2) The driver's 60 s sync loop died under
+  `pipefail` when the local checkpoint dir did not exist yet; a stand-in
+  loop pulled checkpoints instead. Fixed in d37ca91.
+- **Open:** battle is 1/5 at every probe; look at its replies before the
+  evals (too few rows to judge, and the exact-match probe may be strict).
