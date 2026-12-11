@@ -584,6 +584,13 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
 
         # -- trainer events -----------------------------------------------
         def on_train_begin(self, args, state, control, **kwargs):
+            # On --resume the trainer state already holds the earlier evals:
+            # keep the best-adapter bar and the rising-val window intact.
+            self.evals = [(row.get("step"), float(row["eval_loss"]))
+                          for row in state.log_history if "eval_loss" in row]
+            if self.evals:
+                self.best_eval = min(loss for _, loss in self.evals)
+            self.gate_done = state.global_step >= self.args.early_gate_step
             self.status(state, "running")
 
         def on_log(self, args, state, control, logs=None, **kwargs):
@@ -671,7 +678,7 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
             losses = [loss for _, loss in self.evals]
             patience = max(1, self.args.val_patience)
             if (len(losses) >= patience + 1
-                    and all(losses[-i] < losses[-i - 1]
+                    and all(losses[-i] > losses[-i - 1]
                             for i in range(1, patience + 1))):
                 self.abort(control, state,
                            f"val loss rose for {patience} consecutive evals: "

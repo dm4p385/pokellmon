@@ -239,13 +239,13 @@ last_synced_step() {
     local dir="states/sft/runs/$RUN/checkpoints" step
     step=$(ls -1 "$dir" 2>/dev/null |
            sed -n 's/^checkpoint-\([0-9][0-9]*\)$/\1/p' |
-           sort -n | tail -n 1)
+           sort -n | tail -n 1) || true
     if [ -n "$step" ]; then echo "step $step"; else echo "none"; fi
 }
 
 latest_local_checkpoint() {
     ls -1d "states/sft/runs/$RUN"/checkpoints/checkpoint-* 2>/dev/null |
-        sed 's#.*/##' | sort -t- -k2 -n | tail -n 1
+        sed 's#.*/##' | sort -t- -k2 -n | tail -n 1 || true
 }
 
 # Keep only the two highest-step checkpoints (checkpoint-N sorts by N).
@@ -593,7 +593,7 @@ printf -v QUOTED_ARGS '%q ' "${REMOTE_ARGS[@]}"
     # the log from the earlier attempt.
     echo "\$PY train/sft_lora.py $QUOTED_ARGS \"\$@\" 2>&1 | tee -a logs/$RUN.log"
     echo 'code=${PIPESTATUS[0]}'
-    echo 'echo "$code" > logs/$RUN.exit'
+    echo "echo \"\$code\" > logs/$RUN.exit"
     echo 'exit "$code"'
 } | remote "cat > '$REMOTE_DIR/run.sh'"
 

@@ -100,7 +100,11 @@ def snapshot(run: str) -> str:
     # -- speed / time ------------------------------------------------------
     out.append(section("time"))
     elapsed = status.get("elapsed_s")
-    recent = [m for m in train if m.get("elapsed_s")][-8:]
+    timed = [m for m in train if m.get("elapsed_s")]
+    # A --resume restarts the trainer's clock: only time rows since then.
+    restart = max((i for i in range(1, len(timed))
+                   if timed[i]["elapsed_s"] < timed[i - 1]["elapsed_s"]), default=0)
+    recent = timed[restart:][-8:]
     pace = None
     if len(recent) >= 2 and recent[-1]["step"] > recent[0]["step"]:
         pace = ((recent[-1]["elapsed_s"] - recent[0]["elapsed_s"])
@@ -170,7 +174,8 @@ def snapshot(run: str) -> str:
         out.append(dim("no checkpoint synced yet (every 5 min)"))
     if status.get("best_adapter"):
         out.append(f"best adapter on the box: {status['best_adapter']}")
-    driver = (base / "driver.log").read_text(errors="replace") if (base / "driver.log").exists() else ""
+    driver = "\n".join((base / name).read_text(errors="replace")
+                       for name in ("driver.log", "finish.log") if (base / name).exists())
     events = [line for line in driver.splitlines()
               if re.search(r"RECLAIMED|resumed|ABORT|destroy|DESTROY|ssh .*failed|FAILED", line)
               and "Ctrl-C pulls logs" not in line]
