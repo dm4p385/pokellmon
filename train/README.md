@@ -18,6 +18,7 @@ reproducible pipeline and a clean adapter, not a finished agent.
 | `train/sft_lora.py` | The trainer (Unsloth on CUDA, transformers+PEFT/TRL elsewhere) |
 | `train/smoke_test.py` | Local CPU check: masking proof, 5 steps, adapter reload |
 | `train/check_sft_format.py` | Local CPU PASS/FAIL checks: masking, serving template match, lengths, LoRA targets |
+| `train/test_train_guards.py` | Fast CPU unit tests: val patience, resume seeding/pace, probe selection, vast_run.sh helpers |
 | `train/vast_run.sh` | Push to a Vast box, train in screen/tmux, pull results |
 | `train/requirements.txt` | Pinned library versions |
 
@@ -80,6 +81,12 @@ template, length table, adapter keys) is one command:
 > This checkout's `.venv` is a symlink to the main one, whose `python` points
 > at 3.15 while its packages live under 3.14. Use `.venv/bin/python3.14`
 > (or fix the symlink) - `.venv/bin/python` will not see torch.
+
+The monitor/probe unit tests are fast and need no model (3.14 for torch):
+
+```bash
+.venv/bin/python3.14 -m unittest discover -s train -p 'test_*.py' -v
+```
 
 ## The real run on Vast
 
@@ -157,9 +164,10 @@ With `--monitor` the trainer writes, next to the adapter:
 | File | Contents |
 |---|---|
 | `train.log` | a copy of everything printed |
-| `metrics.jsonl` | every 5 steps: step, epoch, loss, lr, grad_norm, tokens_per_s, elapsed_s, eta_s, gpu_mem_gb; plus each eval loss |
+| `metrics.jsonl` | every 5 steps: step, epoch, loss, lr, grad_norm, tokens_per_s, elapsed_s, eta_s, gpu_mem_gb; plus each eval loss, and a separate row per eval with `eval_<source>_loss`/`_tokens`/`_n` and `source_eval_s` |
 | `status.json` | `{state: running\|done\|aborted, reason, step, total_steps, eta_s, best_adapter}`, rewritten every step |
-| `probe.jsonl` | per-source match rate of the greedy behaviour probe at each epoch end |
+| `probe.jsonl` | per-source (and overall) match rate of the greedy behaviour probe at each epoch end |
+| `probe_replies.jsonl` | every probe reply: step, epoch, source, val index, target, raw reply, parsed answer, correct |
 | `epoch-N/`, `best_adapter/` | adapter-only checkpoints; `best_adapter` is the lowest val loss |
 | `checkpoint-N/` | full HF checkpoints (`--save-steps` / `--save-every-min`), resumable with `--resume` |
 | `history.jsonl` | the Trainer's full log history |
@@ -176,7 +184,18 @@ The run exits with code **3** and an `ABORT:` line when:
 
 `--probe` (implied `--monitor`) generates greedily for 30 fixed val rows
 (10 planner, 15 executor, 5 battle) with the serving template and scores them
-with the same parsing as `spike/eval_decisions.py`.
+with the same parsing as `spike/eval_decisions.py`. Every reply is written to
+`probe_replies.jsonl`. `--probe-all` probes every val row instead of the 30-row
+sample, `--probe-batch-size N` sets how many rows share one `generate()` call
+(default 8), and `--probe-at-start` also probes at step 0, before training, for
+a base-model comparison (a resumed run starts above step 0 and skips it).
+
+Each eval also logs a per-source val loss (`eval_planner_loss`,
+`eval_executor_loss`, `eval_battle_loss`) from one extra forward pass over the
+val rows, with no backward pass. It is a separate metrics row: `eval_loss`
+itself is unchanged, so the best-adapter and patience logic still use it.
+`source_eval_s` (and `source_eval_overhead` against the Trainer's
+`eval_runtime`) record what the extra pass cost.
 
 ## Settings, in plain words
 

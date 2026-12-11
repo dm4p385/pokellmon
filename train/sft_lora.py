@@ -148,6 +148,14 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--probe", action="store_true",
                       help="behaviour probe on 30 val rows at each epoch end "
                            "(implies --monitor)")
+    watch.add_argument("--probe-all", action="store_true",
+                       help="probe every val row instead of the 30-row sample "
+                            "(implies --probe)")
+    watch.add_argument("--probe-at-start", action="store_true",
+                       help="also probe once before training, at step 0, for "
+                            "a base-model comparison (implies --probe)")
+    watch.add_argument("--probe-batch-size", type=int, default=8,
+                       help="rows per generate() call in the probe")
     watch.add_argument("--probe-tokens", type=int, default=64,
                       help="max new tokens for executor/battle probes")
     watch.add_argument("--probe-planner-tokens", type=int, default=400,
@@ -238,11 +246,17 @@ def encode_example(tokenizer, messages: list[dict], max_len: int,
 
 
 def prepare(tokenizer, rows: list[list[dict]], max_len: int,
-            enable_thinking: bool) -> tuple[list[dict], int, dict]:
-    """Encode rows; return (examples, skipped over-length, token stats)."""
+            enable_thinking: bool,
+            sources: list[str] | None = None) -> tuple[list[dict], int, dict]:
+    """Encode rows; return (examples, skipped over-length, token stats).
+
+    ``sources`` (one label per row) is copied onto each kept example as
+    ``source`` so the per-source eval and the probe can group by it; skipped
+    rows are simply absent.
+    """
     examples, skipped = [], 0
     prompt_lens, reply_lens = [], []
-    for messages in rows:
+    for index, messages in enumerate(rows):
         example = encode_example(tokenizer, messages, max_len, enable_thinking)
         if example is None:
             skipped += 1
@@ -260,6 +274,8 @@ def prepare(tokenizer, rows: list[list[dict]], max_len: int,
             continue
         prompt_lens.append(prompt_len)
         reply_lens.append(len(example["input_ids"]) - prompt_len)
+        if sources is not None:
+            example["source"] = sources[index]
         examples.append(example)
     stats = {"examples": len(examples), "skipped_over_length": skipped,
              "tokens_total": sum(len(e["input_ids"]) for e in examples),
@@ -440,6 +456,48 @@ def to_dataset(examples: list[dict]):
     return Dataset.from_list(examples)
 
 
+def per_source_losses(model, examples: list[dict], batch_size: int,
+                      collator) -> dict[str, dict]:
+    """Token-weighted eval loss per ``source``, in one extra forward pass.
+
+    Each example's loss is the mean over its supervised tokens, so weighting
+    it by that count gives the source's true per-token loss.  No gradients and
+    no backward pass; the model's training flag is restored.
+    """
+    import torch
+    results: dict[str, dict] = {}
+    if not examples:
+        return results
+    was_training = model.training
+    model.eval()
+    try:
+        for source in dict.fromkeys(e.get("source", "?") for e in examples):
+            indexes = [i for i, e in enumerate(examples)
+                       if e.get("source", "?") == source]
+            # Similar lengths per batch: less padding, same token-weighted loss.
+            indexes.sort(key=lambda i: len(examples[i]["input_ids"]))
+            total_loss, total_tokens, count = 0.0, 0, 0
+            with torch.no_grad():
+                for start in range(0, len(indexes), max(1, batch_size)):
+                    batch = [examples[i] for i in
+                             indexes[start:start + max(1, batch_size)]]
+                    inputs = collator(batch)
+                    inputs = {key: value.to(model.device)
+                              for key, value in inputs.items()}
+                    tokens = int((inputs["labels"] != IGNORE_INDEX).sum())
+                    loss = float(model(**inputs).loss)
+                    total_loss += loss * tokens
+                    total_tokens += tokens
+                    count += len(batch)
+            results[source] = {
+                "loss": total_loss / total_tokens if total_tokens else None,
+                "tokens": total_tokens, "n": count}
+    finally:
+        if was_training:
+            model.train()
+    return results
+
+
 # -- monitoring: stdout tee, status, early gate, stops, probe ----------------
 #
 # The probe parsers below are copies of spike/eval_decisions.py
@@ -497,6 +555,47 @@ def probe_correct(source: str, reply: str, target: str) -> bool:
     return got is not None and got == probe_answer(source, target)
 
 
+PROBE_SAMPLE = (("planner", 10), ("executor", 15), ("battle", 5))
+
+
+def probe_selection(sources: list[str],
+                    counts: tuple[tuple[str, int], ...] | None = PROBE_SAMPLE
+                    ) -> list[tuple[str, int]]:
+    """(source, val index) pairs for the probe.
+
+    ``counts=None`` selects every row (``--probe-all``); otherwise up to
+    ``count`` rows per source, spread evenly over that source's indexes.
+    """
+    if counts is None:
+        return [(source, index) for index, source in enumerate(sources)]
+    picked = []
+    for source, count in counts:
+        indexes = [i for i, label in enumerate(sources) if label == source]
+        if not indexes:
+            continue
+        if len(indexes) > count and count > 1:
+            indexes = [indexes[round(i * (len(indexes) - 1) / (count - 1))]
+                       for i in range(count)]
+        else:
+            indexes = indexes[:count]
+        picked += [(source, index) for index in indexes]
+    return picked
+
+
+def rising_patience(losses: list[float], patience: int) -> list[float] | None:
+    """The last patience+1 losses when the last `patience` evals all rose.
+
+    None otherwise: a fall anywhere in the window resets it.
+    """
+    patience = max(1, patience)
+    if len(losses) < patience + 1:
+        return None
+    window = losses[-(patience + 1):]
+    if all(window[i + 1] > window[i] for i in range(patience)):
+        return window
+    return None
+
+
 def classify_source(messages: list[dict]) -> str:
     """planner / executor / battle from the prompt, when meta.jsonl is absent."""
     prompt = messages[0]["content"]
@@ -525,7 +624,8 @@ def val_sources(path: str, rows: list[list[dict]], meta_path: str) -> list[str]:
 
 
 def make_monitor(args, out: Path, model, tokenizer, val_messages,
-                 val_sources_, train_stats):
+                 val_sources_, train_stats, val_examples=None,
+                 collator=None):
     """A TrainerCallback: metrics.jsonl, status.json, early gate, stops, probe."""
     from transformers import TrainerCallback
     import torch
@@ -533,6 +633,7 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
     class _Monitor(TrainerCallback):
         def __init__(self):
             self.started = time.time()
+            self.clock = time.time  # injectable, so the pace maths is testable
             self.losses: list[tuple[int, float]] = []
             self.evals: list[tuple[int, float]] = []
             self.best_eval = math.inf
@@ -544,11 +645,12 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
             self.handle = (out / "metrics.jsonl").open("a")
             self.mean_tokens = (train_stats["tokens_total"]
                                 / max(1, train_stats["examples"]))
-            self.probe_rows = list(zip(val_sources_, val_messages))
+            self.val_examples = val_examples or []
+            self.collator = collator
 
         # -- small helpers ------------------------------------------------
         def elapsed(self) -> float:
-            return time.time() - self.started
+            return self.clock() - self.started
 
         def eta(self, state) -> float | None:
             if not state.global_step or not state.max_steps:
@@ -597,6 +699,11 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
             self.gate_done = state.global_step >= self.args.early_gate_step
             self.first_step = state.global_step
             self.status(state, "running")
+            # Step 0 is the base model (LoRA is zero-initialised), so this is
+            # the before number.  A resumed run starts above 0 and skips it.
+            if self.args.probe and self.args.probe_at_start \
+                    and state.global_step == 0:
+                self.probe(state)
 
         def on_log(self, args, state, control, logs=None, **kwargs):
             if not logs:
@@ -680,15 +787,47 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
                 self.best_path = str(path)
                 print(f"best adapter (val loss {value:.4f}) -> {path}",
                       flush=True)
-            losses = [loss for _, loss in self.evals]
-            patience = max(1, self.args.val_patience)
-            if (len(losses) >= patience + 1
-                    and all(losses[-i] > losses[-i - 1]
-                            for i in range(1, patience + 1))):
+            self.source_eval(state, metrics)
+            window = rising_patience([loss for _, loss in self.evals],
+                                     self.args.val_patience)
+            if window is not None:
                 self.abort(control, state,
-                           f"val loss rose for {patience} consecutive evals: "
-                           + ", ".join(f"{loss:.4f}"
-                                       for loss in losses[-(patience + 1):]))
+                           f"val loss rose for {max(1, self.args.val_patience)} "
+                           "consecutive evals: "
+                           + ", ".join(f"{loss:.4f}" for loss in window))
+
+        def source_eval(self, state, metrics) -> None:
+            """Per-source val loss from one extra forward pass (no backward).
+
+            ``eval_loss`` itself is untouched: this writes a separate
+            metrics.jsonl row, so patience and the best adapter still key on
+            the Trainer's own number.
+            """
+            if not self.val_examples or self.collator is None:
+                return
+            began = self.clock()
+            results = per_source_losses(self.model, self.val_examples,
+                                        max(1, self.args.batch_size),
+                                        self.collator)
+            seconds = self.clock() - began
+            row = {"step": state.global_step,
+                   "source_eval_s": round(seconds, 1)}
+            if "eval_runtime" in metrics:
+                runtime = float(metrics["eval_runtime"])
+                row["eval_runtime_s"] = round(runtime, 1)
+                row["source_eval_overhead"] = round(
+                    seconds / runtime, 3) if runtime > 0 else None
+            for source, info in results.items():
+                row[f"eval_{source}_loss"] = (
+                    round(info["loss"], 6) if info["loss"] is not None else None)
+                row[f"eval_{source}_tokens"] = info["tokens"]
+                row[f"eval_{source}_n"] = info["n"]
+            self.metric(row)
+            parts = [f"{source} {info['loss']:.4f} ({info['n']} rows)"
+                     if info["loss"] is not None else f"{source} -"
+                     for source, info in results.items()]
+            print("per-source val: " + ", ".join(parts)
+                  + f"  [{seconds:.1f} s]", flush=True)
 
         def on_epoch_end(self, args, state, control, **kwargs):
             epoch = int(round(state.epoch or 0))
@@ -709,53 +848,71 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
             old_side = tokenizer.padding_side
             self.model.eval()
             tokenizer.padding_side = "left"
-            picked = []
-            for source, count in (("planner", 10), ("executor", 15),
-                                  ("battle", 5)):
-                indexes = [i for i, label in enumerate(val_sources_)
-                           if label == source]
-                if not indexes:
-                    continue
-                if len(indexes) > count and count > 1:
-                    indexes = [indexes[round(i * (len(indexes) - 1)
-                                             / (count - 1))]
-                               for i in range(count)]
-                else:
-                    indexes = indexes[:count]
-                picked += [(source, val_messages[i]) for i in indexes]
+            picked = probe_selection(
+                val_sources_, None if self.args.probe_all else PROBE_SAMPLE)
+            batch_size = max(1, self.args.probe_batch_size)
             results: dict[str, list[bool]] = {}
-            for source in ("planner", "executor", "battle"):
-                batch = [(label, messages) for label, messages in picked
-                         if label == source]
-                if not batch:
-                    continue
-                prompts = [tokenizer.apply_chat_template(
-                    messages[:-1], add_generation_prompt=True, tokenize=False,
-                    enable_thinking=False) for _, messages in batch]
-                encoded = tokenizer(prompts, return_tensors="pt", padding=True,
-                                    add_special_tokens=False)
-                encoded = {key: value.to(self.model.device)
-                           for key, value in encoded.items()}
-                limit = (self.args.probe_planner_tokens if source == "planner"
-                         else self.args.probe_tokens)
-                with torch.no_grad():
-                    output = self.model.generate(
-                        **encoded, max_new_tokens=limit, do_sample=False,
-                        pad_token_id=tokenizer.pad_token_id)
-                new_ids = output[:, encoded["input_ids"].shape[1]:]
-                results[source] = [
-                    probe_correct(source, tokenizer.decode(ids,
-                                                           skip_special_tokens=True),
-                                  messages[-1]["content"])
-                    for (_, messages), ids in zip(batch, new_ids)]
-            tokenizer.padding_side = old_side
-            if was_training:
-                self.model.train()
+            replies = (out / "probe_replies.jsonl").open("a")
+            try:
+                for source in ("planner", "executor", "battle"):
+                    batch = [(index, val_messages[index])
+                             for label, index in picked if label == source]
+                    if not batch:
+                        continue
+                    limit = (self.args.probe_planner_tokens
+                             if source == "planner"
+                             else self.args.probe_tokens)
+                    hits: list[bool] = []
+                    for start in range(0, len(batch), batch_size):
+                        chunk = batch[start:start + batch_size]
+                        prompts = [tokenizer.apply_chat_template(
+                            messages[:-1], add_generation_prompt=True,
+                            tokenize=False, enable_thinking=False)
+                            for _, messages in chunk]
+                        encoded = tokenizer(prompts, return_tensors="pt",
+                                            padding=True,
+                                            add_special_tokens=False)
+                        encoded = {key: value.to(self.model.device)
+                                   for key, value in encoded.items()}
+                        with torch.no_grad():
+                            output = self.model.generate(
+                                **encoded, max_new_tokens=limit,
+                                do_sample=False,
+                                pad_token_id=tokenizer.pad_token_id)
+                        new_ids = output[:, encoded["input_ids"].shape[1]:]
+                        for (index, messages), ids in zip(chunk, new_ids):
+                            raw = tokenizer.decode(ids,
+                                                   skip_special_tokens=True)
+                            target = messages[-1]["content"]
+                            answer = probe_answer(source, raw)
+                            correct = probe_correct(source, raw, target)
+                            hits.append(correct)
+                            replies.write(json.dumps({
+                                "step": state.global_step,
+                                "epoch": round(float(state.epoch or 0), 2),
+                                "source": source,
+                                "index": index,
+                                "target": target,
+                                "reply": raw,
+                                "answer": answer,
+                                "correct": correct}) + "\n")
+                        replies.flush()
+                    results[source] = hits
+            finally:
+                replies.close()
+                tokenizer.padding_side = old_side
+                if was_training:
+                    self.model.train()
             row = {"step": state.global_step,
                    "epoch": round(float(state.epoch or 0), 2)}
             for source, hits in results.items():
                 row[f"{source}_match"] = round(sum(hits) / len(hits), 3)
                 row[f"{source}_n"] = len(hits)
+            everything = [hit for hits in results.values() for hit in hits]
+            if everything:
+                row["overall_match"] = round(
+                    sum(everything) / len(everything), 3)
+                row["overall_n"] = len(everything)
             with (out / "probe.jsonl").open("a") as handle:
                 handle.write(json.dumps(row) + "\n")
             print("probe: " + ", ".join(
@@ -958,6 +1115,8 @@ def write_record(out: Path, args, backend: str, stats: dict,
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.probe_all or args.probe_at_start:
+        args.probe = True
     if args.probe:
         args.monitor = True
     out = Path(args.out)
@@ -993,10 +1152,13 @@ def _run(args, out: Path) -> int:
         train_rows, val_rows = rows, read_chat(args.val)
     else:
         train_rows, val_rows = split_holdout(rows, args.val_fraction)
+    sources = (val_sources(args.val or args.train, val_rows, args.val_meta)
+               if args.monitor and val_rows else [])
     train_examples, train_skipped, train_stats = prepare(
         tokenizer, train_rows, max_len, args.enable_thinking)
     val_examples, val_skipped, val_stats = prepare(
-        tokenizer, val_rows, max_len, args.enable_thinking)
+        tokenizer, val_rows, max_len, args.enable_thinking,
+        sources=sources or None)
     print(f"max_seq_len {max_len}: train {len(train_examples)} examples "
           f"({train_skipped} over length), median {train_stats['tokens_p50']} "
           f"tokens, p95 {train_stats['tokens_p95']}, max "
@@ -1029,9 +1191,9 @@ def _run(args, out: Path) -> int:
         to_dataset(val_examples) if val_examples else None, collator, out,
         resolve_dtype(args.dtype))
     if args.monitor:
-        sources = val_sources(args.val or args.train, val_rows, args.val_meta)
         monitor = make_monitor(args, out, model, tokenizer, val_rows, sources,
-                               train_stats)
+                               train_stats, val_examples=val_examples,
+                               collator=collator)
         trainer.add_callback(monitor)
     if args.save_every_min > 0:
         trainer.add_callback(make_time_saver(args.save_every_min))

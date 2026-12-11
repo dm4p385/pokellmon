@@ -74,7 +74,10 @@ def utc(stamp: str) -> float:
 
 
 def snapshot(run: str) -> str:
-    base = ROOT / "states" / "sft" / "runs" / run
+    # A run name under states/sft/runs, or any run directory (tests, copies).
+    candidate = Path(run)
+    base = (candidate if candidate.is_dir()
+            else ROOT / "states" / "sft" / "runs" / run)
     out: list[str] = []
     status_file = base / "status.json"
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
@@ -82,6 +85,15 @@ def snapshot(run: str) -> str:
     train = [m for m in metrics if "loss" in m and "eval_loss" not in m]
     evals = [m for m in metrics if "eval_loss" in m]
     probes = rows(base / "probe.jsonl")
+    # Per-source val loss rows (a separate metrics line from eval_loss).
+    source_evals: dict[str, list[tuple[int, float]]] = {}
+    for m in metrics:
+        for key, value in m.items():
+            if (key.startswith("eval_") and key.endswith("_loss")
+                    and key != "eval_loss"
+                    and isinstance(value, (int, float))):
+                source_evals.setdefault(key[len("eval_"):-len("_loss")],
+                                       []).append((m.get("step", 0), value))
 
     # -- header / progress -------------------------------------------------
     state = status.get("state", "unknown")
@@ -140,13 +152,26 @@ def snapshot(run: str) -> str:
         out.append(f"val    {spark(vals, 24)}  "
                    + "  ".join(f"s{m['step']}={m['eval_loss']:.4f}" for m in evals[-6:]))
         out.append(f"best val {bold(f'{best['eval_loss']:.4f}')} at step {best['step']}   {trend}")
+        order = [s for s in ("planner", "executor", "battle")
+                 if s in source_evals]
+        order += [s for s in source_evals if s not in order]
+        if order:
+            for source in order:
+                pairs = source_evals[source]
+                values = [value for _, value in pairs]
+                source_best = min(pairs, key=lambda pair: pair[1])
+                out.append(f"  {source:9} {spark(values, 24)}  latest "
+                           f"{values[-1]:.4f}  best {source_best[1]:.4f} "
+                           f"@ s{source_best[0]}")
+        else:
+            out.append(dim("  per-source val loss: not logged in this run"))
     else:
         out.append(dim("val loss: first check at step 100"))
 
     # -- behaviour probe ---------------------------------------------------
-    out.append(section("behaviour check (30 held-out prompts, end of each epoch)"))
+    out.append(section("behaviour check (held-out prompts, end of each epoch)"))
     if probes:
-        out.append(dim("epoch  step   planner     executor    battle"))
+        out.append(dim("epoch  step   planner     executor    battle      overall"))
         for p in probes:
             cells = []
             for src in ("planner", "executor", "battle"):
@@ -157,6 +182,16 @@ def snapshot(run: str) -> str:
                     cells.append((green if hit >= 0.7 else yellow if hit >= 0.4 else red)(f"{txt:<11}"))
                 else:
                     cells.append(dim(f"{'-':<11}"))
+            hits = sum(round(p[f"{src}_match"] * p.get(f"{src}_n", 0))
+                       for src in ("planner", "executor", "battle")
+                       if f"{src}_match" in p)
+            total = sum(p.get(f"{src}_n", 0)
+                        for src in ("planner", "executor", "battle")
+                        if f"{src}_match" in p)
+            if total:
+                rate = hits / total
+                txt = f"{hits}/{total} {rate:4.0%}"
+                cells.append((green if rate >= 0.7 else yellow if rate >= 0.4 else red)(f"{txt:<11}"))
             out.append(f"{p.get('epoch', 0):5.2f}  {p.get('step', 0):>5}   " + " ".join(cells))
     else:
         out.append(dim("not run yet (first at the end of epoch 1, step ~422)"))

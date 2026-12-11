@@ -595,7 +595,12 @@ printf -v QUOTED_ARGS '%q ' "${REMOTE_ARGS[@]}"
     echo 'code=${PIPESTATUS[0]}'
     echo "echo \"\$code\" > logs/$RUN.exit"
     echo 'exit "$code"'
-} | remote "cat > '$REMOTE_DIR/run.sh'"
+} | if [ "$DRY_RUN" = 1 ]; then
+        # Show the launcher itself: the dry run otherwise hides what it would write.
+        sed 's/^/[dry] run.sh: /'
+    else
+        remote "cat > '$REMOTE_DIR/run.sh'"
+    fi
 
 echo "starting screen sft-$RUN on $TARGET"
 remote "
