@@ -26,6 +26,10 @@ INSTANCE_ID="${VAST_INSTANCE_ID:-}" GPU="" USD_PER_H="0"
 VAST_HELPER="$HOME/.claude/skills/vast-ai/scripts/vast.py"
 KEEP_INSTANCE=0
 DRY_RUN=0
+VAL_DECISIONS=0
+VAL_MODELS="Qwen/Qwen3.5-9B,pokellmon-sft"
+VAL_MIX="states/sft/mix/v3"
+VAL_TAG="vast"
 PY=""
 LOG_DIR="scratch/serving/vast_eval"
 E7_OUT="$ROOT/states/eval/executor_v5_vast"
@@ -46,6 +50,10 @@ usage: run_evals.sh [options]
   --usd-per-h N            billed dollars per hour for the ledger
   --vast-helper PATH       vast.py helper used for destroy
   --keep-instance          do not destroy on exit (live game run next)
+  --val-decisions          first run the val decision eval for all served models
+  --val-models "A,B"       models for --val-decisions (default base + pokellmon-sft)
+  --val-mix DIR            mix dir for --val-decisions (default states/sft/mix/v3)
+  --val-tag TAG            output dir states/eval/val_decisions_TAG (default vast)
   --dry-run                print the commands, run nothing
 EOF
 }
@@ -63,6 +71,10 @@ while [ $# -gt 0 ]; do
         --usd-per-h) USD_PER_H="$2"; shift 2 ;;
         --vast-helper) VAST_HELPER="$2"; shift 2 ;;
         --keep-instance) KEEP_INSTANCE=1; shift ;;
+        --val-decisions) VAL_DECISIONS=1; shift ;;
+        --val-models) VAL_MODELS="$2"; shift 2 ;;
+        --val-mix) VAL_MIX="$2"; shift 2 ;;
+        --val-tag) VAL_TAG="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument $1 (see --help)" ;;
@@ -155,6 +167,26 @@ PY
 fi
 
 ledger running
+
+# -- optional val-decision step (cheap, before the expensive evals) ----------
+if [ "$VAL_DECISIONS" = 1 ]; then
+    VAL_OUT="$ROOT/states/eval/val_decisions_$VAL_TAG"
+    if [ "$DRY_RUN" = 1 ]; then
+        printf '[dry] '
+        printf '%q ' "$PY" train/eval_box/val_decisions.py --mix "$VAL_MIX" \
+            --models "$VAL_MODELS" --base-url "$URL" \
+            --api-key-file "$KEY_FILE" --out "$VAL_OUT" --show-battle
+        printf '\n'
+    else
+        echo "$(date +%H:%M:%S) val decisions -> $VAL_OUT"
+        if ! "$PY" train/eval_box/val_decisions.py --mix "$VAL_MIX" \
+                --models "$VAL_MODELS" --base-url "$URL" \
+                --api-key-file "$KEY_FILE" --out "$VAL_OUT" --show-battle \
+                > "$LOG_DIR/val_decisions.log" 2>&1; then
+            echo "val_decisions failed (see $LOG_DIR/val_decisions.log); continuing" >&2
+        fi
+    fi
+fi
 
 # -- the six jobs ------------------------------------------------------------
 launch() {
