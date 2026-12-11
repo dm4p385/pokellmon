@@ -391,9 +391,19 @@ def run_episode(job: dict, arm_name: str, decisions: int = DECISIONS,
     return record
 
 
+def provider_failed(path: Path) -> bool:
+    """An episode cut short by the provider: unscored, so play it again."""
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return True
+    return not record.get("scored") and "ProviderFailed" in str(record.get("error"))
+
+
 def play(arm: str, workers: int, only: str = "") -> None:
     todo = [job for job in jobs(only)
-            if not (OUT / arm / f"{job['name']}.json").exists()]
+            if not (OUT / arm / f"{job['name']}.json").exists()
+            or provider_failed(OUT / arm / f"{job['name']}.json")]
     print(f"{arm}: {len(todo)} episodes to play with {workers} worker(s)",
           flush=True)
     if not todo:
