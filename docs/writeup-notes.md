@@ -403,3 +403,114 @@ without `POKELLMON_TARGET_FIXES=1` and record it on each world.
 
 In a 10-world executor dry run, 40 prompts were labelled in 59 s: 7 from
 recorded replies and 33 over HTTP. No row was gated, and 38 of 40 were kept.
+
+## Case study: E3 v4 world 900004, Qwen 9B (2026-12-11)
+
+The run stopped at the decision cap with quest progress 0.2: it got the
+ANTIDOTE from GREJER (flag `g1`) but never reached `g0`. To get `g0` it had
+to talk to REKEL in the Todeafield Town house (door D2), who gives a MAREEP.
+That opens the road on Route 85 to Gushaw City and its gym.
+
+- **Step 23 (model error).** REKEL was on screen as N1, the oracle's best
+  pick. Qwen wrote "confirmed no new items or clues remain" and left by D2.
+- **Step 35 (harness: person forgotten).** On its second visit the player
+  stood at the door with REKEL off screen. People are listed only while
+  visible, and `last_points` keeps only the last render of each map, so
+  "Not done on other maps" lost "person N1" for good.
+- **Step 36 (harness: door exhausted).** Back in town, Qwen picked D2 again,
+  which was the oracle's best. The harness refused it ("D2 is exhausted"),
+  although the house still had an unread sign and the forgotten person.
+  `door_exhausted` does not check what is still undone inside.
+- **Steps 101-116 (edge confusion).** Qwen wanted Route 85, which is through
+  XW, but picked XE, which leads to Route 58. It did this eight times, until
+  the decision cap.
+  - The CHECKLIST shows edges as `XW edge crossed`, with no destination.
+  - The destination appears only on the exits line, as "left -> Route 85;
+    right -> Route 58".
+  - The model itself wrote "re-cross XE to Route 85" at step 76.
+  - It also invented targets such as `N1@Route 85`, copying the
+    `label@map` form that TARGET HISTORY prints.
+
+Across all 100 E3 v4 Qwen worlds (explorer replays):
+
+| Issue | Count |
+|---|---|
+| A person dropped from "Not done on other maps" without a talk | 73 events in 49 worlds |
+| "Door exhausted" refusals | 169 |
+| Refusals where the refused door was the oracle's best | 23 |
+| Edge picks whose reply names a different destination than the edge's (rough heuristic) | 39 of 217 |
+
+The current harness still behaves this way, but **SubQ solves the same
+world with it**. In E3 v6 (current harness), SubQ talked to the Route 85
+guard, went into the house, explored north, saw REKEL and talked to them
+(`g0`), then whited out on Route 58 in a battle. In its first 29 v6 worlds it
+had 0 first-reply "exhausted" refusals.
+
+Decision: no harness change. The prompt already holds what a careful player
+needs: the exits line names where each edge leads, and exploring the house
+shows REKEL again. Telling the model that a building is unfinished would be
+the harness solving the task (user's call, 2026-12-11). These are Qwen
+failure modes that SFT should fix:
+- leaving a person on screen without talking to them;
+- mixing up which edge leads where;
+- inventing `label@map` targets.
+
+One caveat for the write-up: the "door exhausted" refusal is a guard against
+loops that can also block a correct move. In Qwen's E3 v4 runs, it refused
+the oracle's best door 23 times. It applies to every arm alike.
+
+## Run write-ups by SubQ (2026-12-11)
+
+`explorer/writeups.py` writes a review of every run.
+- **Facts from code:** it builds a digest from the verified replay: the quest
+  chain, every decision against the oracle's best pick, refusals, battles and
+  map ping-pong.
+- **Prose from SubQ:** SubQ writes the review from the digest, citing steps.
+- **Checks:** a cited step that isn't in the run, or a tag outside the list,
+  is sent back once.
+
+On Qwen's 900004 run, the first write-up named the same root causes as the
+manual analysis, with no bad citations. The prose is still a model's: in
+SubQ's 900004 write-up it tagged "never-found-key-person" for a run that did
+find REKEL. The page header says to check cited steps.
+
+They have already surfaced one harness message bug.
+- **Where:** `fight(1): error: move slot 1 did not consume PP` appears in 5 of
+  the first 25 SubQ E3 digests.
+- **What happens:** the lead fainted before it could move, and the game asked
+  "Use next POKéMON?". `tools.fight` reports an error only because the next
+  screen is that yes/no box, not the party menu.
+- **Effect:** only the battle history text. The solver plays these battles,
+  so planner decisions are unaffected. Not changed, because a fix would alter
+  prompts already in the data.
+
+## Final-harness evals (2026-12-11, `target_fixes` on)
+
+The same model and settings as the baseline above, re-run after harness
+fixes A-I. Qwen is served on Kaggle T4x2 (TP=2, fp16). SubQ runs over HTTP.
+
+| Eval | 9B prompted | SubQ (teacher) | scripted / oracle | random |
+|---|---|---|---|---|
+| E7 v5 executor decisions | 0.833 [0.795, 0.868] | 0.963 | scripted 0.985 | 0.360 |
+| E3 v6 quest progress (100 worlds) | 0.204 [0.161, 0.248], **52 of 100** | 0.499 [0.444, 0.553] | oracle 0.857, explorer 0.356 | 0.236 [0.201, 0.273] |
+| E3 v6 badge rate | 0.00 (52 worlds) | 0.14 [0.07, 0.21] | oracle 0.41 | 0.00 |
+| E6 v2 FireRed new checkpoints | 1.03 [0.72, 1.34], **32 of 40** | 1.27 [0.97, 1.62] | - | 0.90 [0.57, 1.25] |
+
+- **E3:** on the 52 shared worlds Qwen is level with random (-0.001
+  [-0.054, +0.054]). Qwen had 973 refused replies in 52 worlds and 16%
+  invalid decisions. Half of its worlds stop because no valid label is left
+  ("exhausted" 25, decision cap 25). SubQ beats random by +0.262 [+0.204,
+  +0.320] and gets 14 badges. The oracle shows the worlds are solvable
+  (0.857, 41 badges), so the gap is in planning, not the harness.
+- **E6:** SubQ beats random (+0.38 [+0.05, +0.68] new checkpoints, n=40).
+  Qwen is level with random (+0.06 [-0.28, +0.38], n=32) with 10.4% invalid
+  replies against SubQ's 0.2%.
+- **E7:** the executor gap is smaller than the planner gap. Qwen moved from
+  0.682 (old harness) to 0.833, still well below SubQ's 0.963.
+- **Reading:** the prompted 9B is a usable executor and a poor planner. SFT
+  v1 should move E3 and E6 most if it works. E7 has less room.
+- **Commits:** the E6 SubQ episodes span ac18ba9, 033468e and 5159254. The
+  only code change between them is the E6 resume of provider-cut episodes
+  (`spike/eval_fr_episodes.py`), so the harness is the same.
+- **Pending:** Qwen's last 48 E3 worlds and 8 E6 episodes wait on Kaggle
+  kernel live22, queued since 07:09.
