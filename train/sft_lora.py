@@ -540,6 +540,7 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
             self.aborted = False
             self.reason = ""
             self.gate_done = False
+            self.first_step = 0  # global_step at train begin (> 0 on --resume)
             self.handle = (out / "metrics.jsonl").open("a")
             self.mean_tokens = (train_stats["tokens_total"]
                                 / max(1, train_stats["examples"]))
@@ -552,7 +553,10 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
         def eta(self, state) -> float | None:
             if not state.global_step or not state.max_steps:
                 return None
-            per_step = self.elapsed() / state.global_step
+            done = state.global_step - self.first_step
+            if done <= 0:
+                return None
+            per_step = self.elapsed() / done
             return round(max(0.0, (state.max_steps - state.global_step)
                              * per_step), 1)
 
@@ -591,6 +595,7 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
             if self.evals:
                 self.best_eval = min(loss for _, loss in self.evals)
             self.gate_done = state.global_step >= self.args.early_gate_step
+            self.first_step = state.global_step
             self.status(state, "running")
 
         def on_log(self, args, state, control, logs=None, **kwargs):
@@ -612,7 +617,7 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
                 every = max(1, self.args.metrics_every)
                 if step % every == 0 or step == 1:
                     elapsed = self.elapsed()
-                    tokens = (step * self.args.grad_accum
+                    tokens = ((step - self.first_step) * self.args.grad_accum
                               * self.args.batch_size * self.mean_tokens)
                     self.metric({
                         "step": step,
