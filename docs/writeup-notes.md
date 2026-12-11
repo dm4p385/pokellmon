@@ -483,3 +483,34 @@ They have already surfaced one harness message bug.
 - **Effect:** only the battle history text. The solver plays these battles,
   so planner decisions are unaffected. Not changed, because a fix would alter
   prompts already in the data.
+
+## Final-harness evals (2026-12-11, `target_fixes` on)
+
+The same model and settings as the baseline above, re-run after harness
+fixes A-I. Qwen is served on Kaggle T4x2 (TP=2, fp16). SubQ runs over HTTP.
+
+| Eval | 9B prompted | SubQ (teacher) | scripted / oracle | random |
+|---|---|---|---|---|
+| E7 v5 executor decisions | 0.833 [0.795, 0.868] | 0.963 | scripted 0.985 | 0.360 |
+| E3 v6 quest progress (100 worlds) | 0.204 [0.161, 0.248], **52 of 100** | 0.499 [0.444, 0.553] | oracle 0.857, explorer 0.356 | 0.236 [0.201, 0.273] |
+| E3 v6 badge rate | 0.00 (52 worlds) | 0.14 [0.07, 0.21] | oracle 0.41 | 0.00 |
+| E6 v2 FireRed new checkpoints | 1.03 [0.72, 1.34], **32 of 40** | 1.27 [0.97, 1.62] | - | 0.90 [0.57, 1.25] |
+
+- **E3:** on the 52 shared worlds Qwen is level with random (-0.001
+  [-0.054, +0.054]). Qwen had 973 refused replies in 52 worlds and 16%
+  invalid decisions. Half of its worlds stop because no valid label is left
+  ("exhausted" 25, decision cap 25). SubQ beats random by +0.262 [+0.204,
+  +0.320] and gets 14 badges. The oracle shows the worlds are solvable
+  (0.857, 41 badges), so the gap is in planning, not the harness.
+- **E6:** SubQ beats random (+0.38 [+0.05, +0.68] new checkpoints, n=40).
+  Qwen is level with random (+0.06 [-0.28, +0.38], n=32) with 10.4% invalid
+  replies against SubQ's 0.2%.
+- **E7:** the executor gap is smaller than the planner gap. Qwen moved from
+  0.682 (old harness) to 0.833, still well below SubQ's 0.963.
+- **Reading:** the prompted 9B is a usable executor and a poor planner. SFT
+  v1 should move E3 and E6 most if it works. E7 has less room.
+- **Commits:** the E6 SubQ episodes span ac18ba9, 033468e and 5159254. The
+  only code change between them is the E6 resume of provider-cut episodes
+  (`spike/eval_fr_episodes.py`), so the harness is the same.
+- **Pending:** Qwen's last 48 E3 worlds and 8 E6 episodes wait on Kaggle
+  kernel live22, queued since 07:09.
