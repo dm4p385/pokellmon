@@ -30,16 +30,23 @@ falls back to transformers + PEFT (+ TRL's SFTTrainer when its API fits).
 
 Everything the run used is saved next to the adapter: ``run_config.json``
 (hyper-parameters, data hashes, token stats, library versions, GPU) and
-``metrics.jsonl`` (the trainer's loss history).
+``metrics.jsonl`` (the trainer's loss history).  With ``--monitor`` (for a
+paid GPU run) ``metrics.jsonl`` is written live, ``status.json`` tracks the
+run, ``train.log`` mirrors stdout, ``probe.jsonl`` holds the epoch-end
+behaviour probe, ``best_adapter/`` is the lowest-val checkpoint and the
+trainer exits 3 with an ``ABORT:`` line when a cost guard fires.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import platform
+import re
 import statistics
 import sys
 import time
@@ -116,6 +123,31 @@ def build_parser() -> argparse.ArgumentParser:
                      help="resume from the last checkpoint in --out")
     run.add_argument("--no-save", action="store_true",
                      help="do not write the adapter (smoke tests)")
+    watch = parser.add_argument_group("monitoring (for paid GPU runs)")
+    watch.add_argument("--monitor", action="store_true",
+                       help="write metrics.jsonl/status.json/train.log, run the "
+                            "early gate and the automatic stops")
+    watch.add_argument("--eval-every", type=int, default=100,
+                      help="validate on --val every N optimizer steps")
+    watch.add_argument("--metrics-every", type=int, default=5,
+                      help="write a metrics.jsonl row every N steps")
+    watch.add_argument("--max-hours", type=float, default=0.0,
+                      help="abort when the projected total run time exceeds "
+                           "this many hours; 0 disables the time check")
+    watch.add_argument("--early-gate-step", type=int, default=20,
+                      help="step at which to check the loss trend and time")
+    watch.add_argument("--val-patience", type=int, default=3,
+                      help="stop after this many consecutive rising evals")
+    watch.add_argument("--probe", action="store_true",
+                      help="behaviour probe on 30 val rows at each epoch end "
+                           "(implies --monitor)")
+    watch.add_argument("--probe-tokens", type=int, default=64,
+                      help="max new tokens for executor/battle probes")
+    watch.add_argument("--probe-planner-tokens", type=int, default=400,
+                      help="max new tokens for planner probes")
+    watch.add_argument("--val-meta", default="",
+                      help="meta.jsonl for the val rows (source labels); "
+                           "default: meta.jsonl next to --val if it exists")
     return parser
 
 
@@ -401,6 +433,322 @@ def to_dataset(examples: list[dict]):
     return Dataset.from_list(examples)
 
 
+# -- monitoring: stdout tee, status, early gate, stops, probe ----------------
+#
+# The probe parsers below are copies of spike/eval_decisions.py
+# (strip_thinking, first_label, executor_call).  They are copied, not
+# imported, because the trainer is rsynced to the GPU box on its own and
+# spike/ is not there; keep the two in step if the eval parsing changes.
+
+class _Tee:
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, text):
+        for stream in self.streams:
+            stream.write(text)
+        return len(text)
+
+    def flush(self):
+        for stream in self.streams:
+            stream.flush()
+
+
+@contextlib.contextmanager
+def tee_stdout(path: Path):
+    """Everything printed inside the block also goes to ``path``."""
+    original = sys.stdout
+    with path.open("a") as handle:
+        sys.stdout = _Tee(original, handle)
+        try:
+            yield
+        finally:
+            sys.stdout = original
+
+
+def strip_thinking(text: str) -> str:
+    return text.rsplit("</think>", 1)[-1].strip()
+
+
+def first_label(reply: str) -> str | None:
+    matches = re.findall(r"set_target\(\s*\"([^\"]+)\"", reply)
+    return matches[-1].strip().split("@")[0] if matches else None
+
+
+def executor_call(reply: str) -> str | None:
+    match = re.search(r"([a-z_]+)\(\s*\"?([^\")]*)\"?", reply)
+    return f"{match.group(1)}({match.group(2).strip().lower()})" if match else None
+
+
+def probe_answer(source: str, reply: str) -> str | None:
+    reply = strip_thinking(reply)
+    return first_label(reply) if source == "planner" else executor_call(reply)
+
+
+def probe_correct(source: str, reply: str, target: str) -> bool:
+    got = probe_answer(source, reply)
+    return got is not None and got == probe_answer(source, target)
+
+
+def classify_source(messages: list[dict]) -> str:
+    """planner / executor / battle from the prompt, when meta.jsonl is absent."""
+    prompt = messages[0]["content"]
+    if "You plan for an agent" in prompt:
+        return "planner"
+    if "Situation: battle" in prompt or "Enemy:" in prompt:
+        return "battle"
+    return "executor"
+
+
+def val_sources(path: str, rows: list[list[dict]], meta_path: str) -> list[str]:
+    """Source label per val row: meta.jsonl when available, else the prompt."""
+    if not meta_path:
+        candidate = Path(path).parent / "meta.jsonl"
+        meta_path = str(candidate) if candidate.exists() else ""
+    if meta_path:
+        meta = [json.loads(line) for line in
+                Path(meta_path).read_text().splitlines() if line.strip()]
+        labels = [row["source"] for row in meta if row.get("split") == "val"]
+        if len(labels) == len(rows):
+            return labels
+        print(f"warning: {meta_path} has {len(labels)} val sources for "
+              f"{len(rows)} val rows; classifying from the prompt instead",
+              flush=True)
+    return [classify_source(messages) for messages in rows]
+
+
+def make_monitor(args, out: Path, model, tokenizer, val_messages,
+                 val_sources_, train_stats):
+    """A TrainerCallback: metrics.jsonl, status.json, early gate, stops, probe."""
+    from transformers import TrainerCallback
+    import torch
+
+    class _Monitor(TrainerCallback):
+        def __init__(self):
+            self.started = time.time()
+            self.losses: list[tuple[int, float]] = []
+            self.evals: list[tuple[int, float]] = []
+            self.best_eval = math.inf
+            self.best_path: str | None = None
+            self.aborted = False
+            self.reason = ""
+            self.gate_done = False
+            self.handle = (out / "metrics.jsonl").open("a")
+            self.mean_tokens = (train_stats["tokens_total"]
+                                / max(1, train_stats["examples"]))
+            self.probe_rows = list(zip(val_sources_, val_messages))
+
+        # -- small helpers ------------------------------------------------
+        def elapsed(self) -> float:
+            return time.time() - self.started
+
+        def eta(self, state) -> float | None:
+            if not state.global_step or not state.max_steps:
+                return None
+            per_step = self.elapsed() / state.global_step
+            return round(max(0.0, (state.max_steps - state.global_step)
+                             * per_step), 1)
+
+        def gpu_mem(self) -> float:
+            if torch.cuda.is_available():
+                return round(torch.cuda.max_memory_allocated() / 1e9, 2)
+            return 0.0
+
+        def status(self, state, name: str, reason: str = "") -> None:
+            payload = {"state": name, "reason": reason,
+                       "step": state.global_step,
+                       "total_steps": state.max_steps,
+                       "eta_s": self.eta(state),
+                       "elapsed_s": round(self.elapsed(), 1),
+                       "best_adapter": self.best_path}
+            (out / "status.json").write_text(json.dumps(payload) + "\n")
+
+        def metric(self, row: dict) -> None:
+            self.handle.write(json.dumps(row) + "\n")
+            self.handle.flush()
+
+        def abort(self, control, state, reason: str) -> None:
+            if self.aborted:
+                return
+            self.aborted, self.reason = True, reason
+            control.should_training_stop = True
+            self.status(state, "aborted", reason)
+            print(f"ABORT: {reason}", flush=True)
+
+        # -- trainer events -----------------------------------------------
+        def on_train_begin(self, args, state, control, **kwargs):
+            self.status(state, "running")
+
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            if not logs:
+                return
+            if "loss" in logs:
+                loss = float(logs["loss"])
+                step = state.global_step
+                self.losses.append((step, loss))
+                grad_norm = logs.get("grad_norm")
+                if not math.isfinite(loss):
+                    self.abort(control, state,
+                               f"non-finite loss {loss} at step {step}")
+                    return
+                if grad_norm is not None and not math.isfinite(float(grad_norm)):
+                    self.abort(control, state,
+                               f"non-finite grad_norm {grad_norm} at step {step}")
+                    return
+                every = max(1, self.args.metrics_every)
+                if step % every == 0 or step == 1:
+                    elapsed = self.elapsed()
+                    tokens = (step * self.args.grad_accum
+                              * self.args.batch_size * self.mean_tokens)
+                    self.metric({
+                        "step": step,
+                        "epoch": round(float(logs.get("epoch", 0.0)), 3),
+                        "loss": loss,
+                        "lr": logs.get("learning_rate"),
+                        "grad_norm": grad_norm,
+                        "tokens_per_s": (round(tokens / elapsed, 1)
+                                         if elapsed else None),
+                        "elapsed_s": round(elapsed, 1),
+                        "eta_s": self.eta(state),
+                        "gpu_mem_gb": self.gpu_mem()})
+                self.maybe_gate(control, state)
+            if "eval_loss" in logs:
+                value = float(logs["eval_loss"])
+                self.evals.append((state.global_step, value))
+                self.metric({"step": state.global_step, "eval_loss": value,
+                             "elapsed_s": round(self.elapsed(), 1)})
+
+        def maybe_gate(self, control, state):
+            """The cheap smoke test: loss trend and projected cost at step 20."""
+            if self.gate_done or state.global_step < self.args.early_gate_step:
+                return
+            self.gate_done = True
+            first = [loss for step, loss in self.losses if step <= 10]
+            second = [loss for step, loss in self.losses if 10 < step <= 20]
+            if len(first) >= 2 and len(second) >= 2:
+                before, after = statistics.mean(first), statistics.mean(second)
+                if not after < before:
+                    self.abort(control, state,
+                               f"early gate: mean loss steps 11-20 "
+                               f"({after:.4f}) is not below steps 1-10 "
+                               f"({before:.4f})")
+                    return
+                print(f"early gate: loss {before:.4f} (1-10) -> {after:.4f} "
+                      f"(11-20)", flush=True)
+            else:
+                print(f"early gate: only {len(first)}/{len(second)} logged "
+                      "losses in the two windows; skipping the trend check",
+                      flush=True)
+            if self.args.max_hours > 0 and state.max_steps:
+                projected = (self.elapsed() / max(1, state.global_step)
+                             * state.max_steps / 3600)
+                if projected > self.args.max_hours:
+                    self.abort(control, state,
+                               f"early gate: projected {projected:.2f} h "
+                               f"exceeds --max-hours {self.args.max_hours}")
+
+        def on_step_end(self, args, state, control, **kwargs):
+            self.status(state, "running")
+
+        def on_evaluate(self, args, state, control, metrics=None, **kwargs):
+            if not metrics or "eval_loss" not in metrics:
+                return
+            value = float(metrics["eval_loss"])
+            if value < self.best_eval:
+                self.best_eval = value
+                path = out / "best_adapter"
+                self.model.save_pretrained(str(path))
+                self.best_path = str(path)
+                print(f"best adapter (val loss {value:.4f}) -> {path}",
+                      flush=True)
+            losses = [loss for _, loss in self.evals]
+            patience = max(1, self.args.val_patience)
+            if (len(losses) >= patience + 1
+                    and all(losses[-i] < losses[-i - 1]
+                            for i in range(1, patience + 1))):
+                self.abort(control, state,
+                           f"val loss rose for {patience} consecutive evals: "
+                           + ", ".join(f"{loss:.4f}"
+                                       for loss in losses[-(patience + 1):]))
+
+        def on_epoch_end(self, args, state, control, **kwargs):
+            epoch = int(round(state.epoch or 0))
+            path = out / f"epoch-{epoch}"
+            self.model.save_pretrained(str(path))
+            print(f"epoch {epoch} adapter -> {path}", flush=True)
+            if self.args.probe:
+                self.probe(state)
+
+        def on_train_end(self, args, state, control, **kwargs):
+            self.status(state, "aborted" if self.aborted else "done",
+                        self.reason)
+            self.handle.close()
+
+        # -- behaviour probe ----------------------------------------------
+        def probe(self, state):
+            was_training = self.model.training
+            old_side = tokenizer.padding_side
+            self.model.eval()
+            tokenizer.padding_side = "left"
+            picked = []
+            for source, count in (("planner", 10), ("executor", 15),
+                                  ("battle", 5)):
+                indexes = [i for i, label in enumerate(val_sources_)
+                           if label == source]
+                if not indexes:
+                    continue
+                if len(indexes) > count and count > 1:
+                    indexes = [indexes[round(i * (len(indexes) - 1)
+                                             / (count - 1))]
+                               for i in range(count)]
+                else:
+                    indexes = indexes[:count]
+                picked += [(source, val_messages[i]) for i in indexes]
+            results: dict[str, list[bool]] = {}
+            for source in ("planner", "executor", "battle"):
+                batch = [(label, messages) for label, messages in picked
+                         if label == source]
+                if not batch:
+                    continue
+                prompts = [tokenizer.apply_chat_template(
+                    messages[:-1], add_generation_prompt=True, tokenize=False,
+                    enable_thinking=False) for _, messages in batch]
+                encoded = tokenizer(prompts, return_tensors="pt", padding=True,
+                                    add_special_tokens=False)
+                encoded = {key: value.to(self.model.device)
+                           for key, value in encoded.items()}
+                limit = (self.args.probe_planner_tokens if source == "planner"
+                         else self.args.probe_tokens)
+                with torch.no_grad():
+                    output = self.model.generate(
+                        **encoded, max_new_tokens=limit, do_sample=False,
+                        pad_token_id=tokenizer.pad_token_id)
+                new_ids = output[:, encoded["input_ids"].shape[1]:]
+                results[source] = [
+                    probe_correct(source, tokenizer.decode(ids,
+                                                           skip_special_tokens=True),
+                                  messages[-1]["content"])
+                    for (_, messages), ids in zip(batch, new_ids)]
+            tokenizer.padding_side = old_side
+            if was_training:
+                self.model.train()
+            row = {"step": state.global_step,
+                   "epoch": round(float(state.epoch or 0), 2)}
+            for source, hits in results.items():
+                row[f"{source}_match"] = round(sum(hits) / len(hits), 3)
+                row[f"{source}_n"] = len(hits)
+            with (out / "probe.jsonl").open("a") as handle:
+                handle.write(json.dumps(row) + "\n")
+            print("probe: " + ", ".join(
+                f"{source} {sum(hits)}/{len(hits)}"
+                for source, hits in results.items()), flush=True)
+
+    monitor = _Monitor()
+    monitor.args = args
+    monitor.model = model
+    return monitor
+
+
 # -- trainer ----------------------------------------------------------------
 
 def _accepted(cls, values: dict) -> dict:
@@ -522,7 +870,8 @@ def git_commit() -> str | None:
 
 
 def write_record(out: Path, args, backend: str, stats: dict,
-                 data_record: dict, trainer, started: float) -> None:
+                 data_record: dict, trainer, started: float,
+                 monitored: bool = False) -> None:
     history = getattr(getattr(trainer, "state", None), "log_history", [])
     eval_losses = [(row.get("step"), row["eval_loss"]) for row in history
                    if "eval_loss" in row]
@@ -546,10 +895,13 @@ def write_record(out: Path, args, backend: str, stats: dict,
         },
     }
     (out / "run_config.json").write_text(json.dumps(record, indent=2) + "\n")
-    with (out / "metrics.jsonl").open("w") as handle:
+    # With --monitor, metrics.jsonl is written live by the callback; keep the
+    # Trainer's own history separately instead of overwriting it.
+    history_name = "history.jsonl" if monitored else "metrics.jsonl"
+    with (out / history_name).open("w") as handle:
         for row in history:
             handle.write(json.dumps(row) + "\n")
-    print(f"wrote {out / 'run_config.json'} and {out / 'metrics.jsonl'}",
+    print(f"wrote {out / 'run_config.json'} and {out / history_name}",
           flush=True)
     if eval_losses:
         print("eval loss:", ", ".join(f"step {step} {loss:.4f}"
@@ -561,9 +913,19 @@ def write_record(out: Path, args, backend: str, stats: dict,
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    started = time.time()
+    if args.probe:
+        args.monitor = True
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    if args.monitor:
+        # Everything printed also lands in train.log, next to the adapter.
+        with tee_stdout(out / "train.log"):
+            return _run(args, out)
+    return _run(args, out)
+
+
+def _run(args, out: Path) -> int:
+    started = time.time()
 
     if args.backend == "unsloth" and not _cuda_available():
         print("unsloth needs CUDA; falling back to the TRL/PEFT path",
@@ -610,18 +972,31 @@ def main(argv: list[str] | None = None) -> int:
         "stats": {"train": train_stats, "val": val_stats},
     }
 
+    monitor = None
+    if args.monitor:
+        # --eval-every is the documented knob; keep --eval-steps as the
+        # trainer-level override for runs without --monitor.
+        args.eval_steps = args.eval_every
     model, backend = load_model(args)
     collator = make_collator(tokenizer.pad_token_id)
     trainer = make_trainer(
         args, model, tokenizer, to_dataset(train_examples),
         to_dataset(val_examples) if val_examples else None, collator, out,
         resolve_dtype(args.dtype))
+    if args.monitor:
+        sources = val_sources(args.val or args.train, val_rows, args.val_meta)
+        monitor = make_monitor(args, out, model, tokenizer, val_rows, sources,
+                               train_stats)
+        trainer.add_callback(monitor)
     trainer.train(resume_from_checkpoint=args.resume or None)
     if not args.no_save:
         model.save_pretrained(str(out))
         print(f"adapter saved to {out}", flush=True)
     write_record(out, args, backend, {"train": train_stats, "val": val_stats},
-                 data_record, trainer, started)
+                 data_record, trainer, started, monitored=monitor is not None)
+    if monitor is not None and monitor.aborted:
+        print(f"ABORT: {monitor.reason}", flush=True)
+        return 3
     return 0
 
 

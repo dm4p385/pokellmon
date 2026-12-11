@@ -17,6 +17,7 @@ reproducible pipeline and a clean adapter, not a finished agent.
 |---|---|
 | `train/sft_lora.py` | The trainer (Unsloth on CUDA, transformers+PEFT/TRL elsewhere) |
 | `train/smoke_test.py` | Local CPU check: masking proof, 5 steps, adapter reload |
+| `train/check_sft_format.py` | Local CPU PASS/FAIL checks: masking, serving template match, lengths, LoRA targets |
 | `train/vast_run.sh` | Push to a Vast box, train in screen/tmux, pull results |
 | `train/requirements.txt` | Pinned library versions |
 
@@ -69,6 +70,13 @@ It prints the masking proof (token counts, and the unmasked region decoded),
 runs 5 optimizer steps, then reloads the saved adapter and checks its weights
 match the file and its loss is finite.
 
+The stricter format check (masking per source, byte-identical serving
+template, length table, adapter keys) is one command:
+
+```bash
+.venv/bin/python3.14 train/check_sft_format.py
+```
+
 > This checkout's `.venv` is a symlink to the main one, whose `python` points
 > at 3.15 while its packages live under 3.14. Use `.venv/bin/python3.14`
 > (or fix the symlink) - `.venv/bin/python` will not see torch.
@@ -78,17 +86,22 @@ match the file and its loss is finite.
 `vast_run.sh` never rents or destroys anything. Create the instance yourself
 (the console shows the live price), then:
 
+The real run (mix v3, all monitoring on):
+
 ```bash
 train/vast_run.sh --host <IP> --port <SSH PORT> --key ~/.ssh/id_ed25519 \
-    --run planner-v1 \
-    --train-data states/sft/planner/train.jsonl \
-    --val-data states/sft/planner/val.jsonl \
-    -- --epochs 3 --lora-r 16 --batch-size 1 --grad-accum 8
+    --run sft-v1 \
+    --train-data states/sft/mix/v3/train.jsonl \
+    --val-data states/sft/mix/v3/val.jsonl \
+    -- --epochs 3 --lora-r 16 --lora-alpha 32 --lr 1e-4 \
+       --batch-size 1 --grad-accum 8 --max-seq-len 4096 \
+       --target-modules q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj \
+       --monitor --eval-every 100 --max-hours 4.5 --probe
 ```
 
 It rsyncs `train/` and the data, installs into a venv on the box (once),
-starts `screen -dmS sft-planner-v1`, follows the log, and pulls the adapter
-and log back to `states/sft/runs/planner-v1/`. Use `--no-install` on a box
+starts the run in a `screen` session, follows the log, and pulls the adapter
+and log back to `states/sft/runs/sft-v1/`. Use `--no-install` on a box
 that is already set up, `--no-unsloth` to force the TRL/PEFT backend, and
 `--timeout-min N` to stop following without stopping training.
 
@@ -97,6 +110,33 @@ If the box has no `screen` or `tmux`, the script falls back to `nohup`.
 Caveat: a random `--val-fraction` holdout leaks, because decisions from the
 same world are correlated. Export whole held-out worlds as a separate file
 and pass it as `--val-data` for an honest number.
+
+## Monitoring a paid run
+
+With `--monitor` the trainer writes, next to the adapter:
+
+| File | Contents |
+|---|---|
+| `train.log` | a copy of everything printed |
+| `metrics.jsonl` | every 5 steps: step, epoch, loss, lr, grad_norm, tokens_per_s, elapsed_s, eta_s, gpu_mem_gb; plus each eval loss |
+| `status.json` | `{state: running\|done\|aborted, reason, step, total_steps, eta_s, best_adapter}`, rewritten every step |
+| `probe.jsonl` | per-source match rate of the greedy behaviour probe at each epoch end |
+| `epoch-N/`, `best_adapter/` | adapter-only checkpoints; `best_adapter` is the lowest val loss |
+| `history.jsonl` | the Trainer's full log history |
+
+The run exits with code **3** and an `ABORT:` line when:
+
+- **non-finite loss / grad_norm** - the numbers blew up (bad lr, bad batch);
+- **early gate: loss 11-20 not below 1-10** - after step 20 the model is not
+  learning, so the run would only burn money;
+- **early gate: projected time exceeds `--max-hours`** - the measured speed
+  projects past the budget (3 h here);
+- **val loss rose for 3 consecutive evals** - overfitting; the best adapter
+  is kept.
+
+`--probe` (implied `--monitor`) generates greedily for 30 fixed val rows
+(10 planner, 15 executor, 5 battle) with the serving template and scores them
+with the same parsing as `spike/eval_decisions.py`.
 
 ## Settings, in plain words
 
