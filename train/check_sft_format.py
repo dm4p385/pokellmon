@@ -15,6 +15,9 @@ Checks
    could ever cut an answer (the trainer skips, it never truncates).
 4. One CPU step: 2 LoRA optimisation steps on the tiny model; the loss is
    finite and the saved adapter has language-model layers only.
+5. Checkpoint + resume: 4 steps with a save, then --resume to step 6; the
+   checkpoint is complete and the loss history continues (no step-0 restart).
+6. Time-based save: --save-every-min triggers after M minutes, once.
 """
 from __future__ import annotations
 
@@ -270,6 +273,78 @@ def check_cpu_step(tokenizer, rows, sources) -> None:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def check_resume(tokenizer, rows, sources) -> None:
+    print("\n== 5. checkpoint + --resume ==")
+    work = Path(tempfile.mkdtemp(prefix="sft-resume-check-"))
+    try:
+        tiny_model(tokenizer, work / "tiny")
+        indexes = [i for i, label in enumerate(sources) if label == "battle"][:4]
+        subset = work / "subset.jsonl"
+        with subset.open("w") as handle:
+            for index in indexes:
+                handle.write(json.dumps(rows[index]) + "\n")
+        out = work / "run"
+        base = [
+            "--train", str(subset), "--model", str(work / "tiny"),
+            "--max-seq-len", "2048",
+            "--batch-size", "1", "--grad-accum", "1", "--lr", "1e-3",
+            "--lora-r", "4", "--lora-alpha", "8",
+            "--target-modules", ",".join(TARGETS),
+            "--dtype", "fp32", "--no-grad-checkpointing",
+            "--logging-steps", "1", "--save-steps", "2",
+            "--out", str(out), "--backend", "trl",
+        ]
+        code = sft_lora.main(base + ["--max-steps", "4"])
+        checkpoint = out / "checkpoint-4"
+        files = set(os.listdir(checkpoint)) if checkpoint.exists() else set()
+        state = (json.loads((checkpoint / "trainer_state.json").read_text())
+                 if checkpoint.exists() else {})
+        check("checkpoint-4 is a full HF checkpoint (state, optimizer, "
+              "scheduler, RNG)",
+              {"trainer_state.json", "optimizer.pt", "scheduler.pt",
+               "rng_state.pth"} <= files, f"files {sorted(files)}")
+        code2 = sft_lora.main(base + ["--max-steps", "6", "--resume"])
+        state2 = json.loads(
+            (out / "checkpoint-6" / "trainer_state.json").read_text())
+        history = [json.loads(line) for line in
+                   (out / "metrics.jsonl").read_text().splitlines()
+                   if line.strip()]
+        steps = [row["step"] for row in history if "loss" in row]
+        check("--resume continues from the saved step (not step 0)",
+              code == 0 and code2 == 0 and state.get("global_step") == 4
+              and state2.get("global_step") == 6
+              and steps.count(1) == 1 and 5 in steps and 6 in steps,
+              f"exits {code}/{code2}, global_step "
+              f"{state.get('global_step')}->{state2.get('global_step')}, "
+              f"loss steps {steps}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def check_time_save() -> None:
+    print("\n== 6. time-based checkpoint trigger ==")
+    now = [0.0]
+    saver = sft_lora.make_time_saver(1.0, clock=lambda: now[0])
+
+    class Control:
+        should_save = False
+
+    control = Control()
+    saver.on_step_end(None, None, control)
+    early = control.should_save
+    now[0] = 61.0
+    saver.on_step_end(None, None, control)
+    late = control.should_save
+    check("--save-every-min triggers after M minutes", not early and late,
+          f"at 0 s {early}, at 61 s {late}")
+    control.should_save = False
+    saver.on_save(None, None, control)
+    now[0] = 63.0
+    saver.on_step_end(None, None, control)
+    check("the timer restarts after a save", not control.should_save,
+          "no second save 2 s after on_save")
+
+
 def main() -> int:
     from transformers import AutoTokenizer
     tokenizer = AutoTokenizer.from_pretrained(MODEL)
@@ -279,6 +354,8 @@ def main() -> int:
     check_template(tokenizer, rows, sources)
     check_lengths(tokenizer, rows, sources)
     check_cpu_step(tokenizer, rows, sources)
+    check_resume(tokenizer, rows, sources)
+    check_time_save()
     print()
     if failures:
         print(f"FAILED: {len(failures)} check(s): {failures}")

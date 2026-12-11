@@ -35,6 +35,9 @@ paid GPU run) ``metrics.jsonl`` is written live, ``status.json`` tracks the
 run, ``train.log`` mirrors stdout, ``probe.jsonl`` holds the epoch-end
 behaviour probe, ``best_adapter/`` is the lowest-val checkpoint and the
 trainer exits 3 with an ``ABORT:`` line when a cost guard fires.
+``--save-every-min M`` adds time-based checkpoints on top of
+``--save-steps``; they are full HF checkpoints, so ``--resume`` continues
+from the latest one.
 """
 from __future__ import annotations
 
@@ -119,6 +122,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--logging-steps", type=int, default=5)
     run.add_argument("--eval-steps", type=int, default=50)
     run.add_argument("--save-steps", type=int, default=100)
+    run.add_argument("--save-every-min", type=float, default=0.0,
+                     help="also checkpoint every M minutes (0 = off); the "
+                          "checkpoint holds the optimizer, scheduler, RNG and "
+                          "trainer state, so --resume continues exactly")
     run.add_argument("--resume", action="store_true",
                      help="resume from the last checkpoint in --out")
     run.add_argument("--no-save", action="store_true",
@@ -749,6 +756,32 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
     return monitor
 
 
+def make_time_saver(minutes: float, clock=time.time):
+    """A TrainerCallback that asks for a checkpoint every ``minutes``.
+
+    The checkpoint is the standard HF one (adapter, optimizer, scheduler,
+    RNG and trainer state), so ``--resume`` picks it up exactly.  ``clock``
+    is injectable so the trigger can be tested without waiting.
+    """
+    from transformers import TrainerCallback
+
+    class _TimeSaver(TrainerCallback):
+        def __init__(self):
+            self.interval = max(0.0, minutes) * 60.0
+            self.last = clock()
+
+        def on_step_end(self, args, state, control, **kwargs):
+            now = clock()
+            if self.interval > 0 and now - self.last >= self.interval:
+                control.should_save = True
+                self.last = now
+
+        def on_save(self, args, state, control, **kwargs):
+            self.last = clock()
+
+    return _TimeSaver()
+
+
 # -- trainer ----------------------------------------------------------------
 
 def _accepted(cls, values: dict) -> dict:
@@ -988,6 +1021,10 @@ def _run(args, out: Path) -> int:
         monitor = make_monitor(args, out, model, tokenizer, val_rows, sources,
                                train_stats)
         trainer.add_callback(monitor)
+    if args.save_every_min > 0:
+        trainer.add_callback(make_time_saver(args.save_every_min))
+        print(f"time-based checkpoints every {args.save_every_min:g} min",
+              flush=True)
     trainer.train(resume_from_checkpoint=args.resume or None)
     if not args.no_save:
         model.save_pretrained(str(out))

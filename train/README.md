@@ -83,8 +83,9 @@ template, length table, adapter keys) is one command:
 
 ## The real run on Vast
 
-`vast_run.sh` never rents or destroys anything. Create the instance yourself
-(the console shows the live price), then:
+`vast_run.sh` does not rent anything by default (`--auto-fallback` is the
+exception). Create the instance yourself (the console shows the live price),
+then:
 
 The real run (mix v3, all monitoring on):
 
@@ -111,6 +112,44 @@ Caveat: a random `--val-fraction` holdout leaks, because decisions from the
 same world are correlated. Export whole held-out worlds as a separate file
 and pass it as `--val-data` for an honest number.
 
+### Spot (interruptible) instances
+
+Spot is much cheaper, but when outbid it is paused: the processes are killed,
+the disk is kept, and it resumes when capacity returns. `--spot` makes a run
+safe on one. List interruptible offers by their floor and bid at or above it:
+
+```bash
+S=~/.claude/skills/vast-ai/scripts/vast.py
+python3 $S offers --vram 48000 --bid --max-price 0.35
+python3 $S create --offer <OFFER_ID> --bid-price 0.30 --disk 60 \
+    --label pokellmon-spot          # add --dry-run to print the PUT body only
+
+train/vast_run.sh --host <IP> --port <PORT> --key ~/.ssh/id_ed25519 \
+    --instance-id <ID> --gpu "<GPU>" --usd-per-h 0.30 --spot \
+    --run sft-v1 \
+    --train-data states/sft/mix/v3/train.jsonl \
+    --val-data states/sft/mix/v3/val.jsonl \
+    -- --monitor --save-every-min 10 --eval-every 100 --probe
+```
+
+Every 60 s sync pass pulls the newest complete `checkpoint-*` (one that has
+`trainer_state.json`) into `states/sft/runs/<run>/checkpoints/` and keeps the
+last two locally. If the instance's `actual_status` is not `running`, the
+script logs `RECLAIMED at <time>` with the last synced checkpoint step and
+appends `paused` to the cost ledger, then waits up to
+`--reclaim-wait-min` (default 15). If it comes back, the script re-ssh's and
+relaunches training with `--resume` (the disk kept the checkpoints), appending
+`resumed`. If it does not, it pulls the logs, destroys the instance and
+prints the on-demand continuation: the `offers`/`create` command for the
+cheapest matching 48 GB box, the checkpoint upload, and the `--resume` rerun.
+`--auto-fallback` rents that on-demand offer automatically (logging
+`created`/`running`; the upload and rerun stay manual).
+`--fallback-offer-query '<JSON>'` narrows the offer search.
+
+`--save-every-min M` adds time-based checkpoints on top of `--save-steps`.
+They are full HF checkpoints (adapter, optimizer, scheduler, RNG and trainer
+state), so `--resume` continues at the saved step, not step 0.
+
 ## Monitoring a paid run
 
 With `--monitor` the trainer writes, next to the adapter:
@@ -122,6 +161,7 @@ With `--monitor` the trainer writes, next to the adapter:
 | `status.json` | `{state: running\|done\|aborted, reason, step, total_steps, eta_s, best_adapter}`, rewritten every step |
 | `probe.jsonl` | per-source match rate of the greedy behaviour probe at each epoch end |
 | `epoch-N/`, `best_adapter/` | adapter-only checkpoints; `best_adapter` is the lowest val loss |
+| `checkpoint-N/` | full HF checkpoints (`--save-steps` / `--save-every-min`), resumable with `--resume` |
 | `history.jsonl` | the Trainer's full log history |
 
 The run exits with code **3** and an `ABORT:` line when:

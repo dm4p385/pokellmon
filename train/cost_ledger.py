@@ -6,10 +6,13 @@ Every line in ``states/sft/runs/cost_ledger.jsonl`` is one event:
     {"time": "2026-12-12T05:30:00Z", "instance_id": 123, "gpu": "RTX A6000",
      "usd_per_h": 0.403, "event": "created"}
 
-``event`` is one of ``created``, ``running`` or ``destroyed``.  The ledger only
-records what the caller knows: the instance is created outside these scripts,
-so the rent step should append ``created`` (see the vast-ai helper), the run
-scripts append ``running`` when they start and ``destroyed`` after teardown.
+``event`` is one of ``created``, ``running``, ``paused``, ``resumed`` or
+``destroyed``.  The ledger only records what the caller knows: the instance is
+created outside these scripts, so the rent step should append ``created`` (see
+the vast-ai helper), the run scripts append ``running`` when they start,
+``paused``/``resumed`` around an interruptible instance being outbid and
+getting it back, and ``destroyed`` after teardown.  ``report`` counts wall time
+minus paused intervals (compute only: the disk is still billed while paused).
 
     python3 train/cost_ledger.py add --instance 123 --gpu "RTX A6000" \
         --usd-per-h 0.403 --event running
@@ -92,6 +95,20 @@ def cmd_report(args: argparse.Namespace) -> None:
                 end = parse_time(event["time"])
         stop = end or datetime.now(timezone.utc)
         hours = max(0.0, (stop - start).total_seconds() / 3600)
+        # An interruptible box bills no compute while it is outbid (disk still
+        # bills), so subtract the paused intervals.
+        paused_at, paused_s = None, 0.0
+        for event in events:
+            stamp = parse_time(event["time"])
+            name = event.get("event")
+            if name == "paused":
+                paused_at = stamp
+            elif name == "resumed" and paused_at is not None:
+                paused_s += (stamp - paused_at).total_seconds()
+                paused_at = None
+        if paused_at is not None:
+            paused_s += (stop - paused_at).total_seconds()
+        hours = max(0.0, hours - paused_s / 3600)
         dollars = hours * rate
         total += dollars
         state = "destroyed" if end else "still open"
@@ -112,7 +129,8 @@ def main() -> None:
     add.add_argument("--usd-per-h", type=float, default=0.0,
                      help="billed dollars per hour")
     add.add_argument("--event", required=True,
-                     choices=("created", "running", "destroyed"))
+                     choices=("created", "running", "paused", "resumed",
+                              "destroyed"))
     add.set_defaults(fn=cmd_add)
 
     report = sub.add_parser("report", help="elapsed time and dollars")
