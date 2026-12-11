@@ -549,3 +549,110 @@ fixes A-I. Qwen is served on Kaggle T4x2 (TP=2, fp16). SubQ runs over HTTP.
   loop pulled checkpoints instead. Fixed in d37ca91.
 - **Open:** battle is 1/5 at every probe; look at its replies before the
   evals (too few rows to judge, and the exact-match probe may be strict).
+
+## SFT mix v4 (2026-12-11)
+
+Mix v3's battle role failed its probe (1/5, where "always fight(1)" scores
+4/5) because battle was only 144 rows (4%). v4 keeps v3's planner and executor
+rules, adds battle data and rebalances, and is byte-identical to v3 when the
+new flags are off.
+
+**Build command** (new flags are default-off; `--battle-cap 800` keeps battle
+near the 25% share target):
+
+```bash
+.venv/bin/python spike/build_sft_mix.py --out states/sft/mix/v4 \
+  --planner-dir states/sft/planner_subq_v4 \
+  --battle-dir states/sft/battle_solver \
+  --battle-extra-sets ordinary-nonstrategic,hard-honest \
+  --battle-extra-dir states/sft/battle_solver_v4 \
+  --battle-cap 800 \
+  --executor-dir states/sft/executor_subq_v4 --executor-cap 1200 \
+  --battle-val-min 100 --battle-max-fight1-share 0.5 \
+  --planner-rare-upsample 3 --planner-rare-below 100 --planner-rare-cap 100
+```
+
+**Summary** (3,133 rows: 2,891 train / 242 val from 1,594 seeds):
+
+| source | exported | capped | train | val | share |
+|---|---|---|---|---|---|
+| planner | 1,047 | 1,047 | 1,049 | 84 | 36.2% |
+| battle | 861 | 800 | 700 | 100 | 25.5% |
+| executor | 5,485 | 1,200 | 1,142 | 58 | 38.3% |
+
+Train is over its source count for planner because the rare upsample is
+added after the split (1047 + 86 = 1133).
+
+**Battle sources** (861 before the 800 cap):
+- ordinary strategic: 144 (v3's set);
+- ordinary non-strategic: 112 (attacking is usually right);
+- hard set where the solver label equals the honest open-loop best:
+  290 of 439;
+- newly generated battles: 315 informative rows from 151 battles.
+
+`spike/battle_label_drops.json` is applied to every battle row: 13 rows
+matched in v4 (12 in v3's strategic set plus one ordinary non-strategic row;
+the 6 hard entries are already excluded by the honest filter).
+
+The "~395 ordinary non-strategic" estimate was optimistic: the 551 written in
+the earlier notes counted *keyed* decisions; only 269 informative decisions
+were ever written, and 156 of those were strategic. So the shortfall was
+filled by generation rather than by more existing rows.
+
+**New battle generation** (`gen_sft_battle.py play-solver`, seeds 40000-40150,
+8 workers, `SFT_BATTLE_SOLVER_DIR=states/sft/battle_solver_v4`): 151 battles,
+579 keyed decisions, 315 informative (54%), 7 unsupported, 1 draw error, 0
+time-cap skips. Per battle: mean 114.6 s, median 23.4 s, p95 496.8 s, max
+959.8 s; per decision mean 23.1 s, median 8.4 s, p95 103.7 s. Solver time
+17,297 s, wall about 43 min for both batches.
+
+**Battle label distribution** (after cap and drops):
+
+| | train (700) | val (100) |
+|---|---|---|
+| fight:1 | 318 (45.4%) | 50 (50.0%) |
+| fight:2 | 180 (25.7%) | 25 (25.0%) |
+| fight:3 | 52 (7.4%) | 5 (5.0%) |
+| fight:4 | 13 (1.9%) | 0 |
+| switch | 108 (15.4%) | 18 (18.0%) |
+| item | 32 (4.6%) | 2 (2.0%) |
+
+fight:1 was 50.7% of the pre-cap union, so `--battle-max-fight1-share 0.5`
+was set; after the battle cap it was already 46% and nothing was dropped.
+
+**Battle validation:** 100 val rows from 32 battles, split by battle seed.
+The 5% hash draw gave 56 rows, so `--battle-val-min 100` moved 14 whole
+battles from train (ascending seed digest, stable).
+
+**Planner rare situations** (train; val unchanged at 84 rows):
+
+| situation | v3 | v4 before upsample | v4 after |
+|---|---|---|---|
+| target done | 616 | 616 | 616 |
+| new text | 304 | 304 | 304 |
+| target_blocked | 22 | 22 | 66 |
+| start | 14 | 14 | 42 |
+| no target | 7 | 7 | 21 |
+
+The `planner_subq_v4` full set has only +3 target_blocked and +3 start rows
+beyond the credited main set, so they were not added; the rare ones are
+copied x3 in train only (cap 100 per situation).
+
+**Tokens:** 5,533,235 per epoch (v3: 6,421,393), no row over 8,192.
+Planner median 2,684, battle 1,063, executor 1,517.
+
+**Checks:** `sft_mix_check` ALL PASS with `--battle-val-min 100
+--battle-max-fight1-share 0.5` (the new `battle_fight1`, `battle_val` and
+`meta_fields` audits pass and go red on planted rows). `meta.jsonl` keeps
+`split` and `source` on every row.
+
+**v3 is unchanged:** rebuilding with the old command into
+`scratch/sft_mix/v3check` gives `cmp`-identical train.jsonl, val.jsonl and
+meta.jsonl to `states/sft/mix/v3`.
+
+**Label quality worry:** the generated rows are not honest-filtered (no honest
+precompute exists for the new seeds), and 276 of 315 are `hp_only_pick`: the
+solver label is not provably ahead on wins, so the HP tie-break or a later key
+picked it. The hard set, by contrast, keeps only honest-best labels. If the
+battle probe is still weak after v4, filter or relabel the generated rows
+before adding more.

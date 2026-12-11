@@ -22,6 +22,12 @@ Sources and defaults (each can be capped; the default is all of it):
 - battle: states/sft/battle_solver, ``--battle-set strategic`` is
   train_strategic.jsonl (solver-labelled, non-run wrong actions plus a capped
   run-only share); ``informative`` is train.jsonl; ``all`` is train_all.jsonl.
+  ``--battle-extra-sets ordinary-nonstrategic,hard-honest`` adds the remaining
+  informative ordinary rows and the hard set's rows whose label equals the
+  honest open-loop best (``--battle-honest-file``); ``--battle-extra-dir``
+  adds every informative decision of another solver export folder.
+  ``--battle-max-fight1-share`` caps fight:1 and ``--battle-val-min`` moves
+  whole battles to val until it holds that many rows.
 - executor: states/sft/executor_v1, train.jsonl (accepted calls that made
   progress). ``--executor-source`` takes one or more SubQ-teacher sets instead
   (same export format), comma separated, e.g.
@@ -96,7 +102,7 @@ def run_export(script: str, command: str, live: Path, work: Path,
         shutil.rmtree(work)  # removes the symlinks, not their targets
     work.mkdir(parents=True)
     for name in links:
-        source = live / name
+        source = (live / name).resolve()
         if source.exists():
             (work / name).symlink_to(source,
                                      target_is_directory=source.is_dir())
@@ -162,12 +168,10 @@ def planner_examples(live: Path, work: Path, setname: str) -> list[dict]:
     return out
 
 
-def battle_examples(live: Path, work: Path, setname: str) -> list[dict]:
-    """The chosen battle set; meta joined by prompt from the full export
-    (train_strategic.jsonl is written without a meta file)."""
-    names = {"strategic": "train_strategic.jsonl",
-             "informative": "train.jsonl", "all": "train_all.jsonl"}
-    chosen = read_jsonl(work / names[setname])
+def battle_chosen(live: Path, work: Path, chosen: list[dict],
+                  label: str) -> list[dict]:
+    """Battle examples for ``chosen`` chat rows, meta joined by prompt from
+    the full export (train_strategic.jsonl is written without a meta file)."""
     full, metas = read_jsonl(work / "train_all.jsonl"), \
         read_jsonl(work / "train_all_meta.jsonl")
     by_prompt = {chat_example(row)[0]: m for row, m in zip(full, metas)}
@@ -176,7 +180,7 @@ def battle_examples(live: Path, work: Path, setname: str) -> list[dict]:
         prompt, reply = chat_example(row)
         m = by_prompt.get(prompt)
         if m is None:
-            raise SystemExit(f"{live.name}: {names[setname]} row not in the "
+            raise SystemExit(f"{live.name}: {label} row not in the "
                              "full export; rerun export-solver")
         out.append(example(
             "battle", live.name, m["seed"], f"battle:{m['seed']}", m["index"],
@@ -184,6 +188,62 @@ def battle_examples(live: Path, work: Path, setname: str) -> list[dict]:
             prompt, reply,
             {"action": m.get("action"), "trainer": m.get("trainer"),
              "informative": m.get("informative")}))
+    return out
+
+
+def battle_examples(live: Path, work: Path, setname: str) -> list[dict]:
+    """The chosen battle set (see battle_chosen)."""
+    names = {"strategic": "train_strategic.jsonl",
+             "informative": "train.jsonl", "all": "train_all.jsonl"}
+    return battle_chosen(live, work, read_jsonl(work / names[setname]),
+                         names[setname])
+
+
+def load_honest(path: Path) -> dict:
+    """The honest open-loop value of every labelled battle decision, keyed by
+    (folder, seed, index): the explorer's precompute (explorer/honest.py).
+    ``folder`` is the states/sft folder name (sft_ stripped from the sid)."""
+    if not path.exists():
+        raise SystemExit(f"no honest values at {path}; run "
+                         "explorer.precompute_battle --only honest")
+    out = {}
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        out[(row["sid"].removeprefix("sft_"), row["seed"], row["index"])] = row
+    return out
+
+
+def battle_extra_examples(live: Path, work: Path, specs: list[str],
+                          hard_live: Path, hard_work: Path,
+                          honest: dict) -> list[dict]:
+    """Battle rows beyond the main --battle-set, from the same export:
+
+    - ``ordinary-nonstrategic``: the informative decisions that are not in
+      train_strategic.jsonl (attacking is usually right).
+    - ``hard-honest``: the hard set's decisions whose solver label equals the
+      honest open-loop best (the label survives a non-peeking check).
+    """
+    out = []
+    if "ordinary-nonstrategic" in specs:
+        strategic = {chat_example(row)[0]
+                     for row in read_jsonl(work / "train_strategic.jsonl")}
+        chosen = [row for row in read_jsonl(work / "train_all.jsonl")
+                  if chat_example(row)[0] not in strategic]
+        out += battle_chosen(live, work, chosen, "train_all minus strategic")
+    if "hard-honest" in specs:
+        full = read_jsonl(hard_work / "train_all.jsonl")
+        metas = read_jsonl(hard_work / "train_all_meta.jsonl")
+        by_prompt = {chat_example(row)[0]: m
+                     for row, m in zip(full, metas)}
+        chosen = []
+        for row in full:
+            meta = by_prompt[chat_example(row)[0]]
+            h = honest.get((hard_live.name, meta["seed"], meta["index"]))
+            if h is not None and h["stored"] == h["honest_best"]:
+                chosen.append(row)
+        out += battle_chosen(hard_live, hard_work, chosen, "hard honest")
     return out
 
 
@@ -263,7 +323,79 @@ def cap_goto(rows: list[dict], share: float | None) -> tuple[list[dict], dict]:
                   "total": total - (before - len(kept)), "cap": share}
 
 
-# -- tokenizer --------------------------------------------------------------
+def cap_fight1(rows: list[dict], share: float | None) -> tuple[list[dict], dict]:
+    """Drop fight:1 battle examples evenly until at most ``share`` of the
+    battle rows are fight:1 (None or 1: no cap), keeping every other action."""
+    fight1 = [row for row in rows
+              if row["source"] == "battle"
+              and (row["extra"].get("action") or "") == "fight:1"]
+    total = sum(1 for row in rows if row["source"] == "battle")
+    before = len(fight1)
+    if share is None or share >= 1 or not fight1:
+        return rows, {}
+    others = total - before
+    keep = int(others * share / (1 - share))
+    kept = evenly(fight1, keep)
+    kept_ids = {id(row) for row in kept}
+    kept_ids |= {id(row) for row in rows if row["source"] != "battle"
+                 or (row["extra"].get("action") or "") != "fight:1"}
+    rows = [row for row in rows if id(row) in kept_ids]
+    return rows, {"before": before, "after": len(kept),
+                  "total": total - (before - len(kept)), "cap": share}
+
+
+def battle_val_min(rows: list[dict], minimum: int | None) -> tuple[list[dict], dict]:
+    """Move whole battles from train to val until val holds ``minimum`` battle
+    rows (None or 0: off). Battles are picked by ascending seed digest, so the
+    choice is stable and no battle is ever in both splits."""
+    if not minimum:
+        return rows, {}
+    battle = [row for row in rows if row["source"] == "battle"]
+    val = [row for row in battle if row["split"] == "val"]
+    before = len(val)
+    moved = []
+    if before < minimum:
+        train_seeds = sorted({row["seed"] for row in battle
+                              if row["split"] == "train"},
+                             key=lambda seed: hashlib.sha256(
+                                 f"battle-val-min:{seed}".encode()).hexdigest())
+        for seed in train_seeds:
+            if len(val) >= minimum:
+                break
+            group = [row for row in battle if row["seed"] == seed]
+            for row in group:
+                row["split"] = "val"
+            val += group
+            moved.append(seed)
+    return rows, {"before": before, "after": len(val), "battles": len(moved),
+                  "min": minimum}
+
+
+def planner_rare_upsample(rows: list[dict], multiplier: int,
+                          below: int, cap: int) -> tuple[list[dict], dict]:
+    """Duplicate rare planner situations in TRAIN up to ``multiplier`` copies
+    in total, capped at ``cap`` rows per situation. A situation is rare when
+    train holds fewer than ``below`` rows of it. Val is never touched."""
+    if multiplier <= 1:
+        return rows, {}
+    train = [row for row in rows
+             if row["source"] == "planner" and row["split"] == "train"]
+    counts = Counter(row["situation"] for row in train)
+    before = dict(counts)
+    extra = []
+    for situation, count in counts.items():
+        if count >= below:
+            continue
+        add = min(max(0, cap - count), count * (multiplier - 1))
+        group = [row for row in train if row["situation"] == situation]
+        for index in range(add):
+            extra.append(dict(group[index % len(group)]))
+    after = Counter(row["situation"] for row in train + extra)
+    return rows + extra, {"before": before, "after": dict(after),
+                          "added": len(extra), "multiplier": multiplier,
+                          "below": below, "cap": cap}
+
+
 
 def load_tokenizer(name: str, hf_home: Path, thinking: bool):
     os.environ["HF_HOME"] = str(hf_home)
@@ -343,6 +475,33 @@ def main() -> int:
     parser.add_argument("--battle-set",
                         choices=("strategic", "informative", "all"),
                         default="strategic")
+    parser.add_argument("--battle-extra-sets", default="",
+                        help="comma separated extras from the same export: "
+                             "ordinary-nonstrategic, hard-honest (default off)")
+    parser.add_argument("--battle-extra-dir", type=Path, action="append",
+                        help="extra solver export folder(s) to add whole "
+                             "(informative decisions; repeatable)")
+    parser.add_argument("--battle-hard-dir", type=Path,
+                        default=ROOT / "states" / "sft" / "battle_solver_hard")
+    parser.add_argument("--battle-honest-file", type=Path,
+                        default=ROOT / "states" / "explorer" / "precomputed"
+                        / "battle_honest.jsonl")
+    parser.add_argument("--battle-max-fight1-share", type=float, default=None,
+                        metavar="SHARE",
+                        help="cap fight:1 at this share of the battle rows")
+    parser.add_argument("--battle-val-min", type=int, default=None,
+                        metavar="N",
+                        help="move whole battles to val until it holds N rows")
+    parser.add_argument("--planner-rare-upsample", type=int, default=1,
+                        metavar="K",
+                        help="copy rare planner situations in train up to K "
+                             "times in total (default 1: off)")
+    parser.add_argument("--planner-rare-below", type=int, default=100,
+                        metavar="N",
+                        help="a situation is rare under N train rows")
+    parser.add_argument("--planner-rare-cap", type=int, default=100,
+                        metavar="N",
+                        help="cap a rare situation at N train rows")
     parser.add_argument("--executor-source", default="executor_v1",
                         help="executor data folder(s) under states/sft, "
                              "comma separated")
@@ -396,6 +555,29 @@ def main() -> int:
     run_export("gen_sft_battle.py", "export-solver", args.battle_dir, work,
                "SFT_BATTLE_SOLVER_DIR", ("scenarios",), args.reuse_export)
     battle = battle_examples(args.battle_dir, work, args.battle_set)
+    extra_specs = [name.strip() for name in args.battle_extra_sets.split(",")
+                   if name.strip()]
+    unknown = set(extra_specs) - {"ordinary-nonstrategic", "hard-honest"}
+    if unknown:
+        raise SystemExit(f"unknown --battle-extra-sets: {sorted(unknown)}")
+    if extra_specs:
+        hard_work = scratch / "export" / args.battle_hard_dir.name
+        if "hard-honest" in extra_specs:
+            run_export("gen_sft_battle.py", "export-solver",
+                       args.battle_hard_dir, hard_work,
+                       "SFT_BATTLE_SOLVER_DIR", ("scenarios",),
+                       args.reuse_export)
+        battle += battle_extra_examples(
+            args.battle_dir, work, extra_specs, args.battle_hard_dir,
+            hard_work, load_honest(args.battle_honest_file)
+            if "hard-honest" in extra_specs else {})
+    for extra_dir in args.battle_extra_dir or []:
+        extra_work = scratch / "export" / extra_dir.name
+        run_export("gen_sft_battle.py", "export-solver", extra_dir, extra_work,
+                   "SFT_BATTLE_SOLVER_DIR", ("scenarios",), args.reuse_export)
+        battle += battle_chosen(extra_dir, extra_work,
+                                read_jsonl(extra_work / "train_all.jsonl"),
+                                "train_all")
     drops = {tuple(row) for row in json.loads(
         (ROOT / "spike/battle_label_drops.json").read_text())["rows"]}
     label_drops = [row for row in battle
@@ -439,10 +621,15 @@ def main() -> int:
         capped += chosen
     rows = capped
     rows, goto = cap_goto(rows, args.executor_max_goto_share)
+    rows, fight1 = cap_fight1(rows, args.battle_max_fight1_share)
 
     for row in rows:
         row["split"] = ("val" if is_val(row["source"], row["seed"],
                                        args.val_pct) else "train")
+    rows, battle_val = battle_val_min(rows, args.battle_val_min)
+    rows, rare = planner_rare_upsample(rows, args.planner_rare_upsample,
+                                       args.planner_rare_below,
+                                       args.planner_rare_cap)
     random.Random(args.shuffle_seed).shuffle(rows)
     train = [row for row in rows if row["split"] == "train"]
     val = [row for row in rows if row["split"] == "val"]
@@ -514,6 +701,20 @@ def main() -> int:
         lines.append(f"executor go_to cap {goto['cap']:.0%}: "
                      f"{goto['before']} go_to -> {goto['after']} "
                      f"({share:.1%} of {goto['total']} executor rows)")
+    if fight1:
+        lines.append(f"battle fight:1 cap {fight1['cap']:.0%}: "
+                     f"{fight1['before']} -> {fight1['after']} fight:1 "
+                     f"({fight1['after'] / max(1, fight1['total']):.1%} of "
+                     f"{fight1['total']} battle rows)")
+    if battle_val:
+        lines.append(f"battle val min {battle_val['min']}: "
+                     f"{battle_val['before']} -> {battle_val['after']} rows "
+                     f"({battle_val['battles']} battles moved)")
+    if rare:
+        lines.append(f"planner rare upsample x{rare['multiplier']} "
+                     f"(below {rare['below']}, cap {rare['cap']}): "
+                     f"{rare['added']} rows added; before {rare['before']} "
+                     f"after {rare['after']}")
     lines.append("")
     for source in SOURCE_ORDER:
         part = [row for row in rows if row["source"] == source]
@@ -524,6 +725,16 @@ def main() -> int:
                           .most_common(12))
         lines.append(f"{source} label kinds: {kinds}")
         lines.append(f"{source} situations: {situations}")
+        if source == "battle":
+            for split_name in ("train", "val"):
+                actions = Counter(
+                    row["extra"].get("action") or "none" for row in part
+                    if row["split"] == split_name)
+                n = sum(actions.values())
+                lines.append(
+                    f"battle actions ({split_name}, {n}): "
+                    + ", ".join(f"{a} {c} ({c / max(1, n):.1%})"
+                                for a, c in actions.most_common()))
     lines.append("")
     if tokens:
         lines.append(f"tokens ({args.tokenizer}, chat template, thinking "

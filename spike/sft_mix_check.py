@@ -176,6 +176,27 @@ def goto_share_audit(rows: list[dict], limit: float = 0.5) -> list:
     return []
 
 
+def fight1_share_audit(rows: list[dict], limit: float = 0.5) -> list:
+    """fight:1 battle rows when they exceed ``limit`` of the battle rows."""
+    battle = [row for row in rows if row["source"] == "battle"]
+    fight1 = [row for row in battle
+              if row["meta"].get("action") == "fight:1"]
+    if battle and len(fight1) / len(battle) > limit:
+        return fight1
+    return []
+
+
+def meta_audit(rows: list[dict]) -> list:
+    """Meta rows missing split or source, or disagreeing with their file."""
+    bad = []
+    for row in rows:
+        meta = row["meta"]
+        if (meta.get("split") != row["split"]
+                or meta.get("source") != row["source"]):
+            bad.append((row["split"], row["index"]))
+    return bad
+
+
 # -- the check harness -------------------------------------------------------
 
 class Check:
@@ -215,6 +236,12 @@ def main() -> int:
     parser.add_argument("--max-goto-share", type=float, default=None,
                         metavar="SHARE",
                         help="also audit go_to's share of executor rows")
+    parser.add_argument("--battle-val-min", type=int, default=None,
+                        metavar="N",
+                        help="also audit that val holds at least N battle rows")
+    parser.add_argument("--battle-max-fight1-share", type=float, default=None,
+                        metavar="SHARE",
+                        help="also audit fight:1's share of battle rows")
     args = parser.parse_args()
     rows = load(args.mix)
     check = Check()
@@ -235,6 +262,11 @@ def main() -> int:
     planted(check, "split_disjoint", split_audit, rows,
             dict(rows[0], split=other) if rows else
             {"source": "planner", "seed": 0, "split": "train"})
+    planted(check, "meta_fields", meta_audit, rows,
+            dict(rows[0], meta={}) if rows else
+            {"source": "planner", "seed": 0, "split": "train", "index": 0,
+             "meta": {}},
+            say=lambda found: f"{len(found)} bad meta rows")
     limit = args.max_goto_share
     if limit is not None and limit < 1:
         executor = [row for row in rows if row["source"] == "executor"]
@@ -249,6 +281,25 @@ def main() -> int:
         planted(check, "executor_goto",
                 lambda rs: goto_share_audit(rs, limit), rows, [bad] * need,
                 say=lambda found: f"{len(found)} go_to rows")
+    limit = args.battle_max_fight1_share
+    if limit is not None and limit < 1:
+        battle = [row for row in rows if row["source"] == "battle"]
+        fight1 = [row for row in battle
+                  if row["meta"].get("action") == "fight:1"]
+        others = len(battle) - len(fight1)
+        need = max(1, int(others * limit / (1 - limit)) - len(fight1) + 1)
+        bad = {"source": "battle", "seed": 0, "split": "train",
+               "meta": {"action": "fight:1"}}
+        planted(check, "battle_fight1",
+                lambda rs: fight1_share_audit(rs, limit), rows,
+                [bad] * need, say=lambda found: f"{len(found)} fight:1 rows")
+    if args.battle_val_min is not None:
+        val = [row for row in rows
+               if row["source"] == "battle" and row["split"] == "val"]
+        seeds = len({row["seed"] for row in val})
+        check.add("battle_val", len(val) >= args.battle_val_min,
+                  f"{len(val)} val battle rows from {seeds} battles "
+                  f"(min {args.battle_val_min})")
     print(f"{len(rows)} rows: "
           f"{sum(row['split'] == 'train' for row in rows)} train, "
           f"{sum(row['split'] == 'val' for row in rows)} val")
