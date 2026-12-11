@@ -1,26 +1,43 @@
-"""Clean view of a training run from the files synced to the dev machine.
+"""Clean, detailed view of a training run from the files synced to the dev machine.
 
-    .venv/bin/python train/watch_run.py [run]          # one snapshot
-    .venv/bin/python train/watch_run.py [run] --follow # refresh every 30 s
+    .venv/bin/python train/watch_run.py [run]            # one snapshot
+    .venv/bin/python train/watch_run.py [run] --follow   # refresh every 30 s
+    .venv/bin/python train/watch_run.py [run] --no-color
 
-Reads states/sft/runs/<run>/{status,metrics,probe}.json[l] and the cost
-ledger. The files lag the box by up to 60 s (the sync interval).
+Reads states/sft/runs/<run>/{status.json,metrics.jsonl,probe.jsonl,
+driver.log,train.log,checkpoints/} and states/sft/runs/cost_ledger.jsonl.
+The files lag the box by up to 60 s (the sync interval).
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+COLOR = "--no-color" not in sys.argv
+BAR = "▁▂▃▄▅▆▇█"
+
+
+def c(text: str, code: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+def bold(t): return c(t, "1")
+def dim(t): return c(t, "2")
+def green(t): return c(t, "32")
+def red(t): return c(t, "31")
+def yellow(t): return c(t, "33")
+def cyan(t): return c(t, "36")
 
 
 def rows(path: Path) -> list[dict]:
     if not path.exists():
         return []
     out = []
-    for line in path.read_text().splitlines():
+    for line in path.read_text(errors="replace").splitlines():
         try:
             out.append(json.loads(line))
         except json.JSONDecodeError:
@@ -29,56 +46,164 @@ def rows(path: Path) -> list[dict]:
 
 
 def hms(seconds: float | None) -> str:
-    if not seconds:
+    if seconds is None or seconds < 0:
         return "-"
     seconds = int(seconds)
-    return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
+
+
+def section(title: str) -> str:
+    return "\n" + bold(cyan(f"── {title} " + "─" * max(0, 60 - len(title))))
+
+
+def spark(values: list[float], width: int = 48) -> str:
+    if not values:
+        return ""
+    if len(values) > width:  # average into width buckets
+        step = len(values) / width
+        values = [sum(values[int(i * step):int((i + 1) * step)] or [values[-1]])
+                  / max(1, len(values[int(i * step):int((i + 1) * step)]))
+                  for i in range(width)]
+    lo, hi = min(values), max(values)
+    span = hi - lo or 1.0
+    return "".join(BAR[min(7, int((v - lo) / span * 7.999))] for v in values)
+
+
+def utc(stamp: str) -> float:
+    return time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
 
 
 def snapshot(run: str) -> str:
     base = ROOT / "states" / "sft" / "runs" / run
-    lines = [time.strftime("%H:%M:%S") + f"  run {run}"]
+    out: list[str] = []
     status_file = base / "status.json"
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
-    if status:
-        lines.append(f"state {status.get('state')}  step {status.get('step')}/"
-                     f"{status.get('total_steps')}  elapsed {hms(status.get('elapsed_s'))}"
-                     f"  eta {hms(status.get('eta_s'))}"
-                     + (f"  reason: {status['reason']}" if status.get("reason") else ""))
     metrics = rows(base / "metrics.jsonl")
     train = [m for m in metrics if "loss" in m and "eval_loss" not in m]
-    evals = [m for m in metrics if "eval_loss" in m or "val_loss" in m]
+    evals = [m for m in metrics if "eval_loss" in m]
+    probes = rows(base / "probe.jsonl")
+
+    # -- header / progress -------------------------------------------------
+    state = status.get("state", "unknown")
+    state_txt = {"running": green, "done": green, "aborted": red}.get(state, yellow)(state.upper())
+    out.append(bold(f"pokellmon SFT  ·  run {run}  ·  {time.strftime('%H:%M:%S')}") + f"   {state_txt}")
+    if status.get("reason"):
+        out.append(red(f"reason: {status['reason']}"))
+    step, total = status.get("step") or 0, status.get("total_steps") or 0
+    if total:
+        frac = step / total
+        filled = int(frac * 40)
+        epoch = train[-1].get("epoch") if train else 0
+        out.append(f"[{green('█' * filled)}{dim('░' * (40 - filled))}] {frac:6.1%}   "
+                   f"step {step}/{total}   epoch {epoch or 0:.2f}/3")
+
+    # -- speed / time ------------------------------------------------------
+    out.append(section("time"))
+    elapsed = status.get("elapsed_s")
+    recent = [m for m in train if m.get("elapsed_s")][-8:]
+    pace = None
+    if len(recent) >= 2 and recent[-1]["step"] > recent[0]["step"]:
+        pace = ((recent[-1]["elapsed_s"] - recent[0]["elapsed_s"])
+                / (recent[-1]["step"] - recent[0]["step"]))
+    eta_recent = pace * (total - step) if pace and total else None
+    finish = time.strftime("%H:%M", time.localtime(time.time() + eta_recent)) if eta_recent else "-"
+    out.append(f"elapsed {hms(elapsed)}   pace {pace or 0:.2f} s/step (last {len(recent)} logs)   "
+               f"ETA {bold(hms(eta_recent))} → ~{bold(finish)}")
+    out.append(dim(f"trainer's own ETA (average incl. warm-up): {hms(status.get('eta_s'))}; "
+                   "evals and probes add a few minutes"))
+
+    # -- loss --------------------------------------------------------------
+    out.append(section("loss"))
     if train:
-        lines.append("step   loss    grad   lr        tok/s  gpu_gb")
-        for m in train[-6:]:
-            lines.append(f"{m.get('step', 0):>4}  {m['loss']:.4f}  {m.get('grad_norm') or 0:5.2f}  "
-                         f"{m.get('lr') or 0:.2e}  {m.get('tokens_per_s') or 0:6.0f}  "
-                         f"{m.get('gpu_mem_gb') or 0:5.1f}")
+        losses = [m["loss"] for m in train]
+        last = losses[-10:]
+        out.append(f"train  {spark(losses)}  {losses[0]:.3f} → {bold(f'{losses[-1]:.3f}')}"
+                   f"   avg(last 10 logs) {sum(last) / len(last):.3f}")
+        out.append(dim("step    loss   grad    lr         tok/s   gpu GB"))
+        for m in train[-8:]:
+            grad = m.get("grad_norm") or 0
+            grad_txt = red(f"{grad:5.2f}") if grad > 10 else f"{grad:5.2f}"
+            out.append(f"{m.get('step', 0):>5}  {m['loss']:.4f}  {grad_txt}  {m.get('lr') or 0:.2e}"
+                       f"  {m.get('tokens_per_s') or 0:7.0f}  {m.get('gpu_mem_gb') or 0:6.1f}")
+    else:
+        out.append(dim("no training steps logged yet"))
     if evals:
-        lines.append("val loss: " + "  ".join(
-            f"s{m.get('step')}={m.get('eval_loss', m.get('val_loss')):.4f}" for m in evals[-6:]))
-    for p in rows(base / "probe.jsonl")[-3:]:
-        lines.append("probe: " + json.dumps(p)[:160])
+        vals = [m["eval_loss"] for m in evals]
+        best = min(evals, key=lambda m: m["eval_loss"])
+        trend = ""
+        if len(vals) >= 2:
+            trend = green("↓ improving") if vals[-1] < vals[-2] else yellow("↑ rose (3 rises in a row stops the run)")
+        out.append(f"val    {spark(vals, 24)}  "
+                   + "  ".join(f"s{m['step']}={m['eval_loss']:.4f}" for m in evals[-6:]))
+        out.append(f"best val {bold(f'{best['eval_loss']:.4f}')} at step {best['step']}   {trend}")
+    else:
+        out.append(dim("val loss: first check at step 100"))
+
+    # -- behaviour probe ---------------------------------------------------
+    out.append(section("behaviour check (30 held-out prompts, end of each epoch)"))
+    if probes:
+        out.append(dim("epoch  step   planner     executor    battle"))
+        for p in probes:
+            cells = []
+            for src in ("planner", "executor", "battle"):
+                if f"{src}_match" in p:
+                    hit = p[f"{src}_match"]
+                    n = p.get(f"{src}_n", 0)
+                    txt = f"{round(hit * n)}/{n} {hit:4.0%}"
+                    cells.append((green if hit >= 0.7 else yellow if hit >= 0.4 else red)(f"{txt:<11}"))
+                else:
+                    cells.append(dim(f"{'-':<11}"))
+            out.append(f"{p.get('epoch', 0):5.2f}  {p.get('step', 0):>5}   " + " ".join(cells))
+    else:
+        out.append(dim("not run yet (first at the end of epoch 1, step ~422)"))
+
+    # -- checkpoints / spot events -----------------------------------------
+    out.append(section("checkpoints and spot"))
+    ckpt_dir = base / "checkpoints"
+    ckpts = sorted((p for p in ckpt_dir.glob("checkpoint-*") if (p / "trainer_state.json").exists()),
+                   key=lambda p: int(p.name.split("-")[-1])) if ckpt_dir.exists() else []
+    if ckpts:
+        newest = ckpts[-1]
+        age = time.time() - newest.stat().st_mtime
+        out.append(f"on this dev machine: {', '.join(p.name for p in ckpts)}   newest synced {hms(age)} ago")
+    else:
+        out.append(dim("no checkpoint synced yet (every 5 min)"))
+    if status.get("best_adapter"):
+        out.append(f"best adapter on the box: {status['best_adapter']}")
+    driver = (base / "driver.log").read_text(errors="replace") if (base / "driver.log").exists() else ""
+    events = [line for line in driver.splitlines()
+              if re.search(r"RECLAIMED|resumed|ABORT|destroy|DESTROY|ssh .*failed|FAILED", line)
+              and "Ctrl-C pulls logs" not in line]
+    out.append("spot: " + (red(f"{len(events)} event(s)") if events else green("no reclaims")))
+    for line in events[-4:]:
+        out.append("  " + line[:110])
+
+    # -- cost ---------------------------------------------------------------
+    out.append(section("cost (GPU time; disk and bandwidth extra, cents)"))
     ledger = rows(ROOT / "states" / "sft" / "runs" / "cost_ledger.jsonl")
-    if ledger:
-        by_id: dict[str, list[dict]] = {}
-        for e in ledger:
-            by_id.setdefault(e["instance_id"], []).append(e)
-        total = 0.0
-        for iid, events in by_id.items():
-            start = next((e for e in events if e["event"] == "running"), None)
-            end = next((e for e in events if e["event"] == "destroyed"), None)
-            if not start:
-                continue
-            t0 = time.mktime(time.strptime(start["time"], "%Y-%m-%dT%H:%M:%SZ"))
-            t1 = (time.mktime(time.strptime(end["time"], "%Y-%m-%dT%H:%M:%SZ"))
-                  if end else time.mktime(time.gmtime()))
-            cost = (t1 - t0) / 3600 * float(start["usd_per_h"])
-            total += cost
-            lines.append(f"cost {iid} {start['gpu']}: {hms(t1 - t0)} ${cost:.2f}"
-                         + ("" if end else " (running)"))
-        lines.append(f"cost total GPU ${total:.2f} (disk and bandwidth not included)")
-    return "\n".join(lines)
+    by_id: dict[str, list[dict]] = {}
+    for e in ledger:
+        by_id.setdefault(e["instance_id"], []).append(e)
+    total_cost = 0.0
+    for iid, evs in by_id.items():
+        start = next((e for e in evs if e["event"] == "running"), None)
+        end = next((e for e in evs if e["event"] == "destroyed"), None)
+        if not start:
+            out.append(dim(f"{iid} {evs[0]['gpu']}: never reached running, $0.00"))
+            continue
+        t1 = utc(end["time"]) if end else time.time()
+        hours = (t1 - utc(start["time"])) / 3600
+        cost = hours * float(start["usd_per_h"])
+        total_cost += cost
+        tag = dim("destroyed") if end else green("running")
+        out.append(f"{iid} {start['gpu']:<12} ${float(start['usd_per_h']):.4f}/h  {hms(hours * 3600)}  "
+                   f"${cost:.2f}  {tag}")
+        if not end and eta_recent:
+            out.append(f"   projected at finish: ${cost + eta_recent / 3600 * float(start['usd_per_h']):.2f}")
+    out.append(f"total so far {bold(f'${total_cost:.2f}')}")
+    out.append(dim("\nlive GPU: ssh -i ~/.ssh/<key> -p <port> root@<host> "
+                   "'nvidia-smi --query-gpu=utilization.gpu,memory.used,power.draw --format=csv,noheader -l 5'"))
+    return "\n".join(out)
 
 
 def main() -> None:
