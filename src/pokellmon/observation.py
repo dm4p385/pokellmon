@@ -75,11 +75,14 @@ def status_token(mon: dict) -> str:
     return STATUS_TOKENS.get(label, "")
 
 
-def _caps(show_status: bool) -> dict[str, int]:
-    """The block caps; the status key needs room in the system block."""
+def _caps(show_status: bool, field_items: bool = False) -> dict[str, int]:
+    """The block caps; the status key and the use_item line need room in the
+    system block."""
     caps = dict(CAPS)
     if show_status:
         caps["system"] += estimate_tokens(STATUS_HELP)
+    if field_items:
+        caps["system"] += 80
     return caps
 
 
@@ -163,6 +166,7 @@ class Observation:
     text_read_prompt: list[str] = field(default_factory=list)
     facts: bool = False  # RunConfig.facts_not_verdicts
     show_status: bool = False  # RunConfig.show_status
+    field_items: bool = False  # RunConfig.field_items
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -180,7 +184,8 @@ class Observation:
                    intent: str = "",
                    history: list[str] | None = None,
                    loop_line: str = "", trail: str = "",
-                   show_status: bool = False) -> "Observation":
+                   show_status: bool = False,
+                   field_items: bool = False) -> "Observation":
         situation = state["situation"]
         # The party screen's tools are for the in-battle screen; the field
         # party menu (opened from the start menu) keeps none.
@@ -302,10 +307,11 @@ class Observation:
             recent=(recent or [])[-6:],
             strategy=(plan_obj.strategy if plan_obj is not None else ""),
             enemy=enemy,
-            caps=_caps(show_status),
+            caps=_caps(show_status, field_items),
             plan_obj=plan_obj,
             facts=world.facts,
             show_status=show_status,
+            field_items=field_items,
         )
 
     def _goal_lines(self) -> list[str]:
@@ -434,7 +440,8 @@ class Observation:
         if trigger not in PLANNER_TRIGGERS:
             raise ValueError(f"unknown planner trigger {trigger!r}")
         blocks = [
-            ("system", planner_system(self.facts, self.show_status)),
+            ("system", planner_system(self.facts, self.show_status,
+                                      self.field_items)),
             ("goal", self._goal_lines()),
             ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),
             ("thread", ["== YOUR LAST PLANS ==",

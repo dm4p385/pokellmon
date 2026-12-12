@@ -1150,3 +1150,26 @@ Write in plain language. Say what a reader who has not seen the code needs to kn
 
 **Next, if told to continue:** Continue T3 with generated ROM map data (collision, warps, connections; `walk_to`, `walk_to_map`, `interact`, `face`), then use the fixture Route 7 battle to close T2b.
 
+
+## 2026-12-12: field item line (RunConfig.field_items)
+
+**What was built.** An optional planner line `use_item("<ITEM NAME>", <slot>)`
+before `set_target`; the runner executes it right after the planner call with
+`Tools.use_field_item`, which drives START -> BAG -> USE -> party slot and
+closes everything. The result (HP before/after, quantity, or an `error:`) goes
+into the planner's `YOUR LAST PLANS` thread. The simulator gained the same
+field START/bag/party flow (`src/pokellmon/sim/field_menu.py`). Everything is
+behind `RunConfig.field_items` (off by default); `spike/live_llm.py` has
+`--field-items`, and `outcome_table.py` / `sim_config` read
+`POKELLMON_FIELD_ITEMS=1`.
+
+**Verified.** `spike/field_item_check.py` (22 checks): prompt/parse on and
+off, the sim end-to-end through a planner reply, and FireRed on a recorded
+out-of-battle state (SQUIRTLE 3/25, POTION x1): HP 3 -> 23, POTION 1 -> 0,
+menus closed, walking afterwards. `planner_replay_check.py
+states/sft/planner_subq_v4 6` is still 8078/8078 identical with the flag off.
+
+**Guessed or unverified.** The FireRed flow is verified for one HP item on one
+state; status items, Full Restore, and other pockets are modeled from pret but
+not exercised in FireRed. The sim's field menus are the minimum port (other
+START options and the bag's GIVE/TOSS raise `SimUnsupported`).

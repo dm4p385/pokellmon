@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from .data import ITEMS
 from .emu import Emu
+from .items import heal as item_heal, supported as item_supported
 from .progress import OUTCOME_WORDS
 from .state import (BATTLE_TYPE_FLAGS, CB2_NAMING_SCREEN, CB2_PARTY_MENU,
                     GMAIN_CALLBACK2, intro_menu, read_naming, read_state)
@@ -328,6 +329,157 @@ class Tools:
         if after_quantity < before_quantity:
             return f"ok: used {ITEMS.get(item_id, item_id)}; quantity {before_quantity}->{after_quantity}; situation {settled['situation']}"
         return "error: item was not consumed"
+
+    # -- field items ------------------------------------------------------
+
+    def _wait_until(self, wanted, frames: int, chunk: int = 20) -> dict:
+        """Step until ``wanted(state)`` or ``frames`` pass; return the state."""
+        state = self._state()
+        waited = 0
+        while not wanted(state) and waited < frames:
+            self.emu.step(chunk)
+            waited += chunk
+            state = self._state()
+        return state
+
+    def _leave_menus(self) -> dict:
+        """Back out of whatever menu is open, up to the overworld."""
+        state = self._state()
+        for _ in range(8):
+            if state["situation"] == "free":
+                return state
+            self._tap("b", 80)
+            state = self._state()
+        return state
+
+    def use_field_item(self, item: int | str, slot: int) -> str:
+        """Use a bag item on a party member outside battle (START > BAG).
+
+        Reads every menu step back from the state (situation, bag quantity,
+        party HP) and leaves the menus closed. Only HP and status items are
+        handled; their effects are the game's own.
+        """
+        state = self._state()
+        if state["in_battle"]:
+            return "error: use_field_item is only legal outside battle"
+        if state["situation"] != "free":
+            return (f"error: use_field_item needs free movement, not "
+                    f"{state['situation']}")
+        party = state["party"]
+        if not isinstance(slot, int) or not 1 <= slot <= 6:
+            return f"error: party slot {slot} is not 1 to 6"
+        if slot > len(party):
+            return f"error: party slot {slot} is empty"
+        mon = party[slot - 1]
+        if mon["hp"] <= 0:
+            return f"error: party slot {slot} ({mon['name']}) has fainted; use a Revive"
+        item_id = item
+        if isinstance(item, str):
+            wanted = item.upper()
+            matches = [key for key, name in ITEMS.items() if name.upper() == wanted]
+            if not matches:
+                return f"error: unknown item {item!r}"
+            item_id = matches[0]
+        name = ITEMS.get(item_id, "?")
+        if not item_supported(name):
+            return f"error: {name} is not an HP or status item this tool can use"
+        slots = state["bag"]["items"]
+        index = next((i for i, entry in enumerate(slots)
+                      if entry["item"] == item_id and entry["quantity"] > 0), None)
+        if index is None:
+            return f"error: {name} is not in the bag"
+        before_quantity = slots[index]["quantity"]
+        before_hp, before_status = mon["hp"], mon["status"]
+        new_hp, _, healed, cured, usable = item_heal(
+            name, before_hp, mon["max_hp"], before_status)
+        if not usable:
+            if before_hp >= mon["max_hp"]:
+                return (f"error: party slot {slot} ({mon['name']}) is at full "
+                        "HP")
+            return (f"error: party slot {slot} ({mon['name']}) has no status "
+                    f"{name} cures")
+
+        def open_start():
+            self._tap("start", 60)
+            return self._wait_until(
+                lambda s: (s["situation"] == "menu"
+                           and s["start_menu_window"] != 0xFF), 180)
+        opened = open_start()
+        if opened["situation"] != "menu" or opened["start_menu_window"] == 0xFF:
+            self._leave_menus()
+            return "error: the START menu did not open"
+        options = (5 + int(bool(opened["flags"]["pokedex"]))
+                   + int(bool(opened["flags"]["starter"])))
+        bag_index = (int(bool(opened["flags"]["pokedex"]))
+                     + int(bool(opened["flags"]["starter"])))
+        cursor = int(opened.get("start_menu_cursor") or 0)
+        for _ in range((bag_index - cursor) % options):
+            self._tap("down")
+        self._tap("a", 90)
+        bag = self._wait_until(lambda s: s["situation"] == "bag_menu", 300)
+        if bag["situation"] != "bag_menu":
+            self._leave_menus()
+            return "error: the bag did not open"
+        # The bag remembers its pocket and cursor: left clamps on ITEMS,
+        # up clamps on the first row (item_menu.c ProcessPocketSwitchInput,
+        # list_menu.c ListMenuUpdateSelectedRowIndexAndScrollOffset).
+        for _ in range(5):
+            self._tap("left")
+        for _ in range(40):
+            self._tap("up")
+        for _ in range(index):
+            self._tap("down")
+        self._tap("a", 90)   # the item's context menu, USE first
+        self._tap("a", 90)   # USE
+        party_screen = self._wait_until(
+            lambda s: s["situation"] == "party_menu", 300)
+        if party_screen["situation"] != "party_menu":
+            self._leave_menus()
+            return "error: the party screen did not open"
+        for _ in range(len(party) + 2):
+            if party_screen.get("party_menu_slot") == slot - 1:
+                break
+            self._tap("down")
+            party_screen = self._state()
+            if party_screen["situation"] != "party_menu":
+                break
+        if party_screen.get("party_menu_slot") != slot - 1:
+            self._leave_menus()
+            return f"error: could not move the party cursor to slot {slot}"
+        # A uses the item (an animation first), then its message waits for A;
+        # dismiss it and the bag comes back.
+        for _ in range(8):
+            self._tap("a", 150)
+            if self._state()["situation"] == "bag_menu":
+                break
+        else:
+            self._leave_menus()
+            return "error: the item use did not finish"
+        self._tap("b", 90)   # bag -> START
+        self._wait_until(lambda s: s["situation"] == "menu", 180)
+        self._tap("b", 90)   # START -> overworld
+        after = self._wait_until(lambda s: s["situation"] == "free", 180)
+        if after["situation"] != "free":
+            self._leave_menus()
+            return "error: the menus did not close"
+        after_mon = after["party"][slot - 1]
+        after_quantity = next(
+            (entry["quantity"] for entry in after["bag"]["items"]
+             if entry["item"] == item_id), 0)
+        if after_quantity != before_quantity - 1:
+            return (f"error: {name} was not consumed "
+                    f"({before_quantity}->{after_quantity})")
+        if healed and after_mon["hp"] <= before_hp:
+            return f"error: {name} did not restore HP ({before_hp}->{after_mon['hp']})"
+        if cured and after_mon["status"] & cured:
+            return f"error: {name} did not cure the status"
+        status_text = ""
+        if before_status or after_mon["status"]:
+            status_text = (f"; status {mon['status_label']}->"
+                           f"{after_mon['status_label']}")
+        return (f"ok: used {name} on party slot {slot}; HP {before_hp}->"
+                f"{after_mon['hp']}/{after_mon['max_hp']}{status_text}; "
+                f"quantity {before_quantity}->{after_quantity}; situation free")
 
     # -- text and choices -------------------------------------------------
 

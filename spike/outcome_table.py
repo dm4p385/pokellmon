@@ -63,6 +63,7 @@ STATES = ROOT / "states"
 PILOT = STATES / "pilot"
 FACTS = os.environ.get("POKELLMON_FACTS_NOT_VERDICTS") == "1"
 SHOW_STATUS = os.environ.get("POKELLMON_SHOW_STATUS") == "1"
+FIELD_ITEMS = os.environ.get("POKELLMON_FIELD_ITEMS") == "1"
 TABLES = STATES / "tables"
 ROLLOUT_STEPS = 60
 TALKED_KINDS = ("npc", "sign")
@@ -85,7 +86,8 @@ def replay_config(max_steps: int) -> RunConfig:
                      max_model_calls=10_000, max_tokens=10**9,
                      max_seconds=10**6, store_prompts=False,
                      game_clock="pause", fps=60,
-                     facts_not_verdicts=FACTS, show_status=SHOW_STATUS)
+                     facts_not_verdicts=FACTS, show_status=SHOW_STATUS,
+                     field_items=FIELD_ITEMS)
 
 
 def start(runner: Runner, manifest: dict) -> None:

@@ -80,6 +80,8 @@ count at `0x02024280`; occupied slots are found by the box `hasSpecies` bit.
 | vars | SaveBlock1 + `0x1000`, `u16` each | source-verified | used for lab scene |
 | bag pockets | +`0x310`, `0x3B8`, `0x430`, `0x464`, `0x54C` | runtime-verified | item id plain, quantity XOR key |
 | bag quantity key | SaveBlock2 + `0xF20`, low 16 bits | runtime-verified | fixture key `0xEF9C` |
+| START menu cursor | `0x0203ADE6` | runtime-verified | `start_menu.c` `sStartMenuCursorPos`; found by scanning EWRAM for the byte that cycles with the d-pad |
+| field party cursor | `0x0203B0A9` | runtime-verified | `party_menu.c` `gPartyMenu.slotId`; 0-based slot, `7` = CANCEL |
 | in battle | `0x03003529` bit 1 | runtime-verified | `gMain` at `0x030030F0`; set in battle, clear after |
 | text activity | `0x02021849` | runtime-verified | `0` none, `2` field dialogue, `0x2A` battle text, `11` party menu; identity unknown |
 | `gBattleMons` | `0x02023BE4` | runtime-verified | **stale after battle**; do not use as battle flag |
@@ -1566,3 +1568,20 @@ PYTHONPATH=src .venv/bin/python -m pokellmon.emu \
 
 The ROM, saves, states and `scratch/` are gitignored and must not be published.
 The pre-registered milestones are in `docs/milestones.md`.
+
+## Field item use (RunConfig.field_items, 2026-12-12)
+
+The planner may write one `use_item("<ITEM NAME>", <slot>)` line before
+`set_target`; the runner then uses the item on the field
+(`Tools.use_field_item`). The flow is the game's own: START -> BAG (the
+pocket and list cursors are clamped by pressing left/up) -> the item's USE ->
+the field party screen -> the item's message -> bag -> START -> overworld.
+`start_menu.c`, `item_menu.c` and `party_menu.c` in pret were the reference
+for the order and the cursor behaviour.
+
+Verified with `spike/field_item_check.py`: in the simulator and in FireRed
+(state `tables/deepseek_flash_v031_newgame_seed2/snap/step_254.state`,
+SQUIRTLE 3/25 with one POTION) a POTION takes HP 3 -> 23 and one from the bag,
+the menus close, and the player walks afterwards. With the flag off the
+planner prompts replay byte for byte (`planner_replay_check.py
+states/sft/planner_subq_v4 6`: 8078/8078 identical).
