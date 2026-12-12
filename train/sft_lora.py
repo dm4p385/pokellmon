@@ -424,6 +424,10 @@ def load_hf_model(args, dtype):
 def load_unsloth_model(args, dtype):
     """Unsloth's fast path (CUDA only).  Its own tokenizer is ignored: the
     data has already been tokenized with the plain HF tokenizer."""
+    if args.loss_per_row or args.source_weights:
+        # The weighted loss reads the logits; Unsloth only returns them in
+        # training when asked (unverified on GPU: the smoke step checks it).
+        os.environ.setdefault("UNSLOTH_RETURN_LOGITS", "1")
     from unsloth import FastLanguageModel
     model, _ = FastLanguageModel.from_pretrained(
         model_name=args.model, max_seq_length=args.max_seq_len,
@@ -515,10 +519,11 @@ def per_row_token_stats(logits, labels):
     sums, counts = [], []
     for row in range(shift_labels.shape[0]):
         targets = shift_labels[row]
-        token_loss = F.cross_entropy(shift_logits[row].float(), targets,
-                                    ignore_index=IGNORE_INDEX,
-                                    reduction="none")
         valid = targets != IGNORE_INDEX
+        # Only the reply positions go to float32: a full 8k x 248k-vocab row
+        # in float32 is ~8 GB, the reply is a few hundred positions at most.
+        token_loss = F.cross_entropy(shift_logits[row][valid].float(),
+                                     targets[valid], reduction="none")
         sums.append(token_loss.sum())
         counts.append(valid.sum())
     return torch.stack(sums), torch.stack(counts).to(torch.long)
@@ -1192,7 +1197,9 @@ class WeightedLossMixin:
             return super().compute_loss(
                 model, inputs, return_outputs=return_outputs,
                 num_items_in_batch=num_items_in_batch)
-        labels = inputs["labels"]
+        # The model gets no labels: with labels Unsloth computes its own fused
+        # loss and may return no logits; without them it returns the logits.
+        labels = inputs.pop("labels")
         outputs = model(**inputs)
         logits = getattr(outputs, "logits", None)
         if logits is None or logits.shape[1] < labels.shape[1]:
