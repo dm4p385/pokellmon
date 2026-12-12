@@ -114,16 +114,28 @@ class Tools:
 
     # -- battle -----------------------------------------------------------
 
-    def fight(self, move_slot: int) -> str:
+    def fight(self, move_slot: int | str) -> str:
         state = self._state()
         if state["situation"] not in ("battle_menu", "battle_moves"):
             return "error: fight is only legal in the battle action or move menu"
         moves = self._battle_moves(state)
-        if not 1 <= move_slot <= len(moves):
-            return f"error: move slot {move_slot} is not available"
+        # pret battle_main.c STATE_WAIT_ACTION_CHOSEN: FIGHT when
+        # AreAllMovesUnusable() runs the selection script and uses Struggle,
+        # never opening the move list, so any valid slot means Struggle.
+        no_pp = bool(moves) and all(move["pp"] <= 0 for move in moves)
+        if move_slot == "struggle":
+            if not no_pp:
+                return "error: Struggle is only used when every move has 0 PP"
+        elif isinstance(move_slot, int):
+            if not 1 <= move_slot <= len(moves):
+                return f"error: move slot {move_slot} is not available"
+            if moves[move_slot - 1]["pp"] <= 0 and not no_pp:
+                return f"error: move slot {move_slot} has no PP"
+        else:
+            return f"error: move slot {move_slot!r} is not available"
+        if no_pp:
+            return self._fight_struggle(state)
         move = moves[move_slot - 1]
-        if move["pp"] <= 0:
-            return f"error: move slot {move_slot} has no PP"
         before_pp = move["pp"]
         battle = state["battle"]
         player = battle.get("player")
@@ -203,6 +215,29 @@ class Tools:
             f"ok: used {move['name']} (PP {after_moves[move_slot - 1]['pp']}/{move['max_pp']}); "
             f"enemy HP {enemy_text}{ended}; situation {settled['situation']}"
         )
+
+    def _fight_struggle(self, state: dict) -> str:
+        """FIGHT with every move out of PP. The game uses Struggle without
+        opening the move list, so there is no slot to press: A on FIGHT is
+        the whole choice (pret battle_main.c AreAllMovesUnusable)."""
+        if state["situation"] == "battle_moves":
+            self._tap("b", 60)  # back to the action menu
+        self.emu.step(30)
+        self._reset_action_cursor()
+        self._tap("a", 60)
+        if self._state()["situation"] == "battle_moves":
+            self._tap("b", 60)
+            return "error: the move list opened; no Struggle was used"
+        settled = self._settle_battle(halt_party=True)
+        if settled["situation"] == "party_menu":
+            self._tap("b", 60)
+            return ("ok: used Struggle; a party member fainted; choose the "
+                    "next one with switch(slot)")
+        ended = self._ended(state, settled)
+        if ended or settled["situation"] != "battle":
+            return (f"ok: used Struggle (every move had 0 PP){ended}; "
+                    f"situation {settled['situation']}")
+        return f"error: could not use Struggle; situation {settled['situation']}"
 
     def run(self) -> str:
         state = self._state()

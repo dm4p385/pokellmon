@@ -174,6 +174,9 @@ class RunConfig:
     # party and enemy lines, with a one-line key in the system prompt. Off:
     # the old prompts byte for byte, so recorded runs replay unchanged.
     show_status: bool = False
+    # Show each move's type after its PP on the party lines, as the game's
+    # FIGHT menu does. Off: the old prompts byte for byte.
+    show_move_types: bool = False
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -1861,7 +1864,8 @@ class Runner:
             intent=self.target.intent if self.target is not None else "",
             history=self.target_history.lines(),
             loop_line=self._loop_line(),
-            show_status=self.config.show_status)
+            show_status=self.config.show_status,
+            show_move_types=self.config.show_move_types)
         if self.config.harness_walks and obs.situation == "free":
             obs.tools = []
         if obs.situation == "intro_menu":

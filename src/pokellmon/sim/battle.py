@@ -974,10 +974,26 @@ class Battle:
     def act(self, choice: str) -> list[str]:
         if self.outcome:
             raise ValueError("the battle is over")
+        choice = self._normalize_choice(choice)
         if choice not in self._choices:
             raise ValueError(f"{choice!r} is not one of {self._choices}")
         self._step(choice)
         return self._take_lines()
+
+    def _normalize_choice(self, choice: str) -> str:
+        """fight(<slot>) is Struggle when every move is out of PP: the game
+        never opens the move list then (pret battle_main.c
+        AreAllMovesUnusable), so any valid slot is the same choice."""
+        if not choice.startswith("fight:") or choice == "fight:struggle":
+            return choice
+        mon = self.active[0].mon
+        if not mon.pp or not all(pp == 0 for pp in mon.pp):
+            return choice
+        try:
+            slot = int(choice.partition(":")[2])
+        except ValueError:
+            return choice
+        return "fight:struggle" if 0 <= slot < len(mon.moves) else choice
 
     def battle_state(self) -> dict:
         """The shape of state.read_battle(): gBattleMons[0] with moves (PP with

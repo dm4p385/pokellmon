@@ -282,6 +282,8 @@ def main() -> None:
                         help="RunConfig.facts_not_verdicts")
     parser.add_argument("--show-status", action="store_true",
                         help="RunConfig.show_status")
+    parser.add_argument("--show-move-types", action="store_true",
+                        help="RunConfig.show_move_types")
     parser.add_argument("--opencode", action="store_true",
                         help="--model is an opencode model, e.g. "
                              "opencode-go/deepseek-v4.1-flash")
@@ -340,7 +342,8 @@ def main() -> None:
         game_clock="run", fps=60, endpoint=args.url,
         target_fixes=args.target_fixes,
         facts_not_verdicts=args.facts_not_verdicts,
-        show_status=args.show_status)
+        show_status=args.show_status,
+        show_move_types=args.show_move_types)
     runner = Runner(emu, policy, config, log_path=log_path,
                     manifest_path=manifest_path, live=live)
     if args.resume:

@@ -147,7 +147,7 @@ def check_key_v2(check: Check) -> None:
                                       offered=TOOL_SETS[record["situation"]])
         if error is not None:
             errors.append(f"{where}: label rejected: {error}")
-        elif gen.label_action(record["label"]) != record["action"]:
+        elif not gen.labels_match(record["action"], record["label"]):
             errors.append(f"{where}: label reads back as "
                           f"{gen.label_action(record['label'])}, not "
                           f"{record['action']}")

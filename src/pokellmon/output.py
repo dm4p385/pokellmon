@@ -150,6 +150,10 @@ def _describe(spec: dict) -> str:
 def _check_arg(tool: str, position: int, arg, param: dict) -> str | None:
     label = f"{tool} argument {position} ({param['name']})"
     kind = param["type"]
+    if tool == "fight" and position == 1 and arg == "struggle":
+        # The word form is kept accepted (the slot is an int otherwise); the
+        # tool checks that every move really is out of PP.
+        return None
     if kind == "int":
         if not isinstance(arg, int) or isinstance(arg, bool):
             return f"{label} must be an integer, got {arg!r}"

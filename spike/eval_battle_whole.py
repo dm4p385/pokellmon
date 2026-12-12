@@ -42,6 +42,7 @@ import concurrent.futures as cf
 import hashlib
 import inspect
 import json
+import os
 import random
 import subprocess
 import sys
@@ -77,6 +78,10 @@ BOOTSTRAP = 10_000
 BOOTSTRAP_SEED = 0
 BOOTSTRAP_LEVEL = 0.95
 MAX_MODEL_TURNS = 400   # harness turns before a model battle is abandoned
+# The same prompt switches as training (gen_sft_battle reads them too): an
+# eval can run with the features the model was trained with.
+SHOW_STATUS = os.environ.get("POKELLMON_SHOW_STATUS") == "1"
+SHOW_MOVE_TYPES = os.environ.get("POKELLMON_SHOW_MOVE_TYPES") == "1"
 
 
 # -- one scenario -------------------------------------------------------------
@@ -210,7 +215,9 @@ def play_model(seed: int, arm: str, path: Path, sample: int = 0) -> dict:
     try:
         sim_runner, game = open_runner(scenario, world,
                                        max_turns=MAX_MODEL_TURNS,
-                                       battle_stall=False)
+                                       battle_stall=False,
+                                       show_status=SHOW_STATUS,
+                                       show_move_types=SHOW_MOVE_TYPES)
         hp_at_start = [mon.hp for mon in game.mons]
         with ChoiceLog(game.battle), path.open("a") as handle:
             turn = sim_runner.next_turn()
