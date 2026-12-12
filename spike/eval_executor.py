@@ -795,8 +795,10 @@ def run(arm: str, samples: int, workers: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     done = set()
     if path.exists():
+        # A provider failure is unscored and asked again (a reclaimed box).
         done = {(row["id"], row["sample"])
-                for row in map(json.loads, path.read_text().splitlines())}
+                for row in map(json.loads, path.read_text().splitlines())
+                if not row.get("provider_failed")}
     jobs = [(record, sample) for record in prompts
             for sample in range(samples) if (record["id"], sample) not in done]
     print(f"{arm}: {len(jobs)} calls to make, {workers} workers", flush=True)
@@ -804,7 +806,7 @@ def run(arm: str, samples: int, workers: int) -> None:
     def ask(job) -> dict:
         record, sample = job
         started = time.monotonic()
-        reply, error = "", ""
+        reply, error, provider_failed = "", "", False
         if arm == "random":
             choices = sorted(record["candidates"])
             if not choices:
@@ -821,9 +823,10 @@ def run(arm: str, samples: int, workers: int) -> None:
             try:
                 reply = retry(call, record["prompt"], "executor", thinking)
             except Exception as exc:  # noqa: BLE001 - recorded, not fatal
-                error = str(exc)[:300]
+                error, provider_failed = str(exc)[:300], True
         return {"id": record["id"], "arm": arm, "sample": sample,
                 "reply": reply, "error": error,
+                "provider_failed": provider_failed,
                 "seconds": round(time.monotonic() - started, 1)}
 
     by_id = {record["id"]: record for record in prompts}
@@ -894,7 +897,8 @@ def report() -> None:
     results: dict[str, list[dict]] = defaultdict(list)
     for path in sorted(RESULTS.glob("results_*.jsonl")):
         for row in map(json.loads, path.read_text().splitlines()):
-            results[row["arm"]].append(row)
+            if not row.get("provider_failed"):
+                results[row["arm"]].append(row)
     order = ["random", "scripted", "subq", "qwen", "qwen_think", "deepseek"]
     arms = [arm for arm in order if arm in results] + \
         sorted(arm for arm in results if arm not in order)
