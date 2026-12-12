@@ -68,6 +68,25 @@ IGNORE_INDEX = -100
 
 # -- CLI --------------------------------------------------------------------
 
+def source_weights(text: str) -> dict[str, float]:
+    """``"battle=2,executor=0.5"`` -> ``{"battle": 2.0, "executor": 0.5}``."""
+    weights: dict[str, float] = {}
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise argparse.ArgumentTypeError(
+                f"expected source=weight, got {part!r}")
+        name, value = part.split("=", 1)
+        try:
+            weights[name.strip()] = float(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError(
+                f"not a number: {value!r}") from None
+    return weights
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="LoRA SFT on pokellmon chat JSONL (assistant-only loss).",
@@ -113,6 +132,15 @@ def build_parser() -> argparse.ArgumentParser:
                        default="auto")
     optim.add_argument("--no-grad-checkpointing", action="store_true",
                        help="off only for tiny smoke runs")
+    optim.add_argument("--loss-per-row", action="store_true",
+                       help="each row contributes its own mean reply loss "
+                            "instead of one token per token (long replies no "
+                            "longer dominate); off = the old token mean")
+    optim.add_argument("--source-weights", type=source_weights, default={},
+                       help="comma list like battle=2,executor=1,planner=1: "
+                            "multiply each row's loss by its source's weight "
+                            "(meta.jsonl's source). Works with and without "
+                            "--loss-per-row; unlisted sources weigh 1")
     optim.add_argument("--seed", type=int, default=42)
     run = parser.add_argument_group("run")
     run.add_argument("--out", required=True,
@@ -429,8 +457,13 @@ def load_model(args):
 
 # -- batching ---------------------------------------------------------------
 
-def make_collator(pad_id: int):
-    """Pad a batch to its longest example; padding never contributes to loss."""
+def make_collator(pad_id: int, weighted: bool = False):
+    """Pad a batch to its longest example; padding never contributes to loss.
+
+    ``weighted`` adds ``row_weight`` (one float per row, from the example's
+    ``weight``) so the trainer can weight rows by source.  It is only added
+    when needed: the model forward never sees it, the trainer pops it.
+    """
     import torch
 
     def collate(features: list[dict]) -> dict:
@@ -445,10 +478,90 @@ def make_collator(pad_id: int):
             input_ids[row, :length] = torch.tensor(feature["input_ids"])
             attention[row, :length] = 1
             labels[row, :length] = torch.tensor(feature["labels"])
-        return {"input_ids": input_ids, "attention_mask": attention,
-                "labels": labels}
+        batch = {"input_ids": input_ids, "attention_mask": attention,
+                 "labels": labels}
+        if weighted:
+            batch["row_weight"] = torch.tensor(
+                [float(f.get("weight", 1.0)) for f in features],
+                dtype=torch.float)
+        return batch
 
     return collate
+
+
+# -- weighted loss ----------------------------------------------------------
+#
+# These helpers are pure so the tests can check the maths without a model:
+#   sums, counts = per_row_token_stats(logits, labels)
+#   loss = reduce_weighted_loss(sums, counts, row_weights, total_weight,
+#                               per_row)
+# ``total_weight`` is the denominator over the *whole* accumulated batch, not
+# one micro-batch, so gradient accumulation adds up exactly (see
+# WeightedLossMixin.get_batch_samples).
+
+def per_row_token_stats(logits, labels):
+    """(summed CE per row, supervised token count per row), causal shift.
+
+    Same shift and ignore index as transformers' ForCausalLMLoss, but reduced
+    per row instead of over the whole batch.  Rows are done one at a time in
+    float32 to keep the same numeric behaviour without holding a second
+    float32 copy of the full logits.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    shift_logits = logits[:, :-1, :]
+    shift_labels = labels[:, 1:]
+    sums, counts = [], []
+    for row in range(shift_labels.shape[0]):
+        targets = shift_labels[row]
+        token_loss = F.cross_entropy(shift_logits[row].float(), targets,
+                                    ignore_index=IGNORE_INDEX,
+                                    reduction="none")
+        valid = targets != IGNORE_INDEX
+        sums.append(token_loss.sum())
+        counts.append(valid.sum())
+    return torch.stack(sums), torch.stack(counts).to(torch.long)
+
+
+def reduce_weighted_loss(sums, counts, row_weights, total_weight, per_row):
+    """One scalar loss from per-row CE sums/counts and a batch-wide divisor.
+
+    per_row: sum(w_r * mean_r) / sum(w)     - each row counts by its weight.
+    else:    sum(w_r * sum_r) / sum(w_r * n_r) - weighted token mean, which
+    is exactly the old token mean when every weight is 1.
+    """
+    import torch
+
+    if total_weight is None:
+        if per_row:
+            total_weight = row_weights.sum()
+        else:
+            total_weight = (row_weights * counts).sum()
+    elif not torch.is_tensor(total_weight):
+        total_weight = torch.tensor(float(total_weight),
+                                    dtype=row_weights.dtype,
+                                    device=row_weights.device)
+    if per_row:
+        means = sums / counts.clamp(min=1)
+        return (means * row_weights).sum() / total_weight.clamp(min=1e-12)
+    return (sums * row_weights).sum() / total_weight.clamp(min=1e-12)
+
+
+def accum_weight_total(batches: list[dict], per_row: bool) -> float:
+    """The denominator over all micro-batches of one optimizer step."""
+    import torch
+
+    # float32, not float64: MPS has no float64 (the smoke run is on MPS).
+    total = 0.0
+    for batch in batches:
+        weights = batch["row_weight"].to(torch.float32)
+        if per_row:
+            total += float(weights.sum())
+        else:
+            counts = (batch["labels"][..., 1:] != IGNORE_INDEX).sum(dim=1)
+            total += float((weights * counts.to(torch.float32)).sum())
+    return max(total, 1e-12)
 
 
 def to_dataset(examples: list[dict]):
@@ -482,6 +595,7 @@ def per_source_losses(model, examples: list[dict], batch_size: int,
                     batch = [examples[i] for i in
                              indexes[start:start + max(1, batch_size)]]
                     inputs = collator(batch)
+                    inputs.pop("row_weight", None)  # eval stays a token mean
                     inputs = {key: value.to(model.device)
                               for key, value in inputs.items()}
                     tokens = int((inputs["labels"] != IGNORE_INDEX).sum())
@@ -606,21 +720,55 @@ def classify_source(messages: list[dict]) -> str:
     return "executor"
 
 
-def val_sources(path: str, rows: list[list[dict]], meta_path: str) -> list[str]:
-    """Source label per val row: meta.jsonl when available, else the prompt."""
+def split_sources(path: str, rows: list[list[dict]], meta_path: str,
+                  split: str) -> list[str]:
+    """Source label per row of one split: meta.jsonl, else the prompt.
+
+    The mix builder writes meta.jsonl next to train.jsonl/val.jsonl with one
+    line per row in file order and a ``split`` field, so filtering on it and
+    keeping the order lines the labels up with the rows.
+    """
     if not meta_path:
         candidate = Path(path).parent / "meta.jsonl"
         meta_path = str(candidate) if candidate.exists() else ""
     if meta_path:
         meta = [json.loads(line) for line in
                 Path(meta_path).read_text().splitlines() if line.strip()]
-        labels = [row["source"] for row in meta if row.get("split") == "val"]
+        labels = [row["source"] for row in meta if row.get("split") == split]
         if len(labels) == len(rows):
             return labels
-        print(f"warning: {meta_path} has {len(labels)} val sources for "
-              f"{len(rows)} val rows; classifying from the prompt instead",
+        print(f"warning: {meta_path} has {len(labels)} {split} sources for "
+              f"{len(rows)} {split} rows; classifying from the prompt instead",
               flush=True)
     return [classify_source(messages) for messages in rows]
+
+
+def val_sources(path: str, rows: list[list[dict]], meta_path: str) -> list[str]:
+    """Source label per val row: meta.jsonl when available, else the prompt."""
+    return split_sources(path, rows, meta_path, "val")
+
+
+def signal_shares(examples: list[dict],
+                  weights: dict[str, float],
+                  per_row: bool) -> dict[str, float]:
+    """Each source's share of the loss signal under the chosen settings.
+
+    Token-mean mode: a row's signal is its weight times its supervised token
+    count.  Per-row mode: a row's signal is just its weight.  Printed at
+    startup so weights can be picked before a paid run.
+    """
+    totals: dict[str, float] = {}
+    for example in examples:
+        source = example.get("source", "?")
+        weight = weights.get(source, 1.0)
+        # Same target count as the loss denominator: shifted labels.
+        tokens = sum(1 for label in example["labels"][1:]
+                     if label != IGNORE_INDEX)
+        totals[source] = totals.get(source, 0.0) + (
+            weight if per_row else weight * tokens)
+    total = sum(totals.values())
+    return {source: value / total if total else 0.0
+            for source, value in sorted(totals.items())}
 
 
 def make_monitor(args, out: Path, model, tokenizer, val_messages,
@@ -998,14 +1146,85 @@ def training_values(args, out: Path, has_val: bool, dtype) -> dict:
     }
 
 
+class WeightedLossMixin:
+    """Per-row / per-source weighted loss on top of transformers' Trainer.
+
+    How gradient accumulation works in this stack (transformers 5.27, trl
+    1.20, read in the installed sources): ``Trainer.get_batch_samples``
+    fetches ``gradient_accumulation_steps`` micro-batches up front and
+    computes ``num_items_in_batch`` = reply tokens over *all* of them
+    (``labels[..., 1:] != -100``).  It is passed to ``training_step`` ->
+    ``compute_loss``, and because the model accepts loss kwargs (or a
+    ``compute_loss_func`` is set) ``training_step`` does *not* divide the
+    loss by the accumulation steps: the model's ``ForCausalLMLoss`` already
+    divided the summed CE by ``num_items_in_batch``.  So the default path
+    normalises exactly once, over the whole accumulated batch.
+
+    A weighted loss needs a different denominator (sum of weights in per-row
+    mode, sum of weight x tokens otherwise), which ``num_items_in_batch``
+    does not carry.  ``get_batch_samples`` below computes it from the same
+    micro-batches, so the denominator spans the effective batch exactly like
+    the default path.  Each micro-batch loss is already divided by it, so
+    ``loss_is_scaled_for_ga`` is set True and ``training_step`` must not
+    divide again (that would double-normalise).  This is exact on one
+    process; with DDP each rank would see only its own share.
+
+    Unsloth (CUDA only, not installed on the dev machine) patches the model's loss
+    function (fused CE); it does not replace ``Trainer.compute_loss``, so
+    this override still runs.  The weighted path computes CE from
+    ``outputs.logits`` itself (same shift and ignore index as
+    ``ForCausalLMLoss``), bypassing the fused kernel; the default path
+    delegates to ``super().compute_loss`` and keeps Unsloth's fast loss.
+    """
+
+    def get_batch_samples(self, epoch_iterator, num_batches, device):
+        batch_samples, num_items_in_batch = super().get_batch_samples(
+            epoch_iterator, num_batches, device)
+        if getattr(self, "_weighted_loss", False) and batch_samples:
+            self._accum_weight_total = accum_weight_total(
+                batch_samples, self._loss_per_row)
+        return batch_samples, num_items_in_batch
+
+    def compute_loss(self, model, inputs, return_outputs=False,
+                     num_items_in_batch=None):
+        row_weight = inputs.pop("row_weight", None)
+        if not getattr(self, "_weighted_loss", False) or row_weight is None:
+            return super().compute_loss(
+                model, inputs, return_outputs=return_outputs,
+                num_items_in_batch=num_items_in_batch)
+        labels = inputs["labels"]
+        outputs = model(**inputs)
+        logits = getattr(outputs, "logits", None)
+        if logits is None or logits.shape[1] < labels.shape[1]:
+            raise RuntimeError(
+                "the weighted loss needs full logits; this backend returned "
+                f"{None if logits is None else tuple(logits.shape)} for "
+                f"{tuple(labels.shape)} labels (use --backend trl)")
+        sums, counts = per_row_token_stats(logits, labels)
+        if model.training:
+            loss = reduce_weighted_loss(
+                sums, counts, row_weight,
+                getattr(self, "_accum_weight_total", None), self._loss_per_row)
+        else:
+            # Eval stays the plain token mean, so per-source and eval losses
+            # remain comparable with runs that used no weighting.
+            loss = sums.sum() / counts.sum().clamp(min=1)
+        return (loss, outputs) if return_outputs else loss
+
+
 def make_trainer(args, model, tokenizer, train_ds, val_ds, collator, out: Path,
                  dtype):
     """TRL SFTTrainer when the installed version accepts a pre-tokenized
     dataset with a custom collator; plain transformers Trainer otherwise."""
     values = training_values(args, out, val_ds is not None, dtype)
+    trainer = None
     try:
         import inspect
         from trl import SFTConfig, SFTTrainer
+
+        class WeightedSFTTrainer(WeightedLossMixin, SFTTrainer):
+            pass
+
         config = SFTConfig(**_accepted(SFTConfig, values))
         signature = inspect.signature(SFTTrainer.__init__).parameters
         kwargs = {"model": model, "args": config,
@@ -1018,15 +1237,29 @@ def make_trainer(args, model, tokenizer, train_ds, val_ds, collator, out: Path,
         if "dataset_text_field" in signature:
             kwargs["dataset_text_field"] = None
         print("trainer: TRL SFTTrainer", flush=True)
-        return SFTTrainer(**kwargs)
+        trainer = WeightedSFTTrainer(**kwargs)
     except Exception as exc:  # noqa: BLE001 - fall back, but say why
         print(f"TRL SFTTrainer unavailable ({str(exc).splitlines()[0][:200]}); "
               "using transformers Trainer", flush=True)
-    from transformers import Trainer, TrainingArguments
-    config = TrainingArguments(**_accepted(TrainingArguments, values))
-    print("trainer: transformers Trainer", flush=True)
-    return Trainer(model=model, args=config, train_dataset=train_ds,
-                   eval_dataset=val_ds, data_collator=collator)
+    if trainer is None:
+        from transformers import Trainer, TrainingArguments
+
+        class WeightedTrainer(WeightedLossMixin, Trainer):
+            pass
+
+        config = TrainingArguments(**_accepted(TrainingArguments, values))
+        print("trainer: transformers Trainer", flush=True)
+        trainer = WeightedTrainer(model=model, args=config,
+                                  train_dataset=train_ds, eval_dataset=val_ds,
+                                  data_collator=collator)
+    trainer._loss_per_row = args.loss_per_row
+    trainer._weighted_loss = (args.loss_per_row
+                              or any(weight != 1.0
+                                     for weight in args.source_weights.values()))
+    if trainer._weighted_loss:
+        # The loss is already normalised over the accumulated batch.
+        trainer.loss_is_scaled_for_ga = True
+    return trainer
 
 
 # -- run record -------------------------------------------------------------
@@ -1150,15 +1383,34 @@ def _run(args, out: Path) -> int:
     args.max_seq_len = max_len
     if args.val:
         train_rows, val_rows = rows, read_chat(args.val)
+        # meta.jsonl next to --train, in file order, filtered to its split.
+        train_sources_ = split_sources(args.train, train_rows, "", "train")
     else:
         train_rows, val_rows = split_holdout(rows, args.val_fraction)
+        # The holdout splits rows, so meta.jsonl order no longer lines up.
+        train_sources_ = [classify_source(messages) for messages in train_rows]
     sources = (val_sources(args.val or args.train, val_rows, args.val_meta)
                if args.monitor and val_rows else [])
     train_examples, train_skipped, train_stats = prepare(
-        tokenizer, train_rows, max_len, args.enable_thinking)
+        tokenizer, train_rows, max_len, args.enable_thinking,
+        sources=train_sources_)
     val_examples, val_skipped, val_stats = prepare(
         tokenizer, val_rows, max_len, args.enable_thinking,
         sources=sources or None)
+    weights = args.source_weights
+    for example in train_examples:
+        example["weight"] = weights.get(example.get("source", "?"), 1.0)
+    weighted = args.loss_per_row or any(weight != 1.0
+                                       for weight in weights.values())
+    shares = signal_shares(train_examples, weights, args.loss_per_row)
+    print("loss: " + ("per-row mean" if args.loss_per_row else "token mean")
+          + (" (weights " + ", ".join(f"{source}={weight:g}"
+                                     for source, weight in
+                                     sorted(weights.items())) + ")"
+             if weights else "")
+          + "; signal share " + " / ".join(
+              f"{source} {share:.1%}" for source, share in shares.items()),
+          flush=True)
     print(f"max_seq_len {max_len}: train {len(train_examples)} examples "
           f"({train_skipped} over length), median {train_stats['tokens_p50']} "
           f"tokens, p95 {train_stats['tokens_p95']}, max "
@@ -1185,7 +1437,7 @@ def _run(args, out: Path) -> int:
         # trainer-level override for runs without --monitor.
         args.eval_steps = args.eval_every
     model, backend = load_model(args)
-    collator = make_collator(tokenizer.pad_token_id)
+    collator = make_collator(tokenizer.pad_token_id, weighted=weighted)
     trainer = make_trainer(
         args, model, tokenizer, to_dataset(train_examples),
         to_dataset(val_examples) if val_examples else None, collator, out,

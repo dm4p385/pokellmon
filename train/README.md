@@ -197,6 +197,13 @@ itself is unchanged, so the best-adapter and patience logic still use it.
 `source_eval_s` (and `source_eval_overhead` against the Trainer's
 `eval_runtime`) record what the extra pass cost.
 
+At startup the trainer prints each source's share of the loss signal under the
+chosen settings (`loss: per-row mean (weights battle=2); signal share battle
+31.0% / ...`), computed from the train set, so weights can be picked before a
+paid run. The weighted loss is normalised over the whole accumulated batch, so
+`--grad-accum` does not change the effective weighting; per-source val losses
+stay plain token means so runs remain comparable.
+
 ## Settings, in plain words
 
 | Flag | Default | What it means |
@@ -209,6 +216,8 @@ itself is unchanged, so the best-adapter and patience logic still use it.
 | `--epochs` | 3 | How many passes over the data. More than ~3 usually overfits a few thousand examples |
 | `--batch-size` | 1 | Examples per forward pass. 1 fits the 9B at 4k on 48 GB |
 | `--grad-accum` | 8 | Steps accumulated before one optimizer update; effective batch = 1 x 8 |
+| `--loss-per-row` | off | Each row contributes its own mean reply loss instead of one token per token, so a 5-token battle reply counts as much as a paragraph-long plan. Off = the old token mean |
+| `--source-weights` | all 1 | `battle=2,executor=1,planner=1`: multiply each row's loss by its source's weight (read from `meta.jsonl`). Works with and without `--loss-per-row` |
 | `--max-seq-len` | 4096 | Longest example in tokens; longer ones are skipped and counted. `auto` uses the longest example rounded up to 256 |
 | `--warmup-ratio` | 0.03 | Share of steps where the learning rate ramps up from 0 |
 | `--dtype` | auto | bf16 on supported CUDA, fp16 otherwise, fp32 on CPU |
