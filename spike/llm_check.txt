@@ -7,9 +7,9 @@ one request per decision           PASS requests=1
 malformed reply rejected without retry PASS call=invalid() rejected="error: expected one tool call like walk_to(12, 27), got 'I will walk north to the exit.'" requests=2
 unoffered tool rejected            PASS rejected="error: fight is not offered in situation 'free'; offered now: walk_to, walk_to_map, interact, face"
 walk_to_map name gate              PASS hidden=True rejected='' named=True call=walk_to_map("Player's house 1F")
-valid planner reply                PASS target={'note': None, 'objective': None, 'target': {'label': 'D1', 'kind': 'door', 'tile': (10, 2), 'direction': None, 'frontier': [], 'object_id': None, 'place': None, 'intent': ''}, 'queued': [], 'said': '', 'objective_error': ''}
+valid planner reply                PASS target={'note': None, 'objective': None, 'target': {'label': 'D1', 'kind': 'door', 'tile': (10, 2), 'direction': None, 'frontier': [], 'object_id': None, 'place': None, 'intent': ''}, 'queued': [], 'said': '', 'objective_error': '', 'field_item': None}
 invalid planner adopts no target   PASS target=None rejected="error: 'ZZ9' is not a target here; use a CHECKLIST label. Valid targets now: door: D1"
-planner repair turn                PASS repaired=True target={'note': None, 'objective': None, 'target': {'label': 'D1', 'kind': 'door', 'tile': (10, 2), 'direction': None, 'frontier': [], 'object_id': None, 'place': None, 'intent': ''}, 'queued': [], 'said': '', 'objective_error': ''}
+planner repair turn                PASS repaired=True target={'note': None, 'objective': None, 'target': {'label': 'D1', 'kind': 'door', 'tile': (10, 2), 'direction': None, 'frontier': [], 'object_id': None, 'place': None, 'intent': ''}, 'queued': [], 'said': '', 'objective_error': '', 'field_item': None}
 transport error is not retried     PASS requests=1
 503 is retried once                PASS attempts=2
 runner logs a rejected planner reply PASS rejected='error: empty reply; expected set_target("<label>")' raw='advance()'
