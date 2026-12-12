@@ -20,6 +20,10 @@ cannot pass the strategy cases:
       wins all draws and the potion ends with more HP, so the ungated rank
       puts it first; the potion gate must still pick a non-item.
   vi. When greedy attacking wins every draw, the solver picks an attack.
+  vii. The run rule on hand-built paired draws: run is chosen when its
+      survival rate clearly beats the best fight's win rate; not in a trainer
+      battle, not under the gap, not without significance (the old verdict,
+      which never runs, is the red control).
 
     .venv/bin/python spike/battle_solver_check.py
 """
@@ -31,7 +35,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from battle_solver import (DEPTH, PORTFOLIO, rank_of, solve_battle)  # noqa: E402
+from battle_solver import (DEPTH, PORTFOLIO, judge, rank_of,  # noqa: E402
+                           run_rule, solve_battle)
 
 from pokellmon.data import ITEMS, MOVES, SPECIES  # noqa: E402
 from pokellmon.sim import battle as sim  # noqa: E402
@@ -207,8 +212,63 @@ def case_all_wins():
                   f"best {best} ({table(result)})")
 
 
+# -- the run rule, on hand-built paired draws --------------------------------
+
+def _pair(win: bool) -> dict:
+    return {"outcome": "won" if win else "lost", "fought_hp": 0.5,
+            "turns": 3, "items": 0}
+
+
+def _run(survived: bool) -> dict:
+    return {"outcome": "ran" if survived else "lost", "fought_hp": 0.0,
+            "turns": 1, "items": 0}
+
+
+def paired_run(both: int, run_only: int, ref_only: int,
+               draws: int = 100) -> dict[str, list[dict]]:
+    """Paired draws by category: ``both`` draws the reference wins and run
+    survives, ``run_only`` run survives and the reference loses, ``ref_only``
+    the reference wins and run does not survive, the rest both lose."""
+    reference, running = [], []
+    for index in range(draws):
+        if index < both:
+            reference.append(_pair(True))
+            running.append(_run(True))
+        elif index < both + run_only:
+            reference.append(_pair(False))
+            running.append(_run(True))
+        elif index < both + run_only + ref_only:
+            reference.append(_pair(True))
+            running.append(_run(False))
+        else:
+            reference.append(_pair(False))
+            running.append(_run(False))
+    return {"fight:1": reference, "run": running}
+
+
+def case_run_rule():
+    """Green: run survives far more often than the best fight wins.
+    Red controls: a trainer battle never flees, a gap under WIN_GAP does not
+    fire, and a 10-point gap with balanced discordance is not significant."""
+    draws = paired_run(both=10, run_only=70, ref_only=0)
+    test = run_rule("run", "fight:1", draws, wild=True)
+    report("vii run when survival clearly beats winning",
+           test is not None and test["p"] < 0.05,
+           f"test {test}")
+    report("  red control (trainer battle)",
+           run_rule("run", "fight:1", draws, wild=False) is None)
+    report("  red control (the old verdict never runs)",
+           judge(["fight:1", "run"], draws)["best"] == "fight:1")
+    report("  red control (margin under the gap)",
+           run_rule("run", "fight:1", paired_run(both=25, run_only=5,
+                                                ref_only=0), wild=True) is None)
+    report("  red control (gap but not significant)",
+           run_rule("run", "fight:1", paired_run(both=10, run_only=25,
+                                                ref_only=15), wild=True) is None)
+
+
 CASES = (case_sleep, case_growl, case_paralysis, case_switch, case_potion,
-         case_all_wins)
+         case_all_wins, case_run_rule)
 
 
 if __name__ == "__main__":

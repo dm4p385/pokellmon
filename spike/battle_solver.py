@@ -180,6 +180,55 @@ def win_rule(candidate: str, best: str, draws: dict[str, list[dict]],
             "discordant": {"candidate_won": cand_only, "best_won": best_only}}
 
 
+def is_survival(draw: dict) -> bool:
+    """A draw the player came out of alive: a win (won / caught) or a run
+    (``draw_stats`` counts a flee and an unfinished draw as ``runs``; a loss
+    and an error are not survival)."""
+    return draw["outcome"] not in ("lost", "error")
+
+
+def run_rule(run: str, reference: str, draws: dict[str, list[dict]],
+             wild: bool, alpha: float = ALPHA, gap: float = WIN_GAP) -> dict | None:
+    """The run rule for wild battles: flee when fleeing survives better than
+    the best non-run action wins.
+
+    ``run`` is the label when it is offered, the battle is wild, its survival
+    rate (won or ran: not lost) is at least ``gap`` above the best non-run
+    action's win rate, and an exact one-sided sign test on the paired draws
+    rejects "equal" at ``alpha`` (discordant draws where exactly one of the
+    two survived or won, counted in run's favour). Trainer battles cannot be
+    fled (the game refuses), so ``wild`` False always returns None.
+
+    The potion gate is unchanged: an item is still only the best action
+    through the wins test, and ``reference`` is the best non-run action under
+    that gate. Returns the test's numbers, or None when the rule does not
+    fire (so the caller keeps the existing verdict).
+    """
+    if not wild or run not in draws or reference not in draws or reference == run:
+        return None
+    n = len(draws[reference])
+    if not n or len(draws[run]) != n:
+        return None
+    run_stats = draw_stats(draws[run])
+    ref_stats = draw_stats(draws[reference])
+    survival = (run_stats["wins"] + run_stats["runs"]) / n
+    win_rate = ref_stats["wins"] / n
+    if survival - win_rate < gap - 1e-12:
+        return None
+    run_better = sum(is_survival(dr) and not is_win(db)
+                     for dr, db in zip(draws[run], draws[reference]))
+    ref_better = sum(is_win(db) and not is_survival(dr)
+                     for dr, db in zip(draws[run], draws[reference]))
+    p = sign_test_p(run_better, ref_better)
+    if p >= alpha:
+        return None
+    return {"survival": round(survival, 4),
+            "reference_win_rate": round(win_rate, 4),
+            "gap": round(survival - win_rate, 4), "p": p,
+            "discordant": {"run_survived": run_better,
+                           "reference_won": ref_better}}
+
+
 def hp_rule(candidate: str, reference: str, draws: dict[str, list[dict]],
             alpha: float = ALPHA, gap: float = HP_GAP) -> dict | None:
     """E1 rule 2, judged against ``reference`` (the best non-item when the
@@ -523,6 +572,20 @@ def _heal(battle, state: _PolicyState) -> str | None:
     return rule_choice(battle)
 
 
+def _heal_run(battle, state: _PolicyState) -> str | None:
+    """The heal rule, and in a wild battle flee at a third of HP or less when
+    no healing item is usable (the E5 calibration arm for the survived rate)."""
+    if _is_menu(battle):
+        item = _heal_choice(battle)
+        if item:
+            return item
+        active = battle.active[0].mon
+        if (not battle.trainer and "run" in battle.choices()
+                and active.hp * 3 <= active.stats["max_hp"]):
+            return "run"
+    return rule_choice(battle)
+
+
 def _status(battle, state: _PolicyState) -> str | None:
     if not state.status_used and _is_menu(battle) \
             and battle.active[1].status1 == 0:
@@ -544,7 +607,7 @@ def _setup(battle, state: _PolicyState) -> str | None:
 
 
 POLICIES = {"greedy": _greedy, "heal": _heal, "status": _status,
-            "setup": _setup}
+            "setup": _setup, "heal_run": _heal_run}
 
 
 def _playout(walk: _Walk, choose, ctx: _Ctx) -> dict:

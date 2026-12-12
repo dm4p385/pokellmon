@@ -65,6 +65,13 @@ def check_arms() -> None:
               and isinstance(metrics["won"], bool))
     check("arms: random is reproducible",
           play_policy(scenario, "random") == played["random"])
+    heal_run = play_policy(scenario, "heal_run")
+    check("arms: heal_run returns finite metrics",
+          0.0 <= heal_run["fought_hp"] <= 1.0 and heal_run["turns"] >= 0)
+    check("arms: survived is a win or a run, not a loss",
+          e.survived({"won": True}) == 1.0
+          and e.survived({"won": False, "outcome": "ran"}) == 1.0
+          and e.survived({"won": False, "outcome": "lost"}) == 0.0)
     check("split: an empty record has no rows",
           e._split_rows(scenario, []) == [])
     point = {"situation": "battle_menu", "actions": ["fight:1", "run"],
@@ -161,6 +168,10 @@ def check_split_stats() -> None:
           abs(stats["solver"]["rule"]["diff"] - 1.0) < 1e-9)
     check("split stats: the LLM arm pairs on both seeds",
           stats["llm"]["n"] == 2 and abs(stats["llm"]["mean"] - 0.5) < 1e-9)
+    check("split stats: survived counts a run as survival",
+          abs(stats["random"]["surv_mean"] - 0.5) < 1e-9
+          and abs(stats["heal"]["surv_mean"] - 1.0) < 1e-9
+          and stats["heal"]["surv_rule"] is not None)
     stats = {stat["arm"]: stat
              for stat in e.split_stats(rows, {"llm": {1: {"won": True}}})}
     check("split stats: a one-seed LLM arm reports n=1",
