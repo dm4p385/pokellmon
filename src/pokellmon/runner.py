@@ -170,6 +170,10 @@ class RunConfig:
     # failures, and a person target is done when talked to after it was set.
     # Off: the old behaviour, so recorded runs replay unchanged.
     facts_not_verdicts: bool = False
+    # On: the planner may write one use_item("<ITEM>", <slot>) line before
+    # set_target, and the runner uses the item on the field right after the
+    # planner call. Off: the line is ordinary prose and nothing changes.
+    field_items: bool = False
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -259,6 +263,7 @@ class Runner:
         self.nav.report_no_route = self.config.target_fixes
         self.world.facts = self.config.facts_not_verdicts
         policy.call_line_hint = self.config.target_fixes
+        policy.field_items = self.config.field_items
         self.journal = Journal()
         self.initial_plan = (Plan.from_dict(initial_plan.to_dict())
                              if initial_plan is not None else None)
@@ -1149,6 +1154,8 @@ class Runner:
             return True, idle
         objective_spec = (spec.get("objective")
                           if isinstance(spec, dict) else None)
+        field_item = (spec.get("field_item")
+                      if isinstance(spec, dict) else None)
         if isinstance(spec, dict) and spec.get("note"):
             self.notes.append({"step": step, "map": state["map_name"],
                                "text": spec["note"]})
@@ -1171,6 +1178,14 @@ class Runner:
                 "events": [], "texts": 0})
             self.thread = self.thread[-THREAD_KEPT:]
             spec = spec.get("target")
+        if field_item:
+            # The planner may ask for one bag item on the field; its result is
+            # the next planner turn's "Since then" line.
+            result = self.tools.use_field_item(field_item["item"],
+                                               field_item["slot"])
+            self._thread_event(
+                f'use_item("{field_item["item"]}", {field_item["slot"]}): '
+                f"{result}")
         if isinstance(spec, Plan):  # old scripted/replay plans stay readable
             self.plan = spec
             self.planner_stall = False
@@ -1856,7 +1871,8 @@ class Runner:
                             if self.objective is not None else ""),
             intent=self.target.intent if self.target is not None else "",
             history=self.target_history.lines(),
-            loop_line=self._loop_line())
+            loop_line=self._loop_line(),
+            field_items=self.config.field_items)
         if self.config.harness_walks and obs.situation == "free":
             obs.tools = []
         if obs.situation == "intro_menu":

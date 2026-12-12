@@ -114,6 +114,12 @@ IN_BATTLE = 0x03003529      # gMain + 0x439, bit 1
 GMAIN = 0x030030F0
 GMAIN_CALLBACK2 = GMAIN + 0x04
 START_MENU_WINDOW = 0x0203ABE0    # sStartMenuWindowId; 0xFF when the START menu is closed
+# The START menu's cursor (start_menu.c sStartMenuCursorPos) and the field
+# party menu's cursor (party_menu.c gPartyMenu.slotId: 0-based slot, 7 =
+# CANCEL). Both found by scanning EWRAM for the byte that cycles with the
+# d-pad and runtime-verified on the US v1.0 ROM (spike/field_item_check.py).
+START_MENU_CURSOR = 0x0203ADE6
+PARTY_MENU_SLOT = 0x0203B0A9
 BATTLE_MAIN_FUNC = 0x03004F84     # gBattleMainFunc
 BATTLE_COMMUNICATION = 0x02023E82  # gBattleCommunication[0] = MULTIUSE_STATE
 BATTLE_OUTCOME = 0x02023E8A        # gBattleOutcome: 1 won, 2 lost, 4 ran, 7 caught
@@ -603,6 +609,8 @@ def read_state(emu: Emu) -> dict:
         "battle_communication": emu.read_u8(BATTLE_COMMUNICATION),
         "battle_outcome": emu.read_u8(BATTLE_OUTCOME),
         "start_menu_window": emu.read_u8(START_MENU_WINDOW),
+        "start_menu_cursor": emu.read_u8(START_MENU_CURSOR),
+        "party_menu_slot": emu.read_u8(PARTY_MENU_SLOT),
         "choice_box": (battle_yes_no_box_open(emu) if in_battle
                        else choice_box_open(emu)),
         "callback2": emu.read_u32(GMAIN_CALLBACK2),

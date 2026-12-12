@@ -280,6 +280,8 @@ def main() -> None:
                         help="RunConfig.target_fixes (the final harness)")
     parser.add_argument("--facts-not-verdicts", action="store_true",
                         help="RunConfig.facts_not_verdicts")
+    parser.add_argument("--field-items", action="store_true",
+                        help="RunConfig.field_items (use_item planner line)")
     parser.add_argument("--opencode", action="store_true",
                         help="--model is an opencode model, e.g. "
                              "opencode-go/deepseek-v4.1-flash")
@@ -337,7 +339,8 @@ def main() -> None:
         store_prompts=True,
         game_clock="run", fps=60, endpoint=args.url,
         target_fixes=args.target_fixes,
-        facts_not_verdicts=args.facts_not_verdicts)
+        facts_not_verdicts=args.facts_not_verdicts,
+        field_items=args.field_items)
     runner = Runner(emu, policy, config, log_path=log_path,
                     manifest_path=manifest_path, live=live)
     if args.resume:

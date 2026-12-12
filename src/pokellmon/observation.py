@@ -120,6 +120,7 @@ class Observation:
     thread: list[str] = field(default_factory=list)
     text_read_prompt: list[str] = field(default_factory=list)
     facts: bool = False  # RunConfig.facts_not_verdicts
+    field_items: bool = False  # RunConfig.field_items
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -136,7 +137,8 @@ class Observation:
                    objective_clue: str = "",
                    intent: str = "",
                    history: list[str] | None = None,
-                   loop_line: str = "", trail: str = "") -> "Observation":
+                   loop_line: str = "", trail: str = "",
+                   field_items: bool = False) -> "Observation":
         situation = state["situation"]
         # The party screen's tools are for the in-battle screen; the field
         # party menu (opened from the start menu) keeps none.
@@ -240,9 +242,11 @@ class Observation:
             recent=(recent or [])[-6:],
             strategy=(plan_obj.strategy if plan_obj is not None else ""),
             enemy=enemy,
-            caps=dict(CAPS),
+            caps=({**CAPS, "system": CAPS["system"] + 80}
+                  if field_items else dict(CAPS)),
             plan_obj=plan_obj,
             facts=world.facts,
+            field_items=field_items,
         )
 
     def _goal_lines(self) -> list[str]:
@@ -371,7 +375,7 @@ class Observation:
         if trigger not in PLANNER_TRIGGERS:
             raise ValueError(f"unknown planner trigger {trigger!r}")
         blocks = [
-            ("system", planner_system(self.facts)),
+            ("system", planner_system(self.facts, self.field_items)),
             ("goal", self._goal_lines()),
             ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),
             ("thread", ["== YOUR LAST PLANS ==",

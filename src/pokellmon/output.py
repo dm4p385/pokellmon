@@ -493,6 +493,11 @@ OBJECTIVE_CALL = re.compile(
 NOTE_MAX = 160
 PLAN_MAX = 3  # labels in one set_target: this target and up to two next ones
 SAID_MAX = 160
+# RunConfig.field_items: an optional line before set_target, e.g.
+# use_item("POTION", 1).
+ITEM_USE_CALL = re.compile(
+    r'^use_item\(\s*"([^"]+)"\s*,\s*([1-6])\s*\)$', re.IGNORECASE)
+ITEM_USE_PREFIX = "use_item("
 # note("..."), and the forms the model writes after the NOTES header:
 # NOTES("..."), NOTES: ..., NOTE ... (any case).
 NOTE_CALL = re.compile(r'^notes?\b\s*(?:\(\s*["\']?(.*?)["\']?\s*\)|:?\s*(.*))$',
@@ -594,7 +599,7 @@ def validate_planner_reply(
         exhausted: dict[str, str] | None = None, objective_text: str = "", clues: list[dict] | None = None,
         texts: list[str] | None = None, visited_maps: list[str] | None = None,
         current_map: str = "", done_places: set[str] | None = None,
-        call_line_hint: bool = False
+        call_line_hint: bool = False, field_items: bool = False
         ) -> tuple[dict | None, str]:
     """Return ({note, objective, objective_error, target, queued, said},
     None) or (None, error).
@@ -614,10 +619,29 @@ def validate_planner_reply(
         while line and line[-1] in ";.":
             line = line[:-1].rstrip()
         if line.startswith(("set_target(", "set_objective(")) \
-                or NOTE_CALL.match(line):
+                or NOTE_CALL.match(line) \
+                or (field_items and line.lower().startswith(ITEM_USE_PREFIX)):
             tool_lines.append(line)
         elif not said:
             said = line[:SAID_MAX]
+    field_item = None
+    if field_items:
+        uses = [i for i, line in enumerate(tool_lines)
+                if line.lower().startswith(ITEM_USE_PREFIX)]
+        if len(uses) > 1:
+            return None, "error: at most one use_item line per reply"
+        if uses:
+            index = uses[0]
+            if index == len(tool_lines) - 1:
+                return None, ('error: use_item must come before set_target; '
+                              'end the reply with set_target("<label>")')
+            match = ITEM_USE_CALL.match(tool_lines[index])
+            if not match:
+                return None, ('error: write the item line as '
+                              'use_item("<ITEM NAME>", <party slot 1-6>)')
+            field_item = {"item": match.group(1).strip(),
+                          "slot": int(match.group(2))}
+            tool_lines.pop(index)
     notes = [NOTE_CALL.match(line) for line in tool_lines]
     lines = [line for line, match in zip(tool_lines, notes) if not match]
     note = None
@@ -700,7 +724,8 @@ def validate_planner_reply(
                              if objective is not None else objective_text)
     return {"note": note, "objective": objective, "target": target_spec,
             "queued": [arg.strip() for arg in call.args[1:]],
-            "said": said, "objective_error": objective_error}, None
+            "said": said, "objective_error": objective_error,
+            "field_item": field_item}, None
 
 
 def planner_shape(trigger: str = "", labels: set[str] | None = None) -> str:

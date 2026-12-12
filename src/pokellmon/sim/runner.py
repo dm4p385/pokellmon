@@ -218,7 +218,9 @@ def sim_config(max_steps: int | None = 0) -> RunConfig:
                      max_seconds=10**6, store_prompts=False,
                      game_clock="pause", fps=60,
                      target_fixes=os.environ.get(
-                         "POKELLMON_TARGET_FIXES") == "1")
+                         "POKELLMON_TARGET_FIXES") == "1",
+                     field_items=os.environ.get(
+                         "POKELLMON_FIELD_ITEMS") == "1")
 
 
 class ScriptedExecutor(LLMPolicy):
@@ -384,6 +386,7 @@ class SimRunner:
         self.policy = policy or BridgePolicy()
         self.harness = Runner(self.emu, self.policy,
                               config or sim_config(None))
+        self.game.field_items = self.harness.config.field_items
         self.harness.nav = SimNav(self.emu, self.harness.world,
                                   enforce_seen=self.policy.is_model,
                                   hand_over=self.policy.is_model)

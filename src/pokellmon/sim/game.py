@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from .. import state as _state
 from ..data import ITEMS, MOVES, SPECIES
 from ..maps import MAPS
+from .field_menu import FieldMenu
 from .quest import BADGE
 from .screens import SLOT_CANCEL, PartyScreen  # noqa: F401
 
@@ -812,6 +813,15 @@ class SimGame:
         self.closing_after: tuple[str, int, int] | None = None
         self.menu_tail = 0
         self.line_comm = 4
+        # The field START/bag/party menus (RunConfig.field_items). Their
+        # cursors persist in the game (start_menu.c sStartMenuCursorPos,
+        # item_menu.c gBagMenuState, party_menu.c gPartyMenu.slotId).
+        self.field_items = False
+        self.field_menu: FieldMenu | None = None
+        self.start_cursor = 0
+        self.bag_pocket = 0
+        self.bag_cursors: dict[int, int] = {}
+        self.party_cursor = 0
         self.battles = 0  # battles begun, refused ones too (play_world's count)
         self.episode_end = None  # a SimEpisodeEnd cause, raised at the next input
         self.money = getattr(world, "money", 0)
@@ -974,20 +984,32 @@ class SimGame:
 
     def state(self) -> dict:
         """The game as ``state.read_state()`` reports it."""
+        menu = self.field_menu
         page = self.page
-        ready = self.page_ready()
-        text = None
-        if page is not None:
-            # A page still typing shows its typed part (read_state strips it).
-            text = (page.shown(len(page.text)) if ready
-                    else page.shown(self.typed())) or None
-        source = "field" if page is not None else None
-        if text and source == "field":
-            # read_state: field text read while facing a sign is the sign's.
-            dx, dy = DIRECTIONS[self.facing]
-            if (self.x + dx, self.y + dy) in self.mapdata().get("signs", ()):
-                source = "sign"
-        situation = self.situation
+        if menu is not None:
+            # The field menus (RunConfig.field_items) have no text box of
+            # their own except the party screen's prompt and message.
+            situation = menu.situation()
+            text, source, ready = menu.text(), "field", True
+            text_page, text_valid = 1, True
+            callback2, start_window = menu.callback2(), 1
+        else:
+            ready = self.page_ready()
+            text = None
+            if page is not None:
+                # A page still typing shows its typed part (read_state strips it).
+                text = (page.shown(len(page.text)) if ready
+                        else page.shown(self.typed())) or None
+            source = "field" if page is not None else None
+            if text and source == "field":
+                # read_state: field text read while facing a sign is the sign's.
+                dx, dy = DIRECTIONS[self.facing]
+                if (self.x + dx, self.y + dy) in self.mapdata().get("signs", ()):
+                    source = "sign"
+            situation = self.situation
+            text_page = page.page if page is not None else None
+            text_valid = page is not None and page.valid
+            callback2, start_window = 0, 0xFF
         return {
             "map_group": self.key[0], "map_num": self.key[1],
             "map_name": self.map_name(),
@@ -1003,14 +1025,20 @@ class SimGame:
             "situation": situation,
             "battle_main_func": 0, "battle_communication": 0,
             "battle_outcome": self.battle_outcome,
-            "start_menu_window": 0xFF,
+            "start_menu_window": start_window,
+            "start_menu_cursor": self.start_cursor,
+            "party_menu_slot": (self.party_cursor
+                                if menu is not None and menu.kind == "party"
+                                else 0),
             "choice_box": situation == "choice",
-            "callback2": 0,
-            "text_state": 1 if page is not None else 0,
-            "text_active": page is not None,
+            "callback2": callback2,
+            "text_state": (1 if page is not None or menu is not None
+                           and menu.kind == "party" else 0),
+            "text_active": page is not None or menu is not None
+                           and menu.kind == "party",
             "text": text, "text_source": source,
-            "text_page": page.page if page is not None else None,
-            "text_valid": page is not None and page.valid,
+            "text_page": text_page,
+            "text_valid": text_valid,
             "text_ready": ready,
             "flags": dict(self.flags),
             "badges": list(self.badges),
@@ -1615,6 +1643,12 @@ class SimGame:
             return
         if self.pending_warp is not None or self.wild_mon is not None:
             return  # frozen while a door warp or a wild battle runs
+        if self.field_menu is not None:
+            self.field_menu.press(key, self)
+            return
+        if key == "start" and self.field_items and self.page is None:
+            self.field_menu = FieldMenu()
+            return
         page = self.page
         if key in DIRECTIONS:
             if page is not None and page.choice and self.box_open():
@@ -1748,6 +1782,47 @@ class SimGame:
         slot["quantity"] -= quantity
         if slot["quantity"] <= 0:
             slots.remove(slot)
+
+    def start_options(self) -> list[str]:
+        """start_menu.c SetUpStartMenu_NormalField: the flags decide which
+        entries exist, then the fixed order."""
+        options = []
+        if self.flags.get("pokedex"):
+            options.append("POKéDEX")
+        if self.flags.get("starter"):
+            options.append("POKéMON")
+        return options + ["BAG", "PLAYER", "SAVE", "OPTION", "EXIT"]
+
+    def field_use_item(self, name: str, slot: int) -> str:
+        """party_menu.c ItemUseCB_MedicineStep for one party slot: apply the
+        item, take one from the bag, return the message the screen shows."""
+        from ..items import STATUS_ANY, heal as item_heal
+        mon = self.party[slot]
+        hp, max_hp, status = mon["hp"], mon["max_hp"], mon["status"]
+        new_hp, new_status, healed, cured, usable = item_heal(
+            name, hp, max_hp, status)
+        if not usable:
+            return "It won't have any effect."
+        if self.mons is not None:
+            target = self.mons[slot]
+            target.hp, target.status = new_hp, new_status
+            self._sync_party()
+        else:
+            mon["hp"], mon["status"] = new_hp, new_status
+            mon["status_label"] = _state.status_label(new_status)
+        self.remove_item(name, 1)
+        nickname = self._mon_name(
+            self.mons[slot] if self.mons is not None else mon)
+        if healed:
+            return f"{nickname}'s HP was restored\nby {healed} point(s)."
+        if (cured & STATUS_ANY) == STATUS_ANY:
+            return f"{nickname} became healthy."
+        for bits, word in ((0x8 | 0x80, "poisoning"), (0x7, "sleep"),
+                           (0x10, "burn"), (0x20, "freeze"),
+                           (0x40, "paralysis")):
+            if cured & bits:
+                return f"{nickname} was cured of {word}."
+        return f"{nickname} was cured."
 
     def _interact(self) -> None:
         """A pressed facing a person or a sign (TryStartInteractionScript)."""

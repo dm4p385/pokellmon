@@ -172,10 +172,19 @@ def executor_system(tools: list[str]) -> list[str]:
 DONE_RULE = " Never re-target a point marked done."
 
 
-def planner_system(facts: bool = False) -> list[str]:
+def planner_system(facts: bool = False, field_items: bool = False) -> list[str]:
     """facts (RunConfig.facts_not_verdicts): no person is marked done, so the
-    rule against re-targeting done points is left out."""
+    rule against re-targeting done points is left out.
+
+    field_items (RunConfig.field_items): the planner may write one
+    use_item line before set_target.
+    """
     lines = list(PLANNER_SYSTEM)
     if facts:
         lines = [line.replace(DONE_RULE, "") for line in lines]
+    if field_items:
+        lines = [*lines, 'Outside battle you may write use_item("<ITEM NAME>", '
+                         '<party slot 1-6>) before set_target to use a bag '
+                         'item on that party member; its result is shown in '
+                         'YOUR LAST PLANS.']
     return [f"prompt_version {PROMPT_VERSION}", "", *lines]
