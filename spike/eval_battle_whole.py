@@ -21,7 +21,12 @@ Arms:
 Metrics per battle, with paired 95% percentile bootstrap CIs (10,000
 resamples over scenarios, seed 0): won, the fought-HP fraction (mons ever on
 the field, final HP over HP at the start, capped at 1), items used per win
-and turns.
+and turns. Beside the win rate the report gives the **survived** rate (won or
+ran, i.e. not lost) with the same CIs, overall and on the strategy split: in a
+wild battle a flee that saves the party is not a win, but it is not a blackout
+either. The ``heal_run`` calibration arm (the heal rule, and in a wild battle
+flee at a third of HP or less with no healing item) is the scripted reference
+for it; it is played by ``heal-run`` into its own results file.
 
 The strategy split (Amendment 1): at every solver decision whose action
 differs from the rule's, both actions are forced over 200 paired offsets and
@@ -31,6 +36,7 @@ Split scenarios are reported on their own.
 
     .venv/bin/python spike/eval_battle_whole.py play SEED_RANGE [WORKERS]
     .venv/bin/python spike/eval_battle_whole.py run ARM SEED_RANGE [SAMPLES]
+    .venv/bin/python spike/eval_battle_whole.py heal-run [SEED_RANGE]
     .venv/bin/python spike/eval_battle_whole.py report [SEED_RANGE]
     .venv/bin/python spike/eval_battle_whole.py check
 
@@ -73,10 +79,17 @@ SEED_RANGE = (910000, 910499)
 ARMS = ("random", "rule", "heal", "solver")
 POLICY = {"random": "random", "rule": "greedy", "heal": "heal",
           "solver": "solver"}
+HEAL_RUN = "heal_run"   # the survived-rate calibration arm (results file)
 BOOTSTRAP = 10_000
 BOOTSTRAP_SEED = 0
 BOOTSTRAP_LEVEL = 0.95
 MAX_MODEL_TURNS = 400   # harness turns before a model battle is abandoned
+
+
+def survived(value: dict) -> float:
+    """A battle row's survived outcome: won (won / caught) or ran, i.e. not
+    lost. A row without an outcome falls back to its ``won`` flag."""
+    return float(bool(value.get("won")) or value.get("outcome") == "ran")
 
 
 # -- one scenario -------------------------------------------------------------
@@ -304,6 +317,32 @@ def run(arm: str, seeds: list[int], samples: int = 1) -> None:
               f"invalid {row['invalid']} {row['seconds']} s", flush=True)
 
 
+def play_heal_run(seeds: list[int]) -> None:
+    """Play the ``heal_run`` calibration arm over ``seeds`` and append its
+    battle rows to results_heal_run.jsonl (resumable). No model and no
+    solver: the policy plays each scenario directly, on the CPU."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    path = OUT / f"results_{HEAL_RUN}.jsonl"
+    done = {row["seed"] for row in _read_rows(path)
+            if row["kind"] == "battle" and not row.get("error")}
+    todo = [seed for seed in seeds if seed not in done]
+    print(f"{HEAL_RUN}: {len(todo)} battles to play ({len(done)} done)",
+          flush=True)
+    with path.open("a") as handle:
+        for index, seed in enumerate(todo, 1):
+            value = play_policy(make_scenario(seed), HEAL_RUN)
+            row = {"kind": "battle", "seed": seed, "arm": HEAL_RUN,
+                   "sample": 0, "outcome": value["outcome"],
+                   "won": value["won"], "fought_hp": value["fought_hp"],
+                   "items": value["items"], "turns": value["turns"],
+                   "invalid": 0, "decisions": value["decisions"],
+                   "error": value["error"], "commit": _commit()}
+            handle.write(json.dumps(row) + "\n")
+            handle.flush()
+            print(f"[{index}/{len(todo)}] seed {seed}: {row['outcome']} "
+                  f"won={row['won']} survived={bool(survived(row))}", flush=True)
+
+
 # -- the table ----------------------------------------------------------------
 
 def load(seeds: list[int]) -> list[dict]:
@@ -351,20 +390,24 @@ def split_stats(rows: list[dict],
                 models: dict[str, dict[int, dict]]) -> list[dict]:
     """One row per arm on the strategy-split scenarios: n, wins, win rate
     with its 95% CI, and the paired difference against the rule and the
-    solver with their 95% CIs.
+    solver with their 95% CIs.  The survived rate (won or ran) is reported
+    the same way (``surv_*``, paired against the rule's).
 
     An arm is paired on the scenarios where both it and the reference are
     present, so a partly played LLM arm is reported on its own seeds only.
     """
     split = {row["seed"]: row for row in rows if row.get("solver_vs_rule")}
     values: dict[str, dict[int, float]] = {}
+    survives: dict[str, dict[int, float]] = {}
     for seed, row in split.items():
         for arm, value in row["arms"].items():
             values.setdefault(arm, {})[seed] = float(value["won"])
+            survives.setdefault(arm, {})[seed] = survived(value)
     for arm, per_seed in models.items():
         for seed, value in per_seed.items():
             if seed in split:
                 values.setdefault(arm, {})[seed] = float(value["won"])
+                survives.setdefault(arm, {})[seed] = survived(value)
     stats = []
     for arm, won in values.items():
         ids = sorted(won)
@@ -379,6 +422,16 @@ def split_stats(rows: list[dict],
             stat[ref] = (bootstrap([won[seed] for seed in paired],
                                    [won[seed] - base[seed] for seed in paired])
                          if paired else None)
+        kept = survives.get(arm, {})
+        ids = sorted(kept)
+        alive = bootstrap([kept[seed] for seed in ids], [0.0] * len(ids))
+        stat.update({"surv_mean": alive["mean"], "surv_lo": alive["lo"],
+                     "surv_hi": alive["hi"]})
+        base = survives.get("rule", {})
+        paired = [seed for seed in ids if seed in base]
+        stat["surv_rule"] = (bootstrap(
+            [kept[seed] for seed in paired],
+            [kept[seed] - base[seed] for seed in paired]) if paired else None)
         stats.append(stat)
     order = {arm: index for index, arm in
              enumerate(("random", "rule", "heal", "solver"))}
@@ -438,6 +491,17 @@ def report(seeds: list[int]) -> None:
               f"[{result['lo']:7.1%}, {result['hi']:7.1%}] "
               f"{result['diff']:+8.1%} "
               f"[{result['diff_lo']:+7.1%}, {result['diff_hi']:+7.1%}]")
+    print(f"\n{'arm':10} {'survived':>9} {'95% CI':>18} "
+          f"{'vs rule':>8} {'95% CI':>18}")
+    for arm in arms:
+        pairs = arm_pairs(arm)
+        alive = [survived(value) for _, value in pairs]
+        base = [survived(rule_by_seed[seed]) for seed, _ in pairs]
+        result = bootstrap(alive, [a - b for a, b in zip(alive, base)])
+        print(f"{arm:10} {result['mean']:9.1%} "
+              f"[{result['lo']:7.1%}, {result['hi']:7.1%}] "
+              f"{result['diff']:+8.1%} "
+              f"[{result['diff_lo']:+7.1%}, {result['diff_hi']:+7.1%}]")
     print(f"\n{'arm':10} {'fought-HP':>10} {'95% CI':>18} {'items/win':>10} "
           f"{'95% CI':>14} {'turns':>7} {'95% CI':>18}")
     for arm in arms:
@@ -470,10 +534,11 @@ def report(seeds: list[int]) -> None:
               f"{best['solver']} {best['solver_wins']:.0%} vs "
               f"{best['rule']} {best['rule_wins']:.0%}")
     if split:
+        stats = split_stats(rows, models)
         print(f"  {'arm':10} {'n':>4} {'wins':>5} {'win rate':>9} "
               f"{'95% CI':>18} {'vs rule':>9} {'95% CI':>18} "
               f"{'vs solver':>10} {'95% CI':>18}")
-        for stat in split_stats(rows, models):
+        for stat in stats:
             cells = []
             for ref in ("rule", "solver"):
                 diff = stat[ref]
@@ -484,6 +549,17 @@ def report(seeds: list[int]) -> None:
             print(f"  {stat['arm']:10} {stat['n']:4} {stat['wins']:5.0f} "
                   f"{stat['mean']:9.1%} [{stat['lo']:6.1%}, "
                   f"{stat['hi']:6.1%}] {cells[0]} {cells[1]}")
+        print(f"  survived (won or ran):")
+        print(f"  {'arm':10} {'n':>4} {'survived':>9} {'95% CI':>18} "
+              f"{'vs rule':>9} {'95% CI':>18}")
+        for stat in stats:
+            diff = stat["surv_rule"]
+            cell = (f"{'-':>9} {'':>18}" if diff is None else
+                    f"{diff['diff']:+9.1%} "
+                    f"[{diff['diff_lo']:+6.1%}, {diff['diff_hi']:+6.1%}]")
+            print(f"  {stat['arm']:10} {stat['n']:4} "
+                  f"{stat['surv_mean']:9.1%} [{stat['surv_lo']:6.1%}, "
+                  f"{stat['surv_hi']:6.1%}] {cell}")
     verdict = []
     for arm in ("heal", "solver"):
         won = [float(row["arms"][arm]["won"]) for row in rows]
@@ -509,6 +585,8 @@ if __name__ == "__main__":
         run(sys.argv[2],
             parse_range(sys.argv[3] if len(sys.argv) > 3 else None),
             int(sys.argv[4]) if len(sys.argv) > 4 else 1)
+    elif command == "heal-run":
+        play_heal_run(parse_range(sys.argv[2] if len(sys.argv) > 2 else None))
     elif command == "check":
         sys.argv = [sys.argv[0]]
         import eval_battle_whole_check

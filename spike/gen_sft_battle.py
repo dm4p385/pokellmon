@@ -155,6 +155,10 @@ START_STATUSES = {"poison": sim.STATUS1_POISON, "burn": sim.STATUS1_BURN,
 # above (RunConfig.show_status). Off by default, so recorded data and key rows
 # re-render byte-identically.
 SHOW_STATUS = os.environ.get("POKELLMON_SHOW_STATUS") == "1"
+# Opt-in: POKELLMON_RUN_LABELS=1 lets the run rule label a wild battle "run"
+# (solver_verdict). Off by default, so existing pools and E1/E2 keys are
+# unchanged.
+RUN_LABELS = os.environ.get("POKELLMON_RUN_LABELS") == "1"
 # Invented trainer names (checked against pret's trainers.h): never a real
 # character's, so no real name reaches a prompt.
 TRAINER_NAMES = ("VELA", "ODA", "KITO", "MERA")
@@ -624,8 +628,10 @@ def solve_decision(scenario: dict, prefix: list[str], draws: int,
     return solve_state(scenario, prefix, draws=draws, depth=depth)
 
 
-def solver_verdict(actions: list[str], draws: dict[str, list[dict]]) -> dict:
-    """``battle_solver.judge`` with the potion gate's wins test on the label.
+def solver_verdict(actions: list[str], draws: dict[str, list[dict]],
+                   wild: bool = False, run_labels: bool = False) -> dict:
+    """``battle_solver.judge`` with the potion gate's wins test on the label,
+    and the run rule when it is opted in.
 
     An item is the label only when it wins significantly more often than the
     best non-item: eval v3's wrong-action wins rule (a win-rate gap of at
@@ -634,26 +640,43 @@ def solver_verdict(actions: list[str], draws: dict[str, list[dict]]) -> dict:
     the non-items, with an item wrong only through the same wins rule. So an
     item is never best, and never makes another action wrong, through the HP
     tie-break.
+
+    ``run_labels`` (POKELLMON_RUN_LABELS=1) and ``wild`` apply
+    ``battle_solver.run_rule`` on top: when run's survival rate beats the best
+    non-run action's win rate by the pre-stated gap with a significant paired
+    sign test, run is the label and the action it displaced is wrong under
+    that test. Otherwise the verdict above stands unchanged.
     """
-    from battle_solver import judge, win_rule
+    from battle_solver import judge, run_rule, win_rule
     result = judge(actions, draws)
     best = result["best"]
-    if not best.startswith("item:"):
-        return result
-    non_items = [action for action in result["rank"]
-                 if not action.startswith("item:")]
-    if not non_items:
-        return result
-    alt = non_items[0]
-    if win_rule(alt, best, draws) is not None:
-        return result  # the item wins significantly more often: it stays
-    verdict = judge(non_items, {action: draws[action] for action in non_items})
-    for item in (action for action in actions if action.startswith("item:")):
-        by_wins = win_rule(item, verdict["best"], draws)
-        if by_wins is not None:
-            verdict["wrong"][item] = {"wins": by_wins}
-    verdict["informative"] = bool(verdict["wrong"])
-    verdict["raw_best"] = best
+    verdict = result
+    if best.startswith("item:"):
+        non_items = [action for action in result["rank"]
+                     if not action.startswith("item:")]
+        if non_items and win_rule(non_items[0], best, draws) is None:
+            verdict = judge(non_items,
+                            {action: draws[action] for action in non_items})
+            for item in (action for action in actions
+                         if action.startswith("item:")):
+                by_wins = win_rule(item, verdict["best"], draws)
+                if by_wins is not None:
+                    verdict["wrong"][item] = {"wins": by_wins}
+            verdict["informative"] = bool(verdict["wrong"])
+            verdict["raw_best"] = best
+    if run_labels and wild and "run" in actions:
+        reference = next((action for action in verdict["rank"]
+                          if action != "run"), None)
+        if reference is not None:
+            test = run_rule("run", reference, draws, wild=True)
+            if test is not None:
+                displaced = verdict["best"]
+                verdict["run"] = test
+                verdict["best"] = "run"
+                verdict["wrong"].setdefault(reference, {})["run"] = test
+                if displaced not in ("run", reference):
+                    verdict["wrong"].setdefault(displaced, {})["run"] = test
+                verdict["informative"] = True
     return verdict
 
 
@@ -676,6 +699,7 @@ def solver_record(scenario: dict, index: int, prompt: str, situation: str,
                        "rank": result["rank"], "best": result["best"],
                        "label_best": verdict["best"],
                        "wrong": verdict["wrong"],
+                       "run": verdict.get("run"),
                        "informative": verdict["informative"],
                        "margin": result["margin"]},
             "action": verdict["best"], "label": label, "raw": label,
@@ -1293,8 +1317,10 @@ def play_solver_seed(seed: int, draws: int = SOLVER_DRAWS,
                             draw["outcome"] == "error"
                             for rows in result["draws_by_action"].values()
                             for draw in rows)
-                        verdict = solver_verdict(result["actions"],
-                                                 result["draws_by_action"])
+                        verdict = solver_verdict(
+                            result["actions"], result["draws_by_action"],
+                            wild=not scenario["trainer"],
+                            run_labels=RUN_LABELS)
                         counts["keyed"] += 1
                         if errors:
                             counts["draw_errors"] += 1

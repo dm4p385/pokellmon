@@ -355,3 +355,25 @@ unfair to every LLM arm. No threshold changes.
   holds a few credited rows (4 at this writing) whose stall trigger came from
   repeated battle moves (a battle result in the last 4 RECENT lines);
   the mix builder drops them (no regeneration).
+
+## Amendment 6 (2026-12-12, the survived rate beside the win rate)
+
+User decision: `run` matters in wild battles. When the player cannot win (low
+HP, no healing item, a stronger wild mon), fleeing beats fainting, and the
+teacher models did flee in live play; the solver's rank puts wins first, so in
+700 training rows `run` was never the label and the trained model blacks out
+instead of fleeing. Trainer battles cannot be fled (the game refuses).
+
+- **E5 reports "survived"** (won or ran, i.e. not lost) beside the win rate,
+  with the same paired 95% percentile bootstrap CIs, overall and on the
+  strategy split, for every arm including the calibration arms. The win rate,
+  the split definition and every existing threshold are unchanged; the two
+  rates can differ only in wild battles, where a flee is possible.
+- **A `heal_run` calibration arm** is added as the scripted reference: the
+  heal rule, and in a wild battle flee at a third of HP or less when no
+  healing item is usable.
+- **Run labels are opt-in** in the solver label step
+  (`POKELLMON_RUN_LABELS=1`, default off): run is the label when its survival
+  rate beats the best non-run action's win rate by at least `WIN_GAP` and an
+  exact paired sign test rejects at `ALPHA`. Existing pools and the E1/E2 keys
+  are unchanged.
