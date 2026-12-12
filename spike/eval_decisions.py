@@ -26,6 +26,7 @@ import sys
 import time
 import urllib.request
 from collections import Counter, defaultdict
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -393,6 +394,10 @@ ARMS = {"qwen": (qwen, False), "qwen_think": (qwen, True),
         "qwen_sft": (qwen_sft, False),
         "deepseek": (deepseek, True), "subq": (subq, True),
         "subq_http": (subq_http, True)}
+# One arm per served adapter, so each gets its own results file and folder:
+# EVAL_LORA_ARMS="v2e1 v2e2" adds qwen_sft_v2e1 asking the server for v2e1.
+for _lora in os.environ.get("EVAL_LORA_ARMS", "").split():
+    ARMS[f"qwen_sft_{_lora}"] = (partial(qwen, model=_lora), False)
 
 
 def ask(arm: str, prompt: str, role: str, thinking: bool | None = None,

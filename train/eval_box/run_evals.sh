@@ -42,7 +42,8 @@ usage() {
 usage: run_evals.sh [options]
 
   --url URL                vLLM base URL (default http://127.0.0.1:8000/v1)
-  --arms "A B"             arms to run (default "qwen qwen_sft")
+  --arms "A B"             arms to run (default "qwen qwen_sft"); qwen_sft_NAME
+                           runs the adapter served as NAME (boot.sh --lora)
   --key-file FILE          vLLM API key file
   --python PATH            python interpreter
   --instance-id ID         Vast instance id; enables teardown + cost ledger
@@ -89,6 +90,13 @@ if [ -z "$PY" ]; then
     if [ -x "$ROOT/.venv/bin/python" ]; then PY="$ROOT/.venv/bin/python"; else PY=python3; fi
 fi
 ARMS=($ARMS)
+# qwen_sft_NAME arms ask the server for the adapter served as NAME
+# (boot.sh --lora NAME=DIR); eval_decisions.py registers them from this.
+EVAL_LORA_ARMS=""
+for arm in "${ARMS[@]}"; do
+    case "$arm" in qwen_sft_*) EVAL_LORA_ARMS="$EVAL_LORA_ARMS ${arm#qwen_sft_}" ;; esac
+done
+export EVAL_LORA_ARMS
 
 export POKELLMON_TARGET_FIXES=1
 export EVAL_QWEN_URL="$URL"
