@@ -151,6 +151,11 @@ PLANNER_TRIGGERS = ("start", "no target", "target done",
                     "ended by map change", "new text", "expired",
                     "target_blocked", "stall", "whiteout")
 
+# Appended to the system block only with RunConfig.show_status.
+STATUS_HELP = ("Status tokens after HP: PSN poisoned, PAR paralysed, SLP "
+               "asleep, BRN burned, FRZ frozen, TOX badly poisoned, FNT "
+               "fainted.")
+
 
 def signature(name: str) -> str:
     spec = TOOL_SPECS.get(name)
@@ -164,18 +169,25 @@ def tool_schema(tools: list[str]) -> list[str]:
             for name in tools]
 
 
-def executor_system(tools: list[str]) -> list[str]:
-    return [f"prompt_version {PROMPT_VERSION}", "", *EXECUTOR_SYSTEM, "",
+def executor_system(tools: list[str],
+                    show_status: bool = False) -> list[str]:
+    lines = list(EXECUTOR_SYSTEM)
+    if show_status:
+        lines.append(STATUS_HELP)
+    return [f"prompt_version {PROMPT_VERSION}", "", *lines, "",
             "== TOOLS NOW ==", *tool_schema(tools)]
 
 
 DONE_RULE = " Never re-target a point marked done."
 
 
-def planner_system(facts: bool = False) -> list[str]:
+def planner_system(facts: bool = False,
+                   show_status: bool = False) -> list[str]:
     """facts (RunConfig.facts_not_verdicts): no person is marked done, so the
     rule against re-targeting done points is left out."""
     lines = list(PLANNER_SYSTEM)
     if facts:
         lines = [line.replace(DONE_RULE, "") for line in lines]
+    if show_status:
+        lines.append(STATUS_HELP)
     return [f"prompt_version {PROMPT_VERSION}", "", *lines]

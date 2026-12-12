@@ -18,9 +18,9 @@ from dataclasses import dataclass, field
 from .journal import Journal
 from .maps import MAPS
 from .plan import Plan, named_places
-from .state import NEW_GAME
+from .state import NEW_GAME, status_label
 from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS, PLANNER_TRIGGERS,
-                      PROMPT_VERSION, TOOL_SETS, executor_system,
+                      PROMPT_VERSION, STATUS_HELP, TOOL_SETS, executor_system,
                       planner_system, signature)
 from .target import KIND_WORDS, checklist_lines, unchecked_labels
 from .world import WorldMemory
@@ -58,6 +58,31 @@ def mon_label(mon: dict) -> str:
     return species
 
 
+# Short, stable status tokens for the prompt (RunConfig.show_status). The long
+# labels come from state.status_label; TOXIC is a poison variant and FNT is
+# shown at 0 HP, when no status is meaningful any more.
+STATUS_TOKENS = {"SLEEP": "SLP", "POISON": "PSN", "BURN": "BRN",
+                 "FREEZE": "FRZ", "PARALYSIS": "PAR", "TOXIC": "TOX"}
+
+
+def status_token(mon: dict) -> str:
+    """The short status token of a party or battle mon, or "" when clear."""
+    if mon.get("hp", 1) <= 0:
+        return "FNT"
+    label = mon.get("status_label")
+    if not label:
+        label = status_label(mon.get("status", 0))
+    return STATUS_TOKENS.get(label, "")
+
+
+def _caps(show_status: bool) -> dict[str, int]:
+    """The block caps; the status key needs room in the system block."""
+    caps = dict(CAPS)
+    if show_status:
+        caps["system"] += estimate_tokens(STATUS_HELP)
+    return caps
+
+
 def _fit(lines: list[str], cap: int) -> str:
     out: list[str] = []
     for line in lines:
@@ -76,6 +101,23 @@ def _fit_tail(lines: list[str], cap: int) -> str:
             break
         out = trial
     return "\n".join(out)
+
+
+def _active_party_index(party: list[dict], active: dict | None) -> int | None:
+    """The party slot the battle's active player mon was copied from."""
+    if not active:
+        return None
+    matches = [index for index, mon in enumerate(party)
+               if (mon.get("species"), mon.get("level"))
+               == (active.get("species"), active.get("level"))]
+    if not matches:
+        return None
+    for index in matches:
+        mon = party[index]
+        if (mon.get("hp"), mon.get("max_hp")) == (
+                active.get("hp"), active.get("max_hp")):
+            return index
+    return matches[0]
 
 
 @dataclass
@@ -120,6 +162,7 @@ class Observation:
     thread: list[str] = field(default_factory=list)
     text_read_prompt: list[str] = field(default_factory=list)
     facts: bool = False  # RunConfig.facts_not_verdicts
+    show_status: bool = False  # RunConfig.show_status
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -136,21 +179,37 @@ class Observation:
                    objective_clue: str = "",
                    intent: str = "",
                    history: list[str] | None = None,
-                   loop_line: str = "", trail: str = "") -> "Observation":
+                   loop_line: str = "", trail: str = "",
+                   show_status: bool = False) -> "Observation":
         situation = state["situation"]
         # The party screen's tools are for the in-battle screen; the field
         # party menu (opened from the start menu) keeps none.
         tools = TOOLS.get(situation, [])
         if situation == "party_menu" and not state["in_battle"]:
             tools = []
+        battle = state.get("battle")
+        # In battle the game updates gBattleMons, not the party records, so
+        # the active mon's status is read from the battle struct (pret
+        # battle_main.c copies it back only on REQUEST_STATUS_BATTLE).
+        active = battle.get("player") if state.get("in_battle") else None
+        active_index = _active_party_index(state["party"], active)
         party = []
-        for mon in state["party"]:
+        for index, mon in enumerate(state["party"]):
             moves = " | ".join(
                 f"{move['name']} {move['pp']}/{move['max_pp']}"
                 for move in mon["moves"])
-            party.append(
-                f"{mon_label(mon)} Lv{mon['level']} HP {mon['hp']}/{mon['max_hp']}"
-                + (f" | {moves}" if moves else ""))
+            line = (f"{mon_label(mon)} Lv{mon['level']} "
+                    f"HP {mon['hp']}/{mon['max_hp']}")
+            if show_status:
+                shown = mon
+                if index == active_index:
+                    shown = {**mon,
+                             "status": active.get("status", 0),
+                             "status_label": active.get("status_label")}
+                token = status_token(shown)
+                if token:
+                    line += f" {token}"
+            party.append(line + (f" | {moves}" if moves else ""))
         bag = []
         for pocket in ("items", "key_items", "poke_balls", "tm_hm", "berries"):
             for slot in state["bag"].get(pocket, []):
@@ -161,11 +220,14 @@ class Observation:
                     if key in world.visited or state["map_name"] == NEW_GAME
                     else "unknown")
         enemy = ""
-        battle = state.get("battle")
         if battle and battle.get("enemy"):
             foe = battle["enemy"]
             percent = 100 * foe["hp"] // max(1, foe["max_hp"])
             enemy = f"Enemy: {foe['name']} Lv{foe['level']} HP {percent}%"
+            if show_status:
+                token = status_token(foe)
+                if token:
+                    enemy += f" {token}"
         visited = [MAPS[key]["name"] for key in sorted(world.visited) if key in MAPS]
         tried = (failures or {}).get(state["map_name"], [])
         text_read = []
@@ -240,9 +302,10 @@ class Observation:
             recent=(recent or [])[-6:],
             strategy=(plan_obj.strategy if plan_obj is not None else ""),
             enemy=enemy,
-            caps=dict(CAPS),
+            caps=_caps(show_status),
             plan_obj=plan_obj,
             facts=world.facts,
+            show_status=show_status,
         )
 
     def _goal_lines(self) -> list[str]:
@@ -356,7 +419,7 @@ class Observation:
 
     def render(self) -> "Rendered":
         return self._render([
-            ("system", executor_system(self.tools)),
+            ("system", executor_system(self.tools, self.show_status)),
             ("goal", self._goal_lines()),
             ("situation", self._situation_lines()),
             ("local_map", self.local_map.splitlines()),
@@ -371,7 +434,7 @@ class Observation:
         if trigger not in PLANNER_TRIGGERS:
             raise ValueError(f"unknown planner trigger {trigger!r}")
         blocks = [
-            ("system", planner_system(self.facts)),
+            ("system", planner_system(self.facts, self.show_status)),
             ("goal", self._goal_lines()),
             ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),
             ("thread", ["== YOUR LAST PLANS ==",

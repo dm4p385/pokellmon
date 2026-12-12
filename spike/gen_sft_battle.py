@@ -151,6 +151,10 @@ BATTLE_TOOLS = ("fight", "switch", "use_item", "run")
 # end-turn and move effects; sleep/freeze need counters no scenario sets).
 START_STATUSES = {"poison": sim.STATUS1_POISON, "burn": sim.STATUS1_BURN,
                   "paralysis": sim.STATUS1_PARALYSIS}
+# Opt-in: POKELLMON_SHOW_STATUS=1 makes the prompts show the status sampled
+# above (RunConfig.show_status). Off by default, so recorded data and key rows
+# re-render byte-identically.
+SHOW_STATUS = os.environ.get("POKELLMON_SHOW_STATUS") == "1"
 # Invented trainer names (checked against pret's trainers.h): never a real
 # character's, so no real name reaches a prompt.
 TRAINER_NAMES = ("VELA", "ODA", "KITO", "MERA")
@@ -785,6 +789,7 @@ def open_runner(scenario: dict, world, max_turns: int = MAX_TURNS,
     game = new_game(scenario, world)
     config = sim_config(max_turns)
     config.battle_stall = battle_stall
+    config.show_status = SHOW_STATUS
     sim_runner = SimRunner(game, policy=BridgePolicy(), config=config)
     sim_runner.start()
     # Mid-run: the battle is already under way, so the start and no-target
