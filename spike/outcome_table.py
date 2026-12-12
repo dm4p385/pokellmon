@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -60,6 +61,7 @@ from save_resume_point import RecordedPolicy  # noqa: E402
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
 PILOT = STATES / "pilot"
+FACTS = os.environ.get("POKELLMON_FACTS_NOT_VERDICTS") == "1"
 TABLES = STATES / "tables"
 ROLLOUT_STEPS = 60
 TALKED_KINDS = ("npc", "sign")
@@ -76,10 +78,13 @@ def run_rows(run: str) -> list[dict]:
 
 
 def replay_config(max_steps: int) -> RunConfig:
+    """``POKELLMON_FACTS_NOT_VERDICTS=1`` replays with
+    RunConfig.facts_not_verdicts; snapshots then go to ``snap_facts``."""
     return RunConfig(policy_name="llm", max_steps=max_steps,
                      max_model_calls=10_000, max_tokens=10**9,
                      max_seconds=10**6, store_prompts=False,
-                     game_clock="pause", fps=60)
+                     game_clock="pause", fps=60,
+                     facts_not_verdicts=FACTS)
 
 
 def start(runner: Runner, manifest: dict) -> None:
@@ -128,10 +133,10 @@ def snapshot(run: str) -> None:
     rows = run_rows(run)
     manifest = json.loads((PILOT / f"{run}_manifest.json").read_text())
     planner_rows = {row["step"]: row for row in rows if row.get("planner_called")}
-    folder = TABLES / run / "snap"
+    folder = TABLES / run / ("snap_facts" if FACTS else "snap")
     folder.mkdir(parents=True, exist_ok=True)
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
-    log = TABLES / run / "replay.jsonl"
+    log = TABLES / run / ("replay_facts.jsonl" if FACTS else "replay.jsonl")
     runner = SnapshotRunner(
         emu, RecordedPolicy(rows, emu), replay_config(rows[-1]["step"] + 1),
         log_path=log, manifest_path=TABLES / run / "replay_manifest.json",

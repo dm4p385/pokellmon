@@ -169,5 +169,13 @@ def executor_system(tools: list[str]) -> list[str]:
             "== TOOLS NOW ==", *tool_schema(tools)]
 
 
-def planner_system() -> list[str]:
-    return [f"prompt_version {PROMPT_VERSION}", "", *PLANNER_SYSTEM]
+DONE_RULE = " Never re-target a point marked done."
+
+
+def planner_system(facts: bool = False) -> list[str]:
+    """facts (RunConfig.facts_not_verdicts): no person is marked done, so the
+    rule against re-targeting done points is left out."""
+    lines = list(PLANNER_SYSTEM)
+    if facts:
+        lines = [line.replace(DONE_RULE, "") for line in lines]
+    return [f"prompt_version {PROMPT_VERSION}", "", *lines]

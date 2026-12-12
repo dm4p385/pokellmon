@@ -112,6 +112,9 @@ OUTCOME_CHARS = 90  # of a reply or sign quoted in the thread
 # The executor carries out the planner's target; calls that serve something
 # else are refused with this prefix (they never count against the target).
 OFF_PLAN = "error: the target is "
+# facts_not_verdicts: refusals of the harness's own rules say nothing about
+# the point, so they are not "Tried and failed here" (sft_v2e1_live1 step 125).
+HARNESS_REFUSALS = (OFF_PLAN, "error: unknown label", "error: unknown direction")
 # A plan step ends this way and the next step is taken without a call.
 PLAN_CONTINUES = ("target done", "ended by map change")
 
@@ -161,6 +164,12 @@ class RunConfig:
     # refusal instead of "empty reply"). Off: the old behaviour, so recorded
     # runs replay unchanged.
     target_fixes: bool = False
+    # Facts, not verdicts (sft_v2e1_live1: the balls talked to before Oak's
+    # scene stayed "done" and were refused): a person is never "done"; the
+    # prompt says when it was talked to, harness order refusals are not
+    # failures, and a person target is done when talked to after it was set.
+    # Off: the old behaviour, so recorded runs replay unchanged.
+    facts_not_verdicts: bool = False
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -248,6 +257,7 @@ class Runner:
                              enforce_seen=policy.is_model,
                              hand_over=policy.is_model)
         self.nav.report_no_route = self.config.target_fixes
+        self.world.facts = self.config.facts_not_verdicts
         policy.call_line_hint = self.config.target_fixes
         self.journal = Journal()
         self.initial_plan = (Plan.from_dict(initial_plan.to_dict())
@@ -364,6 +374,7 @@ class Runner:
         data = json.loads(memory_path.read_text())
         self.emu.load_state_from(state_path)
         self.world = WorldMemory.from_dict(data["world"])
+        self.world.facts = self.config.facts_not_verdicts
         self.nav.world = self.world
         self.journal = Journal.from_dict(data["journal"])
         self.plan = Plan.from_dict(data["plan"]) if data.get("plan") else None
@@ -470,7 +481,7 @@ class Runner:
                 "failure_map": (list(self.failure_map)
                                 if self.failure_map else None)}
                if self.config.target_fixes else {}),
-            "no_target_fired": self.no_target_fired,
+            "no_target_fired": getattr(self, "no_target_fired", False),
             "loop_history": list(self.loop_history),
             "failed_plans": list(self.failed_plans),
             "planner_stall": self.planner_stall,
@@ -926,6 +937,9 @@ class Runner:
         self.history = self.history[-6:]
         if result.startswith("error:"):
             self.counters.errors += 1
+        if result.startswith("error:") and not (
+                self.config.facts_not_verdicts
+                and result.startswith(HARNESS_REFUSALS)):
             failed = self.failures.setdefault(before["map_name"], [])
             if call.render() not in failed:
                 failed.append(call.render())
@@ -1043,9 +1057,12 @@ class Runner:
     def _talked_and_gone(self, target, state: dict) -> bool:
         """An npc target talked to in this scene whose person has left."""
         key = (state["map_group"], state["map_num"])
+        talked = (self.world.talked_since(key, target.label, target.set_step)
+                  if self.config.facts_not_verdicts
+                  else self.world.talk_done(key, target.label))
         return (key == tuple(target.map_key) and bool(target.object_id)
                 and self.world.npc_object(key, target.object_id) is None
-                and self.world.talk_done(key, target.label))
+                and talked)
 
     def _lift_route_failures(self, key) -> None:
         """Undo the failures on map ``key`` that only said no route."""
@@ -1098,7 +1115,8 @@ class Runner:
         done = {}
         for item in self.world.points(state):
             label, kind = item["label"], item["kind"]
-            if kind == "npc" and self.world.talk_done(key, label):
+            if (kind == "npc" and not self.config.facts_not_verdicts
+                    and self.world.talk_done(key, label)):
                 done[label] = "talked to"
             elif kind == "sign" and self.world.read_count(state, label):
                 done[label] = "read"
@@ -1199,7 +1217,9 @@ class Runner:
         if target.kind == "place" and target_done(target, state, self.world):
             target.state = "done"
             target.outcome = "done"
-            self.target_history.add(target, state["map_name"])
+            self.target_history.add(
+                target, state["map_name"],
+                step=self.step if self.config.facts_not_verdicts else None)
             if target.kind == "place" and target.place:
                 self.done_places.add(target.place)
             self.target = None
@@ -1354,7 +1374,8 @@ class Runner:
             if kind == "sign":
                 self.world.record_read(where, label, conversation["text"])
             else:
-                self.world.record_talk(where, label, conversation["text"])
+                self.world.record_talk(where, label, conversation["text"],
+                                       step=self.step)
         self.journal.finished = []
 
     def _planner_record(self, rendered, latency: float, primary: Trigger,
@@ -1387,7 +1408,9 @@ class Runner:
         target.state = (outcome.split(":")[0] if outcome.startswith(
             ("done", "expired", "ended", "blocked")) else "ended")
         target.outcome = outcome
-        self.target_history.add(target, state["map_name"])
+        self.target_history.add(
+            target, state["map_name"],
+            step=self.step if self.config.facts_not_verdicts else None)
         # Quote the game's words only for a done step: a blocked person's
         # last reply is from an earlier talk.
         self._thread_event(f"{target.label} {outcome}"

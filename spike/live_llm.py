@@ -276,6 +276,10 @@ def main() -> None:
     parser.add_argument("--repetition-penalty", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--tag", default="qwen_base")
+    parser.add_argument("--target-fixes", action="store_true",
+                        help="RunConfig.target_fixes (the final harness)")
+    parser.add_argument("--facts-not-verdicts", action="store_true",
+                        help="RunConfig.facts_not_verdicts")
     parser.add_argument("--opencode", action="store_true",
                         help="--model is an opencode model, e.g. "
                              "opencode-go/deepseek-v4.1-flash")
@@ -331,7 +335,9 @@ def main() -> None:
         max_model_calls=args.max_model_calls, max_steps=args.max_steps,
         max_seconds=args.max_seconds, max_tokens=args.max_tokens,
         store_prompts=True,
-        game_clock="run", fps=60, endpoint=args.url)
+        game_clock="run", fps=60, endpoint=args.url,
+        target_fixes=args.target_fixes,
+        facts_not_verdicts=args.facts_not_verdicts)
     runner = Runner(emu, policy, config, log_path=log_path,
                     manifest_path=manifest_path, live=live)
     if args.resume:

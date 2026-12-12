@@ -111,7 +111,10 @@ class TargetHistory:
     def __init__(self) -> None:
         self.entries: list[dict] = []
 
-    def add(self, target: Target, map_name: str) -> None:
+    def add(self, target: Target, map_name: str,
+            step: int | None = None) -> None:
+        """``step`` (facts_not_verdicts) is when it ended, told instead of a
+        bare "done"."""
         self.entries.append({
             "kind": target.kind,
             "tile": list(target.tile) if target.tile else None,
@@ -120,6 +123,7 @@ class TargetHistory:
             "outcome": target.outcome or target.state,
             "calls": target.exec_calls,
             "intent": target.intent,
+            **({"step": step} if step is not None else {}),
         })
         self.entries = self.entries[-TARGET_HISTORY:]
 
@@ -139,7 +143,12 @@ class TargetHistory:
                 out.append(f"area {word}@{item['map']} · explored{where}"
                            f"{outcome} · {item['calls']} calls")
                 continue
-            out.append(f"{item['label']}@{item['map']} · {item['outcome']} "
+            outcome = item["outcome"]
+            if item.get("step") is not None and outcome == "done":
+                verb = {"npc": "talked to", "sign": "read"}.get(
+                    item.get("kind"), "reached")
+                outcome = f"{verb} at step {item['step']}"
+            out.append(f"{item['label']}@{item['map']} · {outcome} "
                        f"· {item['calls']} calls")
         return out
 
@@ -202,6 +211,8 @@ def target_done(target: Target, state: dict, world) -> bool:
     if target.kind == "npc":
         if target.object_id and world.npc_object(key, target.object_id) is None:
             return False
+        if world.facts:
+            return world.talked_since(key, target.label, target.set_step)
         return world.talk_done(key, target.label)
     if target.kind == "sign":
         return world.read_count(state, target.label) > 0
@@ -263,7 +274,16 @@ def checklist_lines(state: dict, world) -> list[str]:
                     text += " · same reply last 2 times"
                 if world.nothing_new(state, label):
                     text += " · nothing new since"
-                if world.talk_done(key, label):
+                if world.facts:
+                    # Facts, not verdicts: when, not whether it is done.
+                    step = info.get("step")
+                    if step is not None:
+                        text = text.replace(
+                            f'talked {info["count"]}x',
+                            f'talked {info["count"]}x'
+                            + (" at" if info["count"] == 1 else ", last at")
+                            + f" step {step}", 1)
+                elif world.talk_done(key, label):
                     text += " · done"
                 else:
                     text += " · a new scene played since"

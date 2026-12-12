@@ -119,6 +119,7 @@ class Observation:
     # TEXT READ for the prompt: entries whose words are not already in CLUES.
     thread: list[str] = field(default_factory=list)
     text_read_prompt: list[str] = field(default_factory=list)
+    facts: bool = False  # RunConfig.facts_not_verdicts
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -241,6 +242,7 @@ class Observation:
             enemy=enemy,
             caps=dict(CAPS),
             plan_obj=plan_obj,
+            facts=world.facts,
         )
 
     def _goal_lines(self) -> list[str]:
@@ -369,7 +371,7 @@ class Observation:
         if trigger not in PLANNER_TRIGGERS:
             raise ValueError(f"unknown planner trigger {trigger!r}")
         blocks = [
-            ("system", planner_system()),
+            ("system", planner_system(self.facts)),
             ("goal", self._goal_lines()),
             ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),
             ("thread", ["== YOUR LAST PLANS ==",

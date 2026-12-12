@@ -94,6 +94,9 @@ class WorldMemory:
         # First-time scenes nobody started (a cutscene), per map: a person
         # talked to before one may have something new to say.
         self.scenes: dict[tuple[int, int], int] = {}
+        # RunConfig.facts_not_verdicts (set by the runner, not saved): a
+        # person is never "done"; talks are told with their step instead.
+        self.facts = False
         # Live NPC objects per map: {map key: {object id: label}}.
         self.npc_ids: dict[tuple[int, int], dict[str, str]] = {}
         # The door the player just came out of: source/dest maps and label.
@@ -396,7 +399,8 @@ class WorldMemory:
     def _norm(text: str) -> str:
         return " ".join((text or "").split()).lower()
 
-    def record_talk(self, state: dict, label: str, text: str) -> None:
+    def record_talk(self, state: dict, label: str, text: str,
+                    step: int | None = None) -> None:
         """Remember one successful talk and compare it with the previous one."""
         key = self.key(state)
         item = self.talks.setdefault(key, {}).setdefault(
@@ -415,6 +419,8 @@ class WorldMemory:
                 item["speaker"] = match.group(1).strip()
         item["snapshot"] = self._snapshot(state)
         item["scene"] = self.scenes.get(key, 0)
+        if step is not None:
+            item["step"] = step
 
     def note_scene(self, key: tuple[int, int]) -> None:
         self.scenes[key] = self.scenes.get(key, 0) + 1
@@ -423,8 +429,17 @@ class WorldMemory:
         """Talked to since the map's last new scene (qwen35_9b_v031_seed3:
         the balls, talked to before Oak's "Go on, choose!", stayed done)."""
         item = self.talks.get(key, {}).get(label) or {}
+        if self.facts:
+            return bool(item.get("count"))
         return bool(item.get("count")) and \
             int(item.get("scene", 0)) == self.scenes.get(key, 0)
+
+    def talked_since(self, key: tuple[int, int], label: str,
+                     step: int) -> bool:
+        """Talked to after ``step`` (talks are credited at the start of the
+        step after they end, so a talk at a target's set step is older)."""
+        item = self.talks.get(key, {}).get(label) or {}
+        return int(item.get("step", -1)) > step
 
     def talk_count(self, key: tuple[int, int], label: str) -> int:
         return int((self.talks.get(key, {}).get(label) or {}).get("count", 0))
@@ -782,7 +797,9 @@ class WorldMemory:
                         "snapshot": str(value.get("snapshot", "")),
                         "nothing_new": bool(value.get("nothing_new", False)),
                         "speaker": str(value.get("speaker", "")),
-                        "scene": int(value.get("scene", 0))}
+                        "scene": int(value.get("scene", 0)),
+                        **({"step": int(value["step"])}
+                           if value.get("step") is not None else {})}
                 for label, value in values.items()}
             for key, values in data.get("talks", {}).items()}
         world.scenes = {cls._key_tuple(key): int(count)
