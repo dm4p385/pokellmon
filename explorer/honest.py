@@ -20,15 +20,25 @@ recorded files (checked in explorer/tests).
 from __future__ import annotations
 
 import json
+import sys
 import time
 
 from . import paths
+
+# The SFT battle pools honest values are computed for. The first two are the
+# original pools; v4 and v5 are added without touching their recorded rows.
+BATTLE_FOLDERS = ("battle_solver", "battle_solver_hard", "battle_solver_v4",
+                  "battle_solver_v5")
+# A label the honest check calls significantly worse and that also loses this
+# much honest win rate is a real mistake (explorer/adapters/audit.py).
+BIG_LOSS = 0.10
 
 
 def honest_jobs() -> list[tuple]:
     """(sid, seed, index, scenario, prefix, stored_label) for every labelled decision."""
     jobs = []
-    for sid, folder in (("sft_battle_solver", "battle_solver"), ("sft_battle_solver_hard", "battle_solver_hard")):
+    for folder in BATTLE_FOLDERS:
+        sid = f"sft_{folder}"
         for path in sorted((paths.STATES / "sft" / folder / "scenarios").glob("*.jsonl")):
             scenario = None
             decisions = []
@@ -102,3 +112,58 @@ def honest_decision(sid: str, seed: int, index: int, scenario: dict, prefix: lis
             "honest_best": jh["best"], "clair1_best": jc["best"],
             "honest_wrong": list((jh.get("wrong") or {}).keys()),
             "secs": round(time.monotonic() - started, 2)}
+
+
+def drop_rows(folders: tuple = BATTLE_FOLDERS, path=None) -> list[list]:
+    """``[folder, seed, index]`` for every label the honest check calls
+    significantly worse and that loses at least ``BIG_LOSS`` honest win rate
+    (the rule ``spike/battle_label_drops.json`` lists). Only precomputed honest
+    values are read; a folder without any yields nothing."""
+    path = path or paths.PRECOMPUTED / "battle_honest.jsonl"
+    if not path.exists():
+        return []
+    rows = []
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        folder = rec["sid"].removeprefix("sft_")
+        if folder not in folders:
+            continue
+        stored, honest = rec["stored"], rec["honest"]
+        if stored == "run":
+            # The honest check scores wins, not survival, so it cannot judge a
+            # run label (Amendment 6 values fleeing by surviving).
+            continue
+        if (stored not in rec["honest_wrong"]
+                or rec["honest_best"] not in honest or stored not in honest):
+            continue
+        regret = ((honest[rec["honest_best"]]["wins"] - honest[stored]["wins"])
+                  / max(1, rec["draws"]))
+        if regret >= BIG_LOSS - 1e-12:
+            rows.append([folder, rec["seed"], rec["index"]])
+    return sorted(rows)
+
+
+def update_drops(path=None,
+                 folders: tuple = ("battle_solver_v4", "battle_solver_v5"),
+                 values=None) -> list[list]:
+    """Append the new folders' drop rows to the drop list, keeping every
+    existing row (so the original pools' results do not change)."""
+    path = path or paths.ROOT / "spike" / "battle_label_drops.json"
+    data = json.loads(path.read_text())
+    existing = {tuple(row) for row in data["rows"]}
+    added = [row for row in drop_rows(folders, path=values)
+             if tuple(row) not in existing]
+    if added:
+        data["rows"] = data["rows"] + added
+        path.write_text(json.dumps(data, indent=2) + "\n")
+    return added
+
+
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else "drops"
+    if command == "update-drops":
+        print(json.dumps(update_drops(), indent=2))
+    else:
+        print(json.dumps(drop_rows(), indent=2))
