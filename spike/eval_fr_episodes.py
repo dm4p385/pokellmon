@@ -49,11 +49,12 @@ from pokellmon.output import (ToolCall, validate_planner_reply)  # noqa: E402
 from pokellmon.runner import Runner, RunConfig  # noqa: E402
 from pokellmon.state import read_state  # noqa: E402
 from eval_decisions import ARMS, ask  # noqa: E402
+import eval_switches  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
-OUT = Path(os.environ.get("FR_EPISODES_OUT",
-                        STATES / "eval" / "fr_episodes"))
+OUT = eval_switches.out_dir(os.environ.get(
+    "FR_EPISODES_OUT", STATES / "eval" / "fr_episodes"))
 OFFSETS = (0, 19, 53, 97)
 VARIANTS = ("plain", "masked")
 MASK_SEED = 1
@@ -110,12 +111,12 @@ def commit() -> str:
 
 
 def config() -> RunConfig:
-    # POKELLMON_TARGET_FIXES=1: RunConfig.target_fixes, as sim_config.
-    return RunConfig(policy_name="llm", max_model_calls=10**9,
-                     max_tokens=10**9, max_seconds=10**6,
-                     store_prompts=False, game_clock="pause", fps=60,
-                     target_fixes=os.environ.get(
-                         "POKELLMON_TARGET_FIXES") == "1")
+    # Every prompt switch from the environment (eval_switches): the same
+    # set the training data and the other evals use.
+    return eval_switches.apply(
+        RunConfig(policy_name="llm", max_model_calls=10**9,
+                  max_tokens=10**9, max_seconds=10**6,
+                  store_prompts=False, game_clock="pause", fps=60))
 
 
 # -- arms ---------------------------------------------------------------------
@@ -378,6 +379,7 @@ def run_episode(job: dict, arm_name: str, decisions: int = DECISIONS,
         "steps": summary["steps"] - first_step,
         "stop_cause": summary["stop_reason"],
         "target_fixes": runner.config.target_fixes,
+        **eval_switches.header(),
         "scored": not error,
         "error": error,
         "commit": runner.harness_commit,
@@ -481,7 +483,10 @@ def report(arms: list[str]) -> None:
     loaded = {}
     for arm in arms:
         episodes = load_episodes(arm)
-        loaded[arm] = episodes
+        switches, kept = eval_switches.dominant(episodes)
+        eval_switches.note_mixed(episodes, switches, f"{arm} episodes")
+        loaded[arm] = kept
+        episodes = kept
         if not episodes:
             print(f"{arm}: no episodes in {OUT / arm}")
             continue
@@ -498,7 +503,8 @@ def report(arms: list[str]) -> None:
         commits = Counter(episode["commit"] for episode in episodes)
         print(f"\n{arm}: {len(scored)} episodes scored"
               f"{f', {len(dropped)} dropped' if dropped else ''}"
-              f"  commit {', '.join(commits)}")
+              f"  commit {', '.join(commits)}"
+              f"  switches {eval_switches.describe(eval_switches.dominant(episodes)[0])}")
         print(f"  new checkpoints  {cell(counts)}")
         print(f"  highest          {cell(highest, 1)}"
               f"  median C{statistics.median(highest):.0f}"
@@ -524,6 +530,10 @@ def report(arms: list[str]) -> None:
     for index, first in enumerate(arms):
         for second in arms[index + 1:]:
             if not loaded.get(first) or not loaded.get(second):
+                continue
+            if not eval_switches.same(loaded[first][0], loaded[second][0]):
+                print(f"\npaired {first} - {second}: skipped, the arms ran "
+                      "with different switches")
                 continue
             print(f"\npaired {first} - {second}: "
                   f"new checkpoints {paired(loaded[first], loaded[second], new_count)}"

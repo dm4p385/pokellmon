@@ -66,14 +66,15 @@ from pokellmon.sim.game import SimEpisodeEnd, SimGame, SimUnsupported  # noqa: E
 from pokellmon.sim.quest import BADGE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.runner import (PLAY_STEPS, SimRunner, SnapshotInBattle,  # noqa: E402
-                                  WorldPlanner, battle_player_name, read_state,
-                                  sim_config)
+                                  WorldPlanner, battle_player_name, read_state)
 from pokellmon.sim.worldgen import generate_world, register, unregister  # noqa: E402
+import eval_switches  # noqa: E402
+from eval_switches import sim_config  # noqa: E402
 from pokellmon.target import target_done  # noqa: E402
 from pokellmon.world import DIRECTION_WORDS  # noqa: E402
 
-OUT = Path(os.environ.get("EXECUTOR_OUT",
-                         ROOT / "states" / "eval" / "executor"))
+OUT = eval_switches.out_dir(os.environ.get(
+    "EXECUTOR_OUT", ROOT / "states" / "eval" / "executor"))
 PROMPTS = OUT / "prompts"
 SNAP = OUT / "snap"
 RESULTS = OUT / "results"
@@ -728,7 +729,8 @@ def build_seed(seed: int, count: int) -> dict:
             "battle_player": episode["battle_player"],
             "selected": len(records),
             "situations": dict(Counter(r["situation"] for r in records)),
-            "candidates": sum(len(r["candidates"]) for r in records)}) + "\n")
+            "candidates": sum(len(r["candidates"]) for r in records),
+            **eval_switches.header()}) + "\n")
     temp.rename(path)
     return {"seed": seed, "stop": episode["stop"], "steps": episode["steps"],
             "turns": len(episode["turns"]), "selected": len(records)}
@@ -766,6 +768,16 @@ def load_prompts(seeds: list[int] | None = None) -> list[dict]:
         if seeds is not None and int(path.stem) not in seeds:
             continue
         rows += prompt_rows(int(path.stem))
+    return rows
+
+
+def prompt_headers() -> list[dict]:
+    """The world line (file header) of every prompt file."""
+    rows = []
+    for path in sorted(PROMPTS.glob("*.jsonl")):
+        for row in map(json.loads, path.read_text().splitlines()):
+            if row.get("kind") == "world":
+                rows.append(row)
     return rows
 
 
@@ -827,7 +839,8 @@ def run(arm: str, samples: int, workers: int) -> None:
         return {"id": record["id"], "arm": arm, "sample": sample,
                 "reply": reply, "error": error,
                 "provider_failed": provider_failed,
-                "seconds": round(time.monotonic() - started, 1)}
+                "seconds": round(time.monotonic() - started, 1),
+                **eval_switches.header()}
 
     by_id = {record["id"]: record for record in prompts}
     with ThreadPoolExecutor(workers) as pool, path.open("a") as handle:
@@ -888,17 +901,30 @@ def line(by_prompt: dict[str, list[float]]) -> str:
 
 
 def report() -> None:
-    prompts = {record["id"]: record for record in load_prompts()}
+    prompt_set, kept = eval_switches.dominant(prompt_headers())
+    eval_switches.note_mixed(prompt_headers(), prompt_set, "prompt files")
+    keep_seeds = {row["seed"] for row in kept}
+    prompts = {record["id"]: record for record in load_prompts()
+               if record["seed"] in keep_seeds}
     if not prompts:
         raise SystemExit("nothing built: run build first")
     print(f"E7 executor prompts: {len(prompts)} from "
           f"{len({record['seed'] for record in prompts.values()})} worlds; "
+          f"switches {eval_switches.describe(prompt_set)}; "
           f"situations {dict(Counter(r['situation'] for r in prompts.values()))}")
     results: dict[str, list[dict]] = defaultdict(list)
+    dropped = 0
     for path in sorted(RESULTS.glob("results_*.jsonl")):
         for row in map(json.loads, path.read_text().splitlines()):
-            if not row.get("provider_failed"):
-                results[row["arm"]].append(row)
+            if row.get("provider_failed"):
+                continue
+            if not eval_switches.same(row, {"switches": prompt_set}):
+                dropped += 1
+                continue
+            results[row["arm"]].append(row)
+    if dropped:
+        print(f"note: {dropped} result rows of another switch set are "
+              f"skipped; reporting {eval_switches.describe(prompt_set)}")
     order = ["random", "scripted", "subq", "qwen", "qwen_think", "deepseek"]
     arms = [arm for arm in order if arm in results] + \
         sorted(arm for arm in results if arm not in order)
