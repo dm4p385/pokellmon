@@ -475,12 +475,15 @@ def battle_bucket_min(rows: list[dict], pool: list[dict],
 def cap_strategic_share(rows: list[dict], share: float | None,
                         minimums: dict[str, int] | None = None,
                         below: float = 25.0) -> tuple[list[dict], dict]:
-    """Drop non-strategic battle rows (plain fight:1 first, then the rest)
-    until strategic rows are at least ``share`` of the battle rows.
+    """Drop non-strategic battle rows until strategic rows are at least
+    ``share`` of the battle rows.
 
-    Rows that fill a ``--battle-bucket-min`` bucket are dropped only when
-    nothing else is left. Row spread is kept: each preference group is cut by
-    an even draw, not from the front.
+    Every action loses the same fraction of its non-strategic rows, so the
+    cut keeps their action mix (``--battle-max-fight1-share`` already caps
+    fight:1; cutting it first would remove every fight:1 label). Rows that
+    fill a ``--battle-bucket-min`` bucket are dropped only when nothing else
+    is left. Row spread is kept: each action group is cut by an even draw,
+    not from the front.
     """
     if share is None or share <= 0:
         return rows, {}
@@ -496,21 +499,25 @@ def cap_strategic_share(rows: list[dict], share: float | None,
 
     keep_others = int(len(strategic) * (1 - share) / share)
     need = len(others) - keep_others
-    groups = [
-        [row for row in others if not protected(row)
-         and (row["extra"].get("action") or "") == "fight:1"],
-        [row for row in others if not protected(row)
-         and (row["extra"].get("action") or "") != "fight:1"],
-        [row for row in others if protected(row)
-         and (row["extra"].get("action") or "") == "fight:1"],
-        [row for row in others if protected(row)
-         and (row["extra"].get("action") or "") != "fight:1"],
-    ]
     dropped: list[dict] = []
-    for group in groups:
-        take = min(need - len(dropped), len(group))
-        if take > 0:
-            dropped += evenly(group, take)
+    for tier in (False, True):
+        pool = [row for row in others if protected(row) == tier]
+        take = min(need - len(dropped), len(pool))
+        if take <= 0:
+            continue
+        by_action: dict[str, list[dict]] = {}
+        for row in pool:
+            by_action.setdefault(row["extra"].get("action") or "", []).append(row)
+        # Largest-remainder shares of ``take``, so the counts add up exactly.
+        exact = {action: take * len(group) / len(pool)
+                 for action, group in by_action.items()}
+        counts = {action: int(value) for action, value in exact.items()}
+        for action in sorted(exact, key=lambda a: (counts[a] - exact[a], a))[
+                :take - sum(counts.values())]:
+            counts[action] += 1
+        for action, group in sorted(by_action.items()):
+            kept = {id(row) for row in evenly(group, len(group) - counts[action])}
+            dropped += [row for row in group if id(row) not in kept]
     drop_ids = {id(row) for row in dropped}
     rows = [row for row in rows if id(row) not in drop_ids]
     return rows, {"strategic": len(strategic),

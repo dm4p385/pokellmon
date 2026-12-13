@@ -275,6 +275,10 @@ def signal_totals(items: list[dict], weights: dict[str, float],
 
 
 def shares(totals: dict[str, float]) -> dict[str, float]:
-    total = sum(totals.values())
+    """Each group's share of all signal. Slices are subsets of a source, so
+    only the sources make up the total (counting slices too undercounted
+    every share)."""
+    total = sum(value for key, value in totals.items()
+                if not key.startswith("slice:"))
     return {key: value / total if total else 0.0
             for key, value in sorted(totals.items())}
