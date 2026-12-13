@@ -13,6 +13,7 @@ is Python `//`.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, field
 
 from ..data import (ABILITY_NAMES, EVOLUTIONS, EXPERIENCE_TABLES,
@@ -113,10 +114,11 @@ class Mon:
     def name(self) -> str:
         return self.nickname or SPECIES[self.species]["name"]
 
-    @property
+    @functools.cached_property
     def ability(self) -> int:
         """CreateBoxMon sets abilityNum = personality & 1 only when the species
-        has a second ability; GetAbilityBySpecies falls back to slot 0."""
+        has a second ability; GetAbilityBySpecies falls back to slot 0.
+        Cached: species and personality never change on a Mon."""
         abilities = SPECIES[self.species]["abilities"]
         if abilities[1] and self.personality & 1:
             return abilities[1]
@@ -146,6 +148,17 @@ _CALC_ORDER = ((1, STAT_ATK), (2, STAT_DEF), (3, STAT_SPEED), (4, STAT_SPATK), (
 
 def calc_stats(species: int, level: int, ivs, evs, personality: int) -> dict[str, int]:
     """pokemon.c CalculateMonStats / CALC_STAT."""
+    return dict(_calc_stats_cached(species, level, tuple(ivs), tuple(evs),
+                                   personality))
+
+
+@functools.cache
+def _calc_stats_cached(species: int, level: int, ivs: tuple, evs: tuple,
+                       personality: int) -> dict[str, int]:
+    return _calc_stats(species, level, ivs, evs, personality)
+
+
+def _calc_stats(species: int, level: int, ivs, evs, personality: int) -> dict[str, int]:
     base = SPECIES[species]["base_stats"]
     if species == SPECIES_SHEDINJA:
         max_hp = 1
@@ -221,7 +234,7 @@ class BattleMon:
         if self.status1 is None:
             self.status1 = self.mon.status
 
-    @property
+    @functools.cached_property
     def types(self) -> tuple[int, int]:
         names = SPECIES[self.mon.species]["battle_types"]
         return TYPE_IDS[names[0]], TYPE_IDS[names[1]]
@@ -352,10 +365,11 @@ def base_damage(attacker: BattleMon, defender: BattleMon, move: int, *, crit: bo
     return damage + 2
 
 
+@functools.cache
 def type_effect_steps(move_type: int, defender_types: tuple[int, int],
-                      foresight: bool = False) -> list[int]:
+                      foresight: bool = False) -> tuple[int, ...]:
     """The multipliers Cmd_typecalc applies, in table order
-    (battle_script_commands.c:1300-1320)."""
+    (battle_script_commands.c:1300-1320). Pure over static data, cached."""
     type1, type2 = defender_types
     steps = []
     index = 0
@@ -370,7 +384,7 @@ def type_effect_steps(move_type: int, defender_types: tuple[int, int],
             if defend == type2 and type1 != type2:
                 steps.append(multiplier)
         index += 1
-    return steps
+    return tuple(steps)
 
 
 # gMoveResultFlags bits (include/constants/battle.h).
@@ -630,6 +644,7 @@ HOLD_EFFECT_TO_TYPE = (
 )
 
 
+@functools.cache
 def hold_effect(item: int) -> tuple[str, int]:
     """(hold effect, parameter) of an item in battle (ItemId_GetHoldEffect)."""
     if item == ITEM_NONE:
@@ -2593,6 +2608,9 @@ class TrainerBattle(Battle):
         moves = mon.moves + [0] * (MAX_MON_MOVES - len(mon.moves))
         pp = mon.pp + [0] * (MAX_MON_MOVES - len(mon.pp))
         scores = [100] * MAX_MON_MOVES
+        self._ai_damage_cache = {}
+        self._ai_effect_cache = {}
+        self._ai_power_damages = None
         simulated = []
         for slot in range(MAX_MON_MOVES):
             if moves[slot] == 0 or pp[slot] == 0:  # CheckMoveLimitations
@@ -2631,48 +2649,58 @@ class TrainerBattle(Battle):
         result = self._ai_result  # funcResult: kept across moves and scripts
         effect = MOVES[considered]["effect"]
 
-        def battler(who: int) -> BattleMon:
-            return a if who == AI_USER else t
-
-        def hp_percent(who: int) -> int:
-            bm = battler(who)
-            return 100 * bm.mon.hp // bm.mon.stats["max_hp"]
-
         while True:
-            op, *args = AI_SCRIPT[pc]
+            entry = AI_SCRIPT[pc]
+            op = entry[0]
             jump = None
             if op == "end":
                 break
             if op == "goto":
-                pc = args[0][1]
+                pc = entry[1][1]
                 continue
             if op == "score":
-                scores[slot] = max(0, _s8(scores[slot] + args[0]))
+                scores[slot] = max(0, _s8(scores[slot] + entry[1]))
             elif op == "if_random_less_than":
-                jump = self.rng.next() % 256 < args[0]
-            elif op in ("if_hp_less_than", "if_hp_more_than", "if_hp_equal", "if_hp_not_equal"):
-                value = hp_percent(args[0])
-                jump = {"if_hp_less_than": value < args[1], "if_hp_more_than": value > args[1],
-                        "if_hp_equal": value == args[1], "if_hp_not_equal": value != args[1]}[op]
+                jump = self.rng.next() % 256 < entry[1]
+            elif op in ("if_hp_less_than", "if_hp_more_than", "if_hp_equal",
+                        "if_hp_not_equal"):
+                bm = a if entry[1] == AI_USER else t
+                value = 100 * bm.mon.hp // bm.mon.stats["max_hp"]
+                target = entry[2]
+                if op == "if_hp_less_than":
+                    jump = value < target
+                elif op == "if_hp_more_than":
+                    jump = value > target
+                elif op == "if_hp_equal":
+                    jump = value == target
+                else:
+                    jump = value != target
             elif op in ("if_status", "if_not_status"):
-                jump = bool(battler(args[0]).status1 & args[1]) == (op == "if_status")
+                bm = a if entry[1] == AI_USER else t
+                jump = bool(bm.status1 & entry[2]) == (op == "if_status")
             elif op in ("if_status2", "if_not_status2"):
-                jump = bool(battler(args[0]).status2 & args[1]) == (op == "if_status2")
+                bm = a if entry[1] == AI_USER else t
+                jump = bool(bm.status2 & entry[2]) == (op == "if_status2")
             elif op in ("if_status3", "if_not_status3"):
                 jump = op == "if_not_status3"  # gStatuses3: nothing ported sets a bit
             elif op in ("if_side_affecting", "if_not_side_affecting"):
                 jump = op == "if_not_side_affecting"  # gSideStatuses: none ported
-            elif op in ("if_less_than", "if_more_than", "if_equal", "if_not_equal", "if_equal_",
-                        "if_not_equal_"):
-                byte = args[0] & 0xFF
-                jump = {"if_less_than": result < byte, "if_more_than": result > byte,
-                        "if_equal": result == byte, "if_equal_": result == byte,
-                        "if_not_equal": result != byte, "if_not_equal_": result != byte}[op]
+            elif op in ("if_less_than", "if_more_than", "if_equal", "if_not_equal",
+                        "if_equal_", "if_not_equal_"):
+                byte = entry[1] & 0xFF
+                if op == "if_less_than":
+                    jump = result < byte
+                elif op == "if_more_than":
+                    jump = result > byte
+                elif op in ("if_equal", "if_equal_"):
+                    jump = result == byte
+                else:
+                    jump = result != byte
             elif op in ("if_move", "if_not_move"):
-                jump = (considered == args[0]) == (op == "if_move")
+                jump = (considered == entry[1]) == (op == "if_move")
             elif op in ("if_in_bytes", "if_not_in_bytes"):
                 found = False
-                for value in args[0]:
+                for value in entry[1]:
                     if value == -1 or value == 0xFF:
                         break
                     if isinstance(value, str):
@@ -2684,28 +2712,46 @@ class TrainerBattle(Battle):
                         break
                 jump = found == (op == "if_in_bytes")
             elif op == "get_type":
-                result = {0: t.types[0], 1: a.types[0], 2: t.types[1], 3: a.types[1],
-                          4: MOVES[considered]["type_id"]}[args[0]]
+                which = entry[1]
+                if which == 0:
+                    result = t.types[0]
+                elif which == 1:
+                    result = a.types[0]
+                elif which == 2:
+                    result = t.types[1]
+                elif which == 3:
+                    result = a.types[1]
+                else:
+                    result = MOVES[considered]["type_id"]
             elif op == "get_how_powerful_move_is":
                 result = self._ai_how_powerful(slot, considered, moves)
             elif op == "get_last_used_move":
-                result = self.last_moves[1 if args[0] == AI_USER else 0]
+                result = self.last_moves[1 if entry[1] == AI_USER else 0]
             elif op == "if_would_go_first":
-                jump = self._strikes_first(1, 0, None, None) == args[0]
+                jump = self._strikes_first(1, 0, None, None) == entry[1]
             elif op == "get_ability":
-                result = self._ai_get_ability(args[0])
+                result = self._ai_get_ability(entry[1])
             elif op == "if_type_effectiveness":
-                damage, _ = type_calc(40, a, t, considered)
-                jump = (AI_EFFECTIVENESS.get(damage, damage) & 0xFF) == args[0]
+                damage = self._ai_effect_cache.get(considered)
+                if damage is None:
+                    damage, _ = type_calc(40, a, t, considered)
+                    self._ai_effect_cache[considered] = damage
+                jump = (AI_EFFECTIVENESS.get(damage, damage) & 0xFF) == entry[1]
             elif op in ("if_effect", "if_not_effect"):
-                jump = (effect == args[0]) == (op == "if_effect")
+                jump = (effect == entry[1]) == (op == "if_effect")
             elif op in ("if_stat_level_less_than", "if_stat_level_more_than",
                         "if_stat_level_equal", "if_stat_level_not_equal"):
-                stage = battler(args[0]).stages[args[1]]
-                jump = {"if_stat_level_less_than": stage < args[2],
-                        "if_stat_level_more_than": stage > args[2],
-                        "if_stat_level_equal": stage == args[2],
-                        "if_stat_level_not_equal": stage != args[2]}[op]
+                bm = a if entry[1] == AI_USER else t
+                stage = bm.stages[entry[2]]
+                target = entry[3]
+                if op == "if_stat_level_less_than":
+                    jump = stage < target
+                elif op == "if_stat_level_more_than":
+                    jump = stage > target
+                elif op == "if_stat_level_equal":
+                    jump = stage == target
+                else:
+                    jump = stage != target
             elif op in ("if_can_faint", "if_cant_faint"):
                 if MOVES[considered]["power"] < 2:
                     jump = False
@@ -2715,8 +2761,8 @@ class TrainerBattle(Battle):
             elif op == "if_has_move_with_effect":
                 # Cmd_if_has_move_with_effect: AI_TARGET always jumps (BUGFIX
                 # off: the loop's result is never looked at).
-                jump = args[0] != AI_USER or any(
-                    m and MOVES[m]["effect"] == args[1] for m in a.mon.moves)
+                jump = entry[1] != AI_USER or any(
+                    m and MOVES[m]["effect"] == entry[2] for m in a.mon.moves)
             elif op in ("if_user_has_no_attacking_moves", "if_user_has_attacking_move"):
                 attacking = any(m and MOVES[m]["power"] != 0 for m in a.mon.moves)
                 jump = attacking == (op == "if_user_has_attacking_move")
@@ -2731,31 +2777,40 @@ class TrainerBattle(Battle):
             if jump is None:
                 pc += 1
             elif jump:
-                pc = args[-1][1]
+                pc = entry[-1][1]
             else:
                 pc += 1
         self._ai_result = result
 
     def _ai_damage(self, move: int, simulated_rng: int) -> int:
         """AI_CalcDmg + TypeCalc, times simulatedRNG / 100, at least 1."""
-        a, t = self.active[1], self.active[0]
-        damage = base_damage(a, t, move, crit=False, badges=self.badges,
-                             mud_sport=any(self.mud_sport), water_sport=any(self.water_sport))
-        damage, _ = type_calc(damage, a, t, move)
-        return max(1, damage * simulated_rng // 100)
+        cache = self._ai_damage_cache
+        key = (move, simulated_rng)
+        hit = cache.get(key)
+        if hit is None:
+            a, t = self.active[1], self.active[0]
+            damage = base_damage(a, t, move, crit=False, badges=self.badges,
+                                 mud_sport=any(self.mud_sport), water_sport=any(self.water_sport))
+            damage, _ = type_calc(damage, a, t, move)
+            hit = max(1, damage * simulated_rng // 100)
+            cache[key] = hit
+        return hit
 
     def _ai_how_powerful(self, slot: int, considered: int, moves: list[int]) -> int:
         """Cmd_get_how_powerful_move_is."""
         if MOVES[considered]["power"] <= 1 or MOVES[considered]["effect"] in DISCOURAGED_POWERFUL_EFFECTS:
             return MOVE_POWER_DISCOURAGED
-        damages = []
-        for checked in range(MAX_MON_MOVES):
-            move = moves[checked]
-            if (move and MOVES[move]["effect"] not in DISCOURAGED_POWERFUL_EFFECTS
-                    and MOVES[move]["power"] > 1):
-                damages.append(self._ai_damage(move, self.ai_simulated_rng[checked]))
-            else:
-                damages.append(0)
+        damages = self._ai_power_damages
+        if damages is None:
+            damages = []
+            for checked in range(MAX_MON_MOVES):
+                move = moves[checked]
+                if (move and MOVES[move]["effect"] not in DISCOURAGED_POWERFUL_EFFECTS
+                        and MOVES[move]["power"] > 1):
+                    damages.append(self._ai_damage(move, self.ai_simulated_rng[checked]))
+                else:
+                    damages.append(0)
+            self._ai_power_damages = damages
         if any(damage > damages[slot] for damage in damages):
             return MOVE_NOT_MOST_POWERFUL
         return MOVE_MOST_POWERFUL

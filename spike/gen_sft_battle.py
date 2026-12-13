@@ -114,7 +114,7 @@ from lookahead import OFFSETS  # noqa: E402
 
 from pokellmon import runner as _harness_runner  # noqa: E402
 from pokellmon.data import ITEMS  # noqa: E402
-from pokellmon.oracle import rule_battle  # noqa: E402
+from pokellmon.oracle import PARTY_LINE, rule_battle  # noqa: E402
 from pokellmon.output import validate_tool_call  # noqa: E402
 from pokellmon.prompts import TOOL_SETS  # noqa: E402
 from pokellmon.sim import battle as sim  # noqa: E402
@@ -523,9 +523,10 @@ class _RuleView:
     situation = "battle_menu"
     tools = TOOL_SETS["battle_menu"]
 
-    def __init__(self, battle) -> None:
+    def __init__(self, battle, active_only: bool = False) -> None:
         self.party = []
-        for mon in battle.party:
+        mons = battle.party[:1] if active_only else battle.party
+        for mon in mons:
             moves = " | ".join(
                 f"{sim.MOVES[move]['name']} {mon.pp[slot]}/"
                 f"{sim.max_pp(mon, slot)}"
@@ -557,7 +558,12 @@ def rule_choice(battle) -> str | None:
         return "keep" if "keep" in choices else choices[0]
     fights = [c for c in choices if c.startswith("fight:")]
     if fights:
-        call = rule_battle(None, _RuleView(battle))
+        view = _RuleView(battle, active_only=True)
+        if not view.party or PARTY_LINE.match(view.party[0]) is None:
+            # The second mon would be first if the first line did not parse;
+            # only then pay for the whole party.
+            view = _RuleView(battle)
+        call = rule_battle(None, view)
         wanted = f"fight:{call.args[0] - 1}" if call is not None else ""
         return wanted if wanted in fights else fights[0]
     if "run" in choices:
