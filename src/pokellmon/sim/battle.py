@@ -2493,6 +2493,27 @@ ABSORBING_ABILITY = {TYPE_IDS["FIRE"]: ABILITY["FLASH_FIRE"], TYPE_IDS["WATER"]:
 TRAINER_MONEY = {"LEADER": 25, "ELITE_FOUR": 25, "PKMN_PROF": 25, "RIVAL_EARLY": 4, "RIVAL_LATE": 9, "CHAMPION": 25, "YOUNGSTER": 4, "BUG_CATCHER": 3, "HIKER": 9, "BIRD_KEEPER": 6, "PICNICKER": 5, "SUPER_NERD": 6, "FISHERMAN": 9, "TEAM_ROCKET": 8, "LASS": 4, "BEAUTY": 18, "BLACK_BELT": 6, "CUE_BALL": 6, "CHANNELER": 8, "ROCKER": 6, "GENTLEMAN": 18, "BURGLAR": 22, "SWIMMER_M": 1, "ENGINEER": 12, "JUGGLER": 10, "SAILOR": 8, "COOLTRAINER": 9, "POKEMANIAC": 12, "TAMER": 10, "CAMPER": 5, "PSYCHIC": 5, "BIKER": 5, "GAMER": 18, "SCIENTIST": 12, "CRUSH_GIRL": 6, "TUBER": 1, "PKMN_BREEDER": 7, "PKMN_RANGER": 9, "AROMA_LADY": 7, "RUIN_MANIAC": 12, "LADY": 50, "PAINTER": 4, "TWINS": 3, "YOUNG_COUPLE": 7, "SIS_AND_BRO": 1, "COOL_COUPLE": 6, "CRUSH_KIN": 6, "SWIMMER_F": 1, "PLAYER": 1}  # noqa: E501 (FireRed classes; the Ruby/Sapphire rows are left out)
 
 
+def _if_effect_jumps(script: dict) -> dict[int, tuple[dict, int]]:
+    """Each `if_effect` pc -> (effect -> branch pc, fallthrough pc) for the run
+    of consecutive `if_effect` commands starting there.  `if_effect` only
+    compares the considered move's effect (no result, RNG or score), so a run
+    is one lookup: the first match in order wins, built back to front so an
+    earlier pc overrides a later one.  Every pc gets a table, as a branch can
+    land inside a run.  AI_CheckBadMove's two runs (109 and 121 commands) were
+    most of the interpreter's work."""
+    jumps: dict[int, tuple[dict, int]] = {}
+    for pc in sorted(script, reverse=True):
+        entry = script[pc]
+        if entry[0] != "if_effect":
+            continue
+        later, fallthrough = jumps.get(pc + 1, ({}, pc + 1))
+        jumps[pc] = ({**later, entry[1]: entry[-1][1]}, fallthrough)
+    return jumps
+
+
+AI_IF_EFFECT_JUMPS = _if_effect_jumps(AI_SCRIPT)
+
+
 def _s8(value: int) -> int:
     value &= 0xFF
     return value - 0x100 if value & 0x80 else value
@@ -2650,6 +2671,10 @@ class TrainerBattle(Battle):
         effect = MOVES[considered]["effect"]
 
         while True:
+            run = AI_IF_EFFECT_JUMPS.get(pc)
+            if run is not None:
+                pc = run[0].get(effect, run[1])
+                continue
             entry = AI_SCRIPT[pc]
             op = entry[0]
             jump = None
