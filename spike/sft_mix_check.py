@@ -271,6 +271,24 @@ def fight1_share_audit(rows: list[dict], limit: float = 0.5) -> list:
     return []
 
 
+def high_hp_caution_audit(rows: list[dict], min_attack: float,
+                          max_item: float) -> list:
+    """Battle rows above half HP that are not an attack, when attacks are
+    under ``min_attack`` or items over ``max_item`` of those rows: a guard
+    against labels that teach the model to heal or flee when it need not."""
+    high = [row for row in rows if row["source"] == "battle"
+            and row["meta"].get("hp_band") == ">50%"]
+    if not high:
+        return []
+    actions = [row["meta"].get("action") or "" for row in high]
+    attack = sum(action.startswith("fight:") for action in actions)
+    item = sum(action.startswith("item:") for action in actions)
+    if attack / len(high) < min_attack or item / len(high) > max_item:
+        return [row for row, action in zip(high, actions)
+                if not action.startswith("fight:")]
+    return []
+
+
 def meta_audit(rows: list[dict]) -> list:
     """Meta rows missing split or source, or disagreeing with their file."""
     bad = []
@@ -390,6 +408,11 @@ def main() -> int:
     parser.add_argument("--battle-max-fight1-share", type=float, default=None,
                         metavar="SHARE",
                         help="also audit fight:1's share of battle rows")
+    parser.add_argument("--battle-high-hp-caution", type=float, nargs=2,
+                        metavar=("MIN_ATTACK", "MAX_ITEM"), default=None,
+                        help="battle rows above half HP: fail when attacks "
+                             "are under MIN_ATTACK or items over MAX_ITEM "
+                             "of them (e.g. 0.6 0.05)")
     parser.add_argument("--battle-strategic-gap", type=float, default=20.0,
                         metavar="PTS",
                         help="win-rate gap that makes a battle row strategic")
@@ -465,6 +488,25 @@ def main() -> int:
         planted(check, "battle_fight1",
                 lambda rs: fight1_share_audit(rs, limit), rows,
                 [bad] * need, say=lambda found: f"{len(found)} fight:1 rows")
+    if args.battle_high_hp_caution:
+        min_attack, max_item = args.battle_high_hp_caution
+        high = [row for row in rows if row["source"] == "battle"
+                and row["meta"].get("hp_band") == ">50%"]
+        items = sum((row["meta"].get("action") or "").startswith("item:")
+                    for row in high)
+        need = max(1, int((max_item * len(high) - items) / (1 - max_item)) + 1)
+        bad = {"source": "battle", "seed": 0, "split": "train",
+               "meta": {"action": "item:POTION", "hp_band": ">50%"}}
+        attack = sum((row["meta"].get("action") or "").startswith("fight:")
+                     for row in high)
+        planted(check, "battle_high_hp",
+                lambda rs: high_hp_caution_audit(rs, min_attack, max_item),
+                rows, [bad] * need,
+                say=lambda found: f"{len(found)} non-attack rows above half "
+                                  f"HP")
+        print(f"{'':16} above half HP: {attack}/{len(high)} attack, "
+              f"{items} item (min attack {min_attack:.0%}, "
+              f"max item {max_item:.0%})")
     if args.battle_val_min is not None:
         val = [row for row in rows
                if row["source"] == "battle" and row["split"] == "val"]

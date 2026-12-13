@@ -190,6 +190,12 @@ SAMPLER_STRATEGIC = 5
 # battles are kept small so the model still sees normal fights.
 V5_BUCKETS = (("low_hp_heal", 25), ("low_hp_run", 20), ("partial_pp", 15),
               ("trainer", 30), ("ordinary", 10))
+# The strategic top-up (seeds 51000-51999) keeps only the three buckets with
+# the best strict-strategic yield in seeds 50000-50999 (per 100 scenarios:
+# trainer 27.6, low_hp_heal 27.3, partial_pp 16.0; ordinary 11.6, low_hp_run
+# 5.6). Seeds outside it keep V5_BUCKETS, so stored scenarios do not change.
+V5_TOPUP_SEEDS = range(51_000, 52_000)
+V5_TOPUP_BUCKETS = (("low_hp_heal", 40), ("trainer", 40), ("partial_pp", 20))
 # The held-out eval seeds, never used for training data.
 EVAL_SEED_RANGES = ((900_000, 900_099), (910_000, 910_499))
 # Invented trainer names (checked against pret's trainers.h): never a real
@@ -343,15 +349,15 @@ def _ordinary_bag(rng: random.Random) -> dict:
     return bag
 
 
-def _v5_bucket(rng: random.Random) -> str:
+def _v5_bucket(rng: random.Random, buckets=V5_BUCKETS) -> str:
     """The bucket of a v5 seed: a fixed share of 100."""
     roll = rng.randrange(100)
     upto = 0
-    for name, share in V5_BUCKETS:
+    for name, share in buckets:
         upto += share
         if roll < upto:
             return name
-    return V5_BUCKETS[-1][0]
+    return buckets[-1][0]
 
 
 def _v5_player(rng: random.Random, create: Rng, *,
@@ -419,7 +425,8 @@ def _v5_scenario(seed: int) -> dict:
     rng = random.Random(f"battle-sft:{seed}")
     create = Rng((seed * 2654435761 + 1) & 0xFFFFFFFF)
     battle_seed = (seed * 1103515245 + 24691) & 0xFFFFFFFF
-    bucket = _v5_bucket(rng)
+    bucket = _v5_bucket(rng, V5_TOPUP_BUCKETS if seed in V5_TOPUP_SEEDS
+                        else V5_BUCKETS)
     if bucket == "low_hp_heal":
         player = _v5_player(rng, create, active_hp=(0.05, 0.25),
                             count=rng.choice((2, 2, 3)), level_range=(5, 8))
