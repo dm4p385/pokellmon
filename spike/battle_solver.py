@@ -124,6 +124,28 @@ def is_win(draw: dict) -> bool:
     return draw["outcome"] in WIN_OUTCOMES
 
 
+def _compensated_sum(values) -> float:
+    """CPython 3.12+'s ``sum`` of floats (bltinmodule.c: Neumaier
+    compensation, the compensation added once at the end), spelled out so a
+    runtime whose ``sum`` adds plainly (PyPy 3.11) gives the same bits."""
+    total = comp = 0.0
+    for value in values:
+        step = total + value
+        if abs(total) >= abs(value):
+            comp += (total - step) + value
+        else:
+            comp += (value - step) + total
+        total = step
+    if comp and math.isfinite(comp):
+        total += comp
+    return total
+
+
+# fought-HP is a rank key (rank_of), so its mean must match across runtimes.
+_float_sum = (sum if sys.implementation.name == "cpython"
+              and sys.version_info >= (3, 12) else _compensated_sum)
+
+
 def draw_stats(taken: list[dict]) -> dict:
     """One action's draws: wins, losses, runs, errors, fought-HP and turns on
     won draws, items used per draw and per win."""
@@ -134,7 +156,7 @@ def draw_stats(taken: list[dict]) -> dict:
             "runs": len(taken) - len(won)
             - sum(draw["outcome"] == "lost" for draw in taken) - errors,
             "errors": errors,
-            "hp": (sum(draw["fought_hp"] for draw in won) / len(won)
+            "hp": (_float_sum(draw["fought_hp"] for draw in won) / len(won)
                    if won else 0.0),
             "turns": (sum(draw["turns"] for draw in won) / len(won)
                       if won else 0.0),

@@ -2111,8 +2111,8 @@ def report_solver() -> None:
           f"({mix.get('item', 0) / max(1, total):.0%}) vs key v2 "
           f"{key_items}/{key_total} ({key_items / max(1, key_total):.0%}) "
           f"[{KEY_SCENARIOS}]")
-    print(f"per decision: {_spread([d.get('seconds') or 0.0
-                                   for d in decisions])}")
+    spread = _spread([d.get('seconds') or 0.0 for d in decisions])
+    print(f"per decision: {spread}")
     print(f"per battle:   {_spread([b.get('seconds') or 0.0 for b in battles])}")
     solver_seconds = sum(b.get("solver_seconds") or 0 for b in battles)
     wall = sum(b.get("seconds") or 0 for b in battles)
