@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -99,12 +100,16 @@ def _worker(args) -> int:
 
 # -- driver ------------------------------------------------------------------
 
-def _run_side(script: Path, decisions: Path, results: Path, cwd: Path):
+def _run_side(script: Path, decisions: Path, results: Path, cwd: Path,
+              python: str = sys.executable, pythonpath: str | None = None):
+    env = dict(os.environ)
+    if pythonpath:
+        env["PYTHONPATH"] = pythonpath
     return subprocess.Popen(
-        [sys.executable, str(script), "--worker",
+        [python, str(script), "--worker",
          "--decisions", str(decisions), "--results", str(results)],
         cwd=str(cwd), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        text=True)
+        text=True, env=env)
 
 
 def _load_results(path: Path) -> dict:
@@ -127,6 +132,11 @@ def main(argv=None) -> int:
     parser.add_argument("--states", default=str(ROOT / "states" / "sft"))
     parser.add_argument("--keep", action="store_true",
                         help="keep the temporary baseline tree")
+    parser.add_argument("--current-python", default=None,
+                        help="interpreter for the current side (e.g. PyPy); "
+                             "the baseline side always runs this one")
+    parser.add_argument("--current-pythonpath", default=None,
+                        help="PYTHONPATH for the current side only")
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--decisions")
     parser.add_argument("--results")
@@ -165,7 +175,9 @@ def main(argv=None) -> int:
         new_results = work / "new.jsonl"
         started = time.perf_counter()
         old = _run_side(script, decisions, old_results, baseline)
-        new = _run_side(Path(__file__), decisions, new_results, ROOT)
+        new = _run_side(Path(__file__), decisions, new_results, ROOT,
+                        args.current_python or sys.executable,
+                        args.current_pythonpath)
         old_err = old.communicate()[1]
         new_err = new.communicate()[1]
         wall = time.perf_counter() - started
