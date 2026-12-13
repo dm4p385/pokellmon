@@ -64,7 +64,8 @@ def any_switch_on(settings: dict[str, bool]) -> bool:
 
 PARTY_LINE = re.compile(r"^Party:(.*)$", re.M)
 HP_VALUE = re.compile(r"HP\s+(\d+)\s*/\s*(\d+)")
-PP_VALUE = re.compile(r"(\d+)\s*/\s*(\d+)\s*$")
+# "TACKLE 35/35", or "TACKLE 35/35 NORMAL" with the move-type switch on.
+PP_VALUE = re.compile(r"(\d+)\s*/\s*(\d+)(?:\s+[A-Z?]+)?\s*$")
 
 
 def party_line(prompt: str) -> str:
