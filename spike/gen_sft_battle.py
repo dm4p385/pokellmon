@@ -45,6 +45,15 @@ the key's. ``SOLVER_DRAWS`` (200) and ``SOLVER_DEPTH`` (2) are the solver
 settings; a battle over ``SOLVER_TIME_CAP`` seconds is stopped between
 decisions and counted as skipped.
 
+Sampler v5 (``V5_SEEDS``, 50000-899999) draws fixed buckets so the solver
+sees strategic situations: a low-HP active mon with a healing item, a low-HP
+wild battle with no item and a foe at or above the player's level (the run
+case), a partly exhausted moveset, a trainer battle with a switch option, and
+the ordinary sampler. Each v5 battle line's scenario records its ``bucket``
+and the ``switches`` the run used; run it with ``POKELLMON_SHOW_STATUS=1``,
+``POKELLMON_SHOW_MOVE_TYPES=1`` and ``POKELLMON_RUN_LABELS=1`` for the prompt
+and label set the SFT model is trained on. Older seeds rebuild byte for byte.
+
 ``export-solver`` also derives, at export time only, whether a decision is
 ``strategic`` (a non-run action is wrong), ``run_only`` (only run is wrong)
 and ``hp_only_pick`` (the label is not provably ahead on wins), and writes
@@ -87,6 +96,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import functools
 import json
+import math
 import os
 import random
 import statistics
@@ -162,6 +172,26 @@ RUN_LABELS = os.environ.get("POKELLMON_RUN_LABELS") == "1"
 # Same for POKELLMON_SHOW_MOVE_TYPES=1 (RunConfig.show_move_types): the FIGHT
 # menu's move types on the party lines.
 SHOW_MOVE_TYPES = os.environ.get("POKELLMON_SHOW_MOVE_TYPES") == "1"
+# -- scenario sampler versions ---------------------------------------------
+#
+# Sampler v5 (seeds 50000-899999, below the held-out eval seeds at 900000+)
+# draws a fixed share of each scenario bucket, so the solver sees the
+# situations where its label is strategic: a low-HP active mon with a healing
+# item, a low-HP wild battle with no item and a foe at or above the player's
+# level (the run case), a partly exhausted moveset, a trainer battle with a
+# switch option, and the ordinary sampler. Seeds below 50000 and the eval
+# seeds rebuild exactly as before.
+V5_SEEDS = range(50_000, 900_000)
+SAMPLER_ORDINARY = 4
+SAMPLER_STRATEGIC = 5
+# Fixed share of seeds per bucket, in order; the shares sum to 100. Trainer
+# battles have the best strict-strategic yield (a switch or a move beats
+# fight:1 by 20+ points), low-HP item and partial-PP states the next; ordinary
+# battles are kept small so the model still sees normal fights.
+V5_BUCKETS = (("low_hp_heal", 25), ("low_hp_run", 20), ("partial_pp", 15),
+              ("trainer", 30), ("ordinary", 10))
+# The held-out eval seeds, never used for training data.
+EVAL_SEED_RANGES = ((900_000, 900_099), (910_000, 910_499))
 # Invented trainer names (checked against pret's trainers.h): never a real
 # character's, so no real name reaches a prompt.
 TRAINER_NAMES = ("VELA", "ODA", "KITO", "MERA")
@@ -216,6 +246,21 @@ def _weaken(rng: random.Random, mon, *, full=False) -> None:
         mon.status = START_STATUSES[rng.choice(sorted(START_STATUSES))]
 
 
+def sampler_version(seed: int) -> int:
+    """The sampler a seed uses: v5 in 50000-899999, else the original."""
+    return SAMPLER_STRATEGIC if seed in V5_SEEDS else SAMPLER_ORDINARY
+
+
+def assert_not_eval_seeds(seeds: list[int]) -> list[int]:
+    """``seeds`` unchanged, or ValueError if one is a held-out eval seed."""
+    held = [seed for seed in seeds
+            if any(low <= seed <= high for low, high in EVAL_SEED_RANGES)]
+    if held:
+        raise ValueError(f"seeds {held[:5]}... are held out for evaluation "
+                         f"({EVAL_SEED_RANGES})")
+    return seeds
+
+
 def make_scenario(seed: int) -> dict:
     """One battle scenario, reproducible from ``seed`` alone.
 
@@ -223,10 +268,25 @@ def make_scenario(seed: int) -> dict:
     held out), levels stay at or below ``WORLD_MAX_LEVEL``, and the mons are
     created by the simulator's own CreateMon (``create_mon`` / ``make_wild``)
     so moves, IVs and abilities are what the game would give them.
+
+    Seeds in ``V5_SEEDS`` use sampler v5's buckets; every other seed uses the
+    original sampler, byte for byte.
     """
+    if sampler_version(seed) == SAMPLER_STRATEGIC:
+        return _v5_scenario(seed)
+    return _ordinary_scenario(seed)
+
+
+def _ordinary_scenario(seed: int) -> dict:
     rng = random.Random(f"battle-sft:{seed}")
     create = Rng((seed * 2654435761 + 1) & 0xFFFFFFFF)
     battle_seed = (seed * 1103515245 + 24691) & 0xFFFFFFFF
+    return _ordinary_body(seed, rng, create, battle_seed)
+
+
+def _ordinary_body(seed: int, rng: random.Random, create: Rng,
+                   battle_seed: int) -> dict:
+    """The original sampler's scenario, from the rng state it is given."""
     trainer = rng.random() < 0.5
     player = []
     for _ in range(rng.choice((1, 2, 2, 3))):
@@ -255,6 +315,150 @@ def make_scenario(seed: int) -> dict:
     return {"seed": seed, "trainer": trainer, "player": player,
             "enemy": enemy, "bag": bag, "battle_seed": battle_seed,
             "trainer_name": rng.choice(TRAINER_NAMES)}
+
+
+def _switches() -> dict:
+    """The prompt and label switches a run used, recorded in the scenario."""
+    return {"show_status": SHOW_STATUS, "show_move_types": SHOW_MOVE_TYPES,
+            "run_labels": RUN_LABELS}
+
+
+def _heal_bag(rng: random.Random) -> dict:
+    """A bag with a healing item guaranteed (POTION, maybe SUPER POTION)."""
+    bag = {next(k for k, name in ITEMS.items() if name == "POTION"):
+           rng.randint(1, 2)}
+    if rng.random() < 0.4:
+        bag[next(k for k, name in ITEMS.items() if name == "SUPER POTION")] = 1
+    return bag
+
+
+def _ordinary_bag(rng: random.Random) -> dict:
+    """The original bag: a potion 70% of the time, a super potion 30%."""
+    bag = {}
+    if rng.random() < 0.7:
+        bag[next(k for k, name in ITEMS.items() if name == "POTION")] = \
+            rng.randint(1, 2)
+    if rng.random() < 0.3:
+        bag[next(k for k, name in ITEMS.items() if name == "SUPER POTION")] = 1
+    return bag
+
+
+def _v5_bucket(rng: random.Random) -> str:
+    """The bucket of a v5 seed: a fixed share of 100."""
+    roll = rng.randrange(100)
+    upto = 0
+    for name, share in V5_BUCKETS:
+        upto += share
+        if roll < upto:
+            return name
+    return V5_BUCKETS[-1][0]
+
+
+def _v5_player(rng: random.Random, create: Rng, *,
+               active_hp: tuple | None = None, zero_pp: int = 0,
+               count: int | None = None,
+               level_range: tuple = (3, 8)) -> list[dict]:
+    """The player party; the active mon's HP fraction (a (low, high) bound) and
+    zero-PP moves are set after the usual weakening (at least one usable move
+    always remains)."""
+    party = []
+    for index in range(count if count is not None
+                      else rng.choice((1, 2, 2, 3))):
+        mon = sim.create_mon(rng.choice(PLAYER_SPECIES),
+                             rng.randint(*level_range), create)
+        if index == 0 and zero_pp:
+            # A mon with one move cannot lose PP and still act: redraw one
+            # with at least two (level 5+ usually has them).
+            for _ in range(8):
+                if sum(pp > 0 for pp in mon.pp) >= 2:
+                    break
+                mon = sim.create_mon(rng.choice(PLAYER_SPECIES),
+                                     rng.randint(*level_range), create)
+        _weaken(rng, mon)
+        if index == 0 and active_hp is not None:
+            low, high = active_hp
+            most = mon.stats["max_hp"]
+            fraction = rng.uniform(low, high)
+            mon.hp = max(max(1, math.ceil(most * low)),
+                         min(max(1, int(most * high)),
+                             math.ceil(most * fraction)))
+        if index == 0 and zero_pp:
+            slots = [slot for slot, pp in enumerate(mon.pp) if pp > 0]
+            rng.shuffle(slots)
+            for slot in slots[:min(zero_pp, len(slots) - 1)]:
+                mon.pp[slot] = 0
+        party.append(mon_spec(mon))
+    return party
+
+
+def _v5_enemy(rng: random.Random, create: Rng, trainer: bool, *,
+              least: int = 1, level_range: tuple | None = None,
+              full_hp: bool = False) -> list[dict]:
+    """The enemy party; ``level_range`` overrides the level and ``full_hp``
+    leaves the foe at full HP (a threat, not another weakened mon)."""
+    def make(mon):
+        _weaken(rng, mon, full=full_hp)
+        return mon_spec(mon)
+
+    enemy = []
+    if trainer:
+        counts = [n for n in (1, 2, 2, 3) if n >= least]
+        for _ in range(rng.choice(counts)):
+            enemy.append(make(sim.create_mon(
+                rng.choice(ENEMY_SPECIES),
+                rng.randint(*(level_range or (3, 8))), create, trainer=True)))
+    else:
+        enemy.append(make(sim.make_wild(
+            rng.choice(ENEMY_SPECIES),
+            rng.randint(*(level_range or (2, 7))), create)))
+    return enemy
+
+
+def _v5_scenario(seed: int) -> dict:
+    """One scenario from sampler v5's bucket for ``seed``."""
+    rng = random.Random(f"battle-sft:{seed}")
+    create = Rng((seed * 2654435761 + 1) & 0xFFFFFFFF)
+    battle_seed = (seed * 1103515245 + 24691) & 0xFFFFFFFF
+    bucket = _v5_bucket(rng)
+    if bucket == "low_hp_heal":
+        player = _v5_player(rng, create, active_hp=(0.05, 0.25),
+                            count=rng.choice((2, 2, 3)), level_range=(5, 8))
+        trainer = rng.random() < 0.4
+        enemy = _v5_enemy(rng, create, trainer, full_hp=True,
+                          level_range=(max(5, player[0]["level"]), 8))
+        bag = _heal_bag(rng)
+    elif bucket == "low_hp_run":
+        player = _v5_player(rng, create, active_hp=(0.05, 0.30),
+                            level_range=(4, 8))
+        trainer = False
+        enemy = _v5_enemy(rng, create, False, full_hp=True,
+                          level_range=(player[0]["level"], 8))
+        bag = {}
+    elif bucket == "partial_pp":
+        player = _v5_player(rng, create, zero_pp=rng.randint(1, 2),
+                            level_range=(5, 8))
+        trainer = rng.random() < 0.5
+        enemy = _v5_enemy(rng, create, trainer, full_hp=True,
+                          level_range=(max(5, player[0]["level"]), 8))
+        bag = _ordinary_bag(rng)
+    elif bucket == "trainer":
+        player = _v5_player(rng, create, count=rng.choice((2, 2, 3)),
+                            level_range=(5, 8))
+        trainer = True
+        enemy = _v5_enemy(rng, create, True, least=2, full_hp=True,
+                          level_range=(max(5, player[0]["level"]), 8))
+        bag = _ordinary_bag(rng)
+    else:
+        scenario = _ordinary_body(seed, rng, create, battle_seed)
+        scenario.update({"sampler": SAMPLER_STRATEGIC, "bucket": bucket,
+                         "switches": _switches()})
+        return scenario
+    scenario = {"seed": seed, "trainer": trainer, "player": player,
+                "enemy": enemy, "bag": bag, "battle_seed": battle_seed,
+                "trainer_name": rng.choice(TRAINER_NAMES)}
+    scenario.update({"sampler": SAMPLER_STRATEGIC, "bucket": bucket,
+                     "switches": _switches()})
+    return scenario
 
 
 def build_battle(scenario: dict):
@@ -1645,7 +1849,7 @@ def parse_seeds(text: str) -> list[int]:
     for part in text.split(","):
         low, _, high = part.partition("-")
         seeds += list(range(int(low), int(high or low) + 1))
-    return training_seeds(seeds)
+    return training_seeds(assert_not_eval_seeds(seeds))
 
 
 # -- the key's report ------------------------------------------------------
