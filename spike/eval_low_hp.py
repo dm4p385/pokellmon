@@ -268,7 +268,7 @@ def run(arm: str, samples: int = 1) -> None:
                 reply = random_reply(row)
             else:
                 try:
-                    reply, error = ask(arm, row["prompt"], "planner")
+                    reply = ask(arm, row["prompt"], "planner")
                 except Exception as exc:  # noqa: BLE001 - recorded
                     reply, error = "", f"{type(exc).__name__}: {exc}"
             result = {"kind": "reply", "seed": row["seed"],
