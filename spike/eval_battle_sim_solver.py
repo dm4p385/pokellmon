@@ -68,6 +68,18 @@ def wasted_item(action: str | None, scores: dict) -> bool:
                if not name.startswith("item:"))
 
 
+def over_cautious(action: str | None, row: dict) -> bool:
+    """A reply is over-cautious when the reply's action is an offered action
+    that does not start with ``fight:`` (so ``item:...``, ``switch:...`` or
+    ``run``), the solver's ``row["best"]`` starts with ``fight:``, and the
+    reply's action is in ``row["wrong"]`` (the solver's significantly-worse
+    list)."""
+    if action is None or action.startswith("fight:") \
+            or action not in row["actions"]:
+        return False
+    return row["best"].startswith("fight:") and action in row["wrong"]
+
+
 def rescore(action: str | None, point: dict, wrong: list[str]) -> bool:
     """A reply is correct under a key when it is an offered action and not
     one of the key's wrong actions (eval_battle_sim.is_correct)."""
@@ -363,11 +375,26 @@ def item_waste(ids: list[str], rows_by_id: dict, replies: dict,
     return wasted, items
 
 
+def caution_count(ids: list[str], rows_by_id: dict, replies: dict,
+                  arm: str) -> tuple[int, int]:
+    """(over-cautious, cautious) replies of one arm on these states, solver
+    key; a cautious reply picks a non-fight action."""
+    over = cautious = 0
+    for state in ids:
+        for reply in replies.get(arm, {}).get(state) or []:
+            action = reply_action(reply["reply"], rows_by_id[state]["point"])
+            if action is not None and not action.startswith("fight:"):
+                cautious += 1
+                over += over_cautious(action, rows_by_id[state]["row"])
+    return over, cautious
+
+
 def print_hard_table(title: str, subset: list[dict], original: dict,
                      replies: dict) -> None:
     """One arm per line on the hard subset: the solver score with its CI,
     the paired differences against fight(1) and rule_battle with their CIs,
-    and the arm's wasted items."""
+    the arm's wasted items, and its over-cautious picks among the cautious
+    replies."""
     print(f"\n{title} (n={len(subset)})")
     if not subset:
         print("  no states")
@@ -379,7 +406,7 @@ def print_hard_table(title: str, subset: list[dict], original: dict,
     order += sorted(arm for arm in scores if arm not in order)
     print(f"{'arm':20} {'n':>4} {'score':>7} {'95% CI':>16} "
           f"{'vs fight(1)':>11} {'95% CI':>16} {'vs rule':>8} {'95% CI':>16} "
-          f"{'items':>7}")
+          f"{'items':>7} {'cautious':>9}")
     for arm in order:
         by_id = scores.get(arm, {})
         ids = [state for state in by_id if state in scores["fight(1)"]
@@ -394,15 +421,18 @@ def print_hard_table(title: str, subset: list[dict], original: dict,
         if arm in replies:
             wasted, items = item_waste(ids, rows_by_id, replies, arm)
             items_text = f"{wasted}/{items}"
+            over, cautious = caution_count(ids, rows_by_id, replies, arm)
+            caution_text = f"{over}/{cautious}"
         else:
             items_text = "-"
+            caution_text = "-"
         print(f"{arm:20} {len(ids):4} {fight['mean']:7.1%} "
               f"[{fight['lo']:6.1%}, {fight['hi']:6.1%}] "
               f"{fight['diff']:+11.1%} "
               f"[{fight['diff_lo']:+6.1%}, {fight['diff_hi']:+6.1%}] "
               f"{rule['diff']:+8.1%} "
               f"[{rule['diff_lo']:+6.1%}, {rule['diff_hi']:+6.1%}] "
-              f"{items_text:>7}")
+              f"{items_text:>7} {caution_text:>9}")
 
 
 def report() -> None:
@@ -461,9 +491,20 @@ def check() -> None:
     assert rescore("fight:1", point, ["run"])
     assert not rescore("run", point, ["run"])
     assert not rescore("switch:2", point, [])
+    row = {"actions": ["fight:1", "fight:2", "item:POTION", "switch:2", "run"],
+           "best": "fight:1", "wrong": ["fight:2", "item:POTION", "run"]}
+    assert over_cautious("item:POTION", row)
+    assert over_cautious("run", row)
+    assert over_cautious("item:POTION", dict(row, best="switch:2")) is False
+    assert over_cautious("item:POTION", dict(row, wrong=["run"])) is False
+    assert over_cautious("fight:2", row) is False
+    assert over_cautious(None, row) is False
     print("ok wasted item: an item with no win-rate edge is wasted")
     print("ok wasted item: a strictly better item is kept")
     print("ok rescore: offered and not wrong")
+    print("ok over-cautious: a wrong non-fight pick when fighting is best")
+    print("ok over-cautious: not when best is not a fight, the pick is not "
+          "wrong, the pick is a fight, or there is no pick")
 
 
 if __name__ == "__main__":
