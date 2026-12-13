@@ -349,6 +349,10 @@ def check() -> None:
     assert result["grass_bad"] and not result["success"], result
     result = score(row, 'set_target("N1")')
     assert result["success"], result
+    row["labels"].append({"label": "S1", "kind": "sign", "text": "",
+                          "heal": False, "grass": False})
+    result = score(row, 'set_target("S1")')
+    assert result["valid_target"] and not result["success"], result
     neutral = {"label": "S1", "kind": "sign", "text": "", "heal": False,
                "grass": False}
     row["labels"].append(neutral)
