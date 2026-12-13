@@ -81,7 +81,7 @@ def label_check() -> None:
             if error is not None:
                 problems.append(f"{where}: label rejected: {error}")
                 continue
-            if gen.label_action(record["label"]) != record["action"]:
+            if not gen.labels_match(record["action"], record["label"]):
                 problems.append(f"{where}: label reads back as "
                                 f"{gen.label_action(record['label'])}")
             if record["action"] != solver["label_best"]:

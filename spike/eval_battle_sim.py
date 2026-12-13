@@ -545,7 +545,13 @@ def reply_action(reply: str, point: dict) -> str | None:
         return "run" if "run" in offered else None
     if call.name in ("fight", "switch"):
         action = f"{call.name}:{call.args[0]}"
-        return action if action in offered else None
+        if action in offered:
+            return action
+        # Every move out of PP: the only fight action is Struggle, and any
+        # valid slot in the FIGHT menu means it (the list is never opened).
+        if call.name == "fight" and "fight:struggle" in offered:
+            return "fight:struggle"
+        return None
     name = str(call.args[0]).upper()
     target = call.args[1] if len(call.args) > 1 else "active"
     if target == "active":

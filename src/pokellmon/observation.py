@@ -167,6 +167,7 @@ class Observation:
     facts: bool = False  # RunConfig.facts_not_verdicts
     show_status: bool = False  # RunConfig.show_status
     field_items: bool = False  # RunConfig.field_items
+    show_move_types: bool = False  # RunConfig.show_move_types
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -185,7 +186,8 @@ class Observation:
                    history: list[str] | None = None,
                    loop_line: str = "", trail: str = "",
                    show_status: bool = False,
-                   field_items: bool = False) -> "Observation":
+                   field_items: bool = False,
+                   show_move_types: bool = False) -> "Observation":
         situation = state["situation"]
         # The party screen's tools are for the in-battle screen; the field
         # party menu (opened from the start menu) keeps none.
@@ -202,6 +204,8 @@ class Observation:
         for index, mon in enumerate(state["party"]):
             moves = " | ".join(
                 f"{move['name']} {move['pp']}/{move['max_pp']}"
+                + (f" {move['type']}" if show_move_types
+                   and move.get("type") else "")
                 for move in mon["moves"])
             line = (f"{mon_label(mon)} Lv{mon['level']} "
                     f"HP {mon['hp']}/{mon['max_hp']}")

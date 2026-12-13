@@ -178,6 +178,9 @@ class RunConfig:
     # set_target, and the runner uses the item on the field right after the
     # planner call. Off: the line is ordinary prose and nothing changes.
     field_items: bool = False
+    # Show each move's type after its PP on the party lines, as the game's
+    # FIGHT menu does. Off: the old prompts byte for byte.
+    show_move_types: bool = False
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -1877,7 +1880,8 @@ class Runner:
             history=self.target_history.lines(),
             loop_line=self._loop_line(),
             show_status=self.config.show_status,
-            field_items=self.config.field_items)
+            field_items=self.config.field_items,
+            show_move_types=self.config.show_move_types)
         if self.config.harness_walks and obs.situation == "free":
             obs.tools = []
         if obs.situation == "intro_menu":

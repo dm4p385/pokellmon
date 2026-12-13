@@ -284,6 +284,8 @@ def main() -> None:
                         help="RunConfig.show_status")
     parser.add_argument("--field-items", action="store_true",
                         help="RunConfig.field_items (use_item planner line)")
+    parser.add_argument("--show-move-types", action="store_true",
+                        help="RunConfig.show_move_types")
     parser.add_argument("--opencode", action="store_true",
                         help="--model is an opencode model, e.g. "
                              "opencode-go/deepseek-v4.1-flash")
@@ -343,7 +345,8 @@ def main() -> None:
         target_fixes=args.target_fixes,
         facts_not_verdicts=args.facts_not_verdicts,
         show_status=args.show_status,
-        field_items=args.field_items)
+        field_items=args.field_items,
+        show_move_types=args.show_move_types)
     runner = Runner(emu, policy, config, log_path=log_path,
                     manifest_path=manifest_path, live=live)
     if args.resume:

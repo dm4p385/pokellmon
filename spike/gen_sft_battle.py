@@ -159,6 +159,9 @@ SHOW_STATUS = os.environ.get("POKELLMON_SHOW_STATUS") == "1"
 # (solver_verdict). Off by default, so existing pools and E1/E2 keys are
 # unchanged.
 RUN_LABELS = os.environ.get("POKELLMON_RUN_LABELS") == "1"
+# Same for POKELLMON_SHOW_MOVE_TYPES=1 (RunConfig.show_move_types): the FIGHT
+# menu's move types on the party lines.
+SHOW_MOVE_TYPES = os.environ.get("POKELLMON_SHOW_MOVE_TYPES") == "1"
 # Invented trainer names (checked against pret's trainers.h): never a real
 # character's, so no real name reaches a prompt.
 TRAINER_NAMES = ("VELA", "ODA", "KITO", "MERA")
@@ -283,10 +286,12 @@ def action_id(choice: str) -> str:
     return choice
 
 
-def teacher_action(reply: str, situation: str,
-                    active_index: int) -> str | None:
+def teacher_action(reply: str, situation: str, active_index: int,
+                   offered: list[str] = ()) -> str | None:
     """The action id of a reply under the live executor's own rule (eval v2's
-    ``action_of``, keeping the item's target as the key names it)."""
+    ``action_of``, keeping the item's target as the key names it). When every
+    move is out of PP the menu offers only Struggle, so any fight slot the
+    reply names is Struggle."""
     call, error = validate_tool_call(
         strip_thinking(reply), situation=situation,
         offered=TOOL_SETS[situation])
@@ -301,7 +306,11 @@ def teacher_action(reply: str, situation: str,
         name = str(call.args[0]).upper()
         return f"item:{name}" + ("" if index == active_index
                                  else f":{index}")
-    return f"{call.name}:{call.args[0]}"
+    action = f"{call.name}:{call.args[0]}"
+    if (action not in offered and call.name == "fight"
+            and "fight:struggle" in offered):
+        return "fight:struggle"
+    return action
 
 
 class _RuleView:
@@ -714,7 +723,9 @@ def render_action(action: str) -> str:
     ``run`` -> run()."""
     kind, _, rest = action.partition(":")
     if kind == "fight":
-        return f"fight({rest})"
+        # Struggle has no slot of its own; the FIGHT menu uses the first move
+        # box (the game never opens the list when every move is out of PP).
+        return f"fight({1 if rest == 'struggle' else rest})"
     if kind == "switch":
         return f"switch({rest})"
     if kind == "item":
@@ -744,6 +755,16 @@ def label_action(label: str) -> str | None:
     return None
 
 
+def labels_match(action: str, label: str) -> bool:
+    """Whether ``label`` reads back to ``action``. A Struggle action is
+    labelled ``fight(1)``, which reads back as ``fight:1``: when every move is
+    out of PP any valid slot means Struggle."""
+    read = label_action(label)
+    if read == action:
+        return True
+    return action == "fight:struggle" and bool(read) and read.startswith("fight:")
+
+
 def checked_label(action: str, situation: str) -> str:
     """The action as a tool call, validated by the live executor's own rule
     and read back to the same action id (the key's item target is the 1-based
@@ -753,7 +774,7 @@ def checked_label(action: str, situation: str) -> str:
                                   offered=TOOL_SETS[situation])
     if error is not None:
         raise RuntimeError(f"label {label!r} is not accepted: {error}")
-    if label_action(label) != action:
+    if not labels_match(action, label):
         raise RuntimeError(f"label {label!r} reads back as "
                            f"{label_action(label)}, not {action}")
     return label
@@ -808,12 +829,17 @@ def new_game(scenario: dict, world) -> SimGame:
 
 
 def open_runner(scenario: dict, world, max_turns: int = MAX_TURNS,
-                battle_stall: bool = True) -> tuple[SimRunner, SimGame]:
-    """A SimRunner on the scenario's battle, at its first prompt."""
+                battle_stall: bool = True,
+                show_status: bool | None = None,
+                show_move_types: bool | None = None) -> tuple[SimRunner, SimGame]:
+    """A SimRunner on the scenario's battle, at its first prompt. The prompt
+    switches default to the env-driven module constants."""
     game = new_game(scenario, world)
     config = sim_config(max_turns)
     config.battle_stall = battle_stall
-    config.show_status = SHOW_STATUS
+    config.show_status = SHOW_STATUS if show_status is None else show_status
+    config.show_move_types = (SHOW_MOVE_TYPES if show_move_types is None
+                              else show_move_types)
     sim_runner = SimRunner(game, policy=BridgePolicy(), config=config)
     sim_runner.start()
     # Mid-run: the battle is already under way, so the start and no-target
@@ -1020,8 +1046,8 @@ def decision(scenario: dict, index: int, prompt: str, situation: str,
     else:
         record["acceptable"] = []
     raw, errors, resamples, hits = ask_teacher(prompt, call)
-    action = (teacher_action(raw, situation, game.battle.active_index[0])
-              if raw else None)
+    action = (teacher_action(raw, situation, game.battle.active_index[0],
+                             live) if raw else None)
     record.update(
         raw=raw, action=action, active_index=game.battle.active_index[0],
         valid=action is not None and action in live,
