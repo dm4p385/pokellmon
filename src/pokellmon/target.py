@@ -292,7 +292,9 @@ def checklist_lines(state: dict, world) -> list[str]:
             count = world.read_count(state, label)
             text = f"{label}  sign     {pos}"
             if count:
-                text += f"   read {count}x · done"
+                # Facts, not verdicts: how often, not "done".
+                text += (f"   read {count}x" if world.facts
+                         else f"   read {count}x · done")
             lines.append(text)
         elif kind == "door":
             text = f"{label}  door     {pos}"

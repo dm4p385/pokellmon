@@ -179,12 +179,18 @@ def executor_system(tools: list[str],
 
 
 DONE_RULE = " Never re-target a point marked done."
+# Only with RunConfig.facts_not_verdicts: nothing is marked done, so the
+# wording must not tell the planner to skip a person because it is "done".
+FACTS_WORDING = {
+    "a sign or person not yet done": "a sign not read or a person not talked to yet",
+}
 
 
 def planner_system(facts: bool = False, show_status: bool = False,
                    field_items: bool = False) -> list[str]:
     """facts (RunConfig.facts_not_verdicts): no person is marked done, so the
-    rule against re-targeting done points is left out.
+    rule against re-targeting done points is left out and the "not yet done"
+    wording is replaced by what was actually done (read, talked to).
 
     field_items (RunConfig.field_items): the planner may write one
     use_item line before set_target.
@@ -192,6 +198,8 @@ def planner_system(facts: bool = False, show_status: bool = False,
     lines = list(PLANNER_SYSTEM)
     if facts:
         lines = [line.replace(DONE_RULE, "") for line in lines]
+        for old, new in FACTS_WORDING.items():
+            lines = [line.replace(old, new) for line in lines]
     if show_status:
         lines.append(STATUS_HELP)
     if field_items:
