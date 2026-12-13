@@ -192,10 +192,13 @@ a base-model comparison (a resumed run starts above step 0 and skips it).
 
 Each eval also logs a per-source val loss (`eval_planner_loss`,
 `eval_executor_loss`, `eval_battle_loss`) from one extra forward pass over the
-val rows, with no backward pass. It is a separate metrics row: `eval_loss`
-itself is unchanged, so the best-adapter and patience logic still use it.
-`source_eval_s` (and `source_eval_overhead` against the Trainer's
-`eval_runtime`) record what the extra pass cost.
+val rows, with no backward pass. A val row whose meta carries a `slice`
+(`strategic` battle rows, `low_hp` planner rows; `spike/build_sft_mix.py`
+writes it) is also logged as `eval_<source>_<slice>_loss`, so a mix can be
+judged on the decisions it is meant to teach. It is a separate metrics row:
+`eval_loss` itself is unchanged, so the best-adapter and patience logic still
+use it. `source_eval_s` (and `source_eval_overhead` against the Trainer's
+`eval_runtime`) record what the extra passes cost.
 
 At startup the trainer prints each source's share of the loss signal under the
 chosen settings (`loss: per-row mean (weights battle=2); signal share battle

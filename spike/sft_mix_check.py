@@ -21,6 +21,21 @@ caught too:
   copied into the other split.
 - executor_goto (with --max-goto-share): go_to is at most that share of the
   executor rows. Planted: enough go_to rows to pass the limit.
+- prompt_switches: every row was rendered with the same prompt switches
+  (facts_not_verdicts, show_status, show_move_types, field_items); a row with
+  none recorded counts as all off. Planted: one row with show_status on.
+- battle_strategic (with --battle-strategic-min-share): strategic battle rows
+  (solver label beats fight:1 by --battle-strategic-gap points) are at least
+  that share of the battle rows. Planted: enough non-strategic rows to drop
+  under the limit.
+- battle_buckets (with --battle-bucket-min): every named bucket (item, run,
+  partial-0-pp, ...) holds its minimum.
+- val_strategic / val_low_hp (with --val-min-strategic / --val-min-low-hp):
+  val holds enough rows of each slice.
+
+It also prints the counts the builder's report gives (per source, battle
+buckets, strategic, planner HP bands, low HP, slices, prompt switches) and,
+with --loss-per-row or --source-weights, the per-row loss-signal shares.
 """
 from __future__ import annotations
 
@@ -28,6 +43,7 @@ import argparse
 import hashlib
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +53,10 @@ sys.path.insert(0, str(ROOT / "src"))
 from gen_sft_battle import prompt_body  # noqa: E402
 from sft_data_check import (EVAL_POINTS, SYSTEM_TEXT, Scanner,  # noqa: E402
                             contamination, eval_prompts)
+from sft_mix_stats import (battle_buckets, is_strategic,  # noqa: E402
+                           low_hp, parse_minimums, parse_weights,
+                           settings_key, settings_label, shares, signal_totals,
+                           switch_settings)
 from pokellmon.output import (NOTE_CALL, OBJECTIVE_CALL,  # noqa: E402
                               OutputError, _planner_lines, parse_tool_call,
                               validate_tool_call)
@@ -176,6 +196,71 @@ def goto_share_audit(rows: list[dict], limit: float = 0.5) -> list:
     return []
 
 
+def row_settings(row: dict) -> dict[str, bool]:
+    return switch_settings(row["meta"])
+
+
+def switch_audit(rows: list[dict]) -> list:
+    """Rows whose recorded prompt switches differ from the mix's majority.
+
+    A row with no recorded settings counts as all off, so a switched prompt in
+    an unswitched mix is caught. More than one setting in a mix is a failure
+    whatever the majority: the trainer would see two prompt formats.
+    """
+    counts = Counter(settings_key(row_settings(row)) for row in rows)
+    if len(counts) <= 1:
+        return []
+    main = counts.most_common(1)[0][0]
+    return [row for row in rows if settings_key(row_settings(row)) != main]
+
+
+def row_strategic(row: dict, threshold: float) -> bool | None:
+    return is_strategic(row["meta"], threshold)
+
+
+def strategic_audit(rows: list[dict], threshold: float,
+                    limit: float) -> list:
+    """Non-strategic battle rows when strategic rows are under ``limit`` of
+    the battle rows (the same rule as --battle-strategic-min-share)."""
+    battle = [row for row in rows if row["source"] == "battle"]
+    if not battle:
+        return []
+    strategic = [row for row in battle
+                 if row_strategic(row, threshold)]
+    if len(strategic) / len(battle) >= limit:
+        return []
+    return [row for row in battle if not row_strategic(row, threshold)]
+
+
+def row_buckets(row: dict, below: float) -> set[str]:
+    return battle_buckets(row["meta"], row["prompt"],
+                          row["meta"].get("action"), below)
+
+
+def bucket_shortfall(rows: list[dict], minimums: dict[str, int],
+                     below: float) -> dict[str, int]:
+    """Bucket -> rows still missing against its minimum."""
+    battle = [row for row in rows if row["source"] == "battle"]
+    counts: dict[str, int] = {}
+    for row in battle:
+        for name in row_buckets(row, below):
+            counts[name] = counts.get(name, 0) + 1
+    return {name: minimum - counts.get(name, 0)
+            for name, minimum in minimums.items()
+            if counts.get(name, 0) < minimum}
+
+
+def slice_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {}
+    for slice_name in ("strategic", "low_hp"):
+        part = [row for row in rows if row["meta"].get("slice") == slice_name]
+        out[slice_name] = {
+            "all": len(part),
+            "train": sum(row["split"] == "train" for row in part),
+            "val": sum(row["split"] == "val" for row in part)}
+    return out
+
+
 def fight1_share_audit(rows: list[dict], limit: float = 0.5) -> list:
     """fight:1 battle rows when they exceed ``limit`` of the battle rows."""
     battle = [row for row in rows if row["source"] == "battle"]
@@ -229,6 +314,69 @@ def an_eval_prompt() -> str:
     raise SystemExit(f"no eval prompt in {EVAL_POINTS}")
 
 
+def report(rows: list[dict], args) -> None:
+    """The counts the builder's report gives, recomputed from the mix."""
+    print(f"mix: {len(rows)} rows "
+          f"({sum(row['split'] == 'train' for row in rows)} train, "
+          f"{sum(row['split'] == 'val' for row in rows)} val)")
+    print(f"{'source':9} {'rows':>6} {'train':>6} {'val':>5}")
+    for source in ("planner", "battle", "executor"):
+        part = [row for row in rows if row["source"] == source]
+        if part:
+            print(f"{source:9} {len(part):6} "
+                  f"{sum(row['split'] == 'train' for row in part):6} "
+                  f"{sum(row['split'] == 'val' for row in part):5}")
+    battle = [row for row in rows if row["source"] == "battle"]
+    if battle:
+        buckets = Counter(name for row in battle
+                          for name in row_buckets(row, args.planner_low_hp))
+        print("battle buckets: "
+              + ", ".join(f"{name} {count}"
+                          for name, count in buckets.most_common()))
+        tagged = [row for row in battle
+                  if row_strategic(row, args.battle_strategic_gap) is not None]
+        strategic = [row for row in battle
+                     if row_strategic(row, args.battle_strategic_gap)]
+        if tagged:
+            print(f"battle strategic (gap >= {args.battle_strategic_gap:g} pts): "
+                  f"{len(strategic)}/{len(battle)} "
+                  f"({len(strategic) / len(battle):.1%}); val "
+                  f"{sum(row['split'] == 'val' for row in strategic)}")
+        else:
+            print("battle strategic: not tagged in this mix (rebuild with "
+                  "build_sft_mix.py to compute it from the solver scores)")
+    planner = [row for row in rows if row["source"] == "planner"]
+    if planner:
+        low = [row for row in planner
+               if low_hp(row["prompt"], row["meta"], args.planner_low_hp)]
+        bands = Counter(row["meta"].get("hp_band") or "?"
+                        for row in planner)
+        print(f"planner HP bands: {dict(bands.most_common())}")
+        print(f"planner low HP (<= {args.planner_low_hp:g}% or a recorded "
+              f"flag): {len(low)}/{len(planner)} "
+              f"({len(low) / len(planner):.1%}); val "
+              f"{sum(row['split'] == 'val' for row in low)}")
+    slices = slice_counts(rows)
+    print("slices: " + ", ".join(
+        f"{name} {counts['all']} (train {counts['train']}, "
+        f"val {counts['val']})" for name, counts in slices.items()))
+    switches = Counter(settings_label(row_settings(row)) for row in rows)
+    print("prompt switches: " + "; ".join(
+        f"{label}: {count}" for label, count in switches.most_common()))
+    if args.loss_per_row or args.source_weights:
+        items = [{"source": row["source"], "slice": row["meta"].get("slice"),
+                  "tokens": 0} for row in rows if row["split"] == "train"]
+        totals = signal_totals(items, parse_weights(args.source_weights),
+                              per_row=True)
+        share = shares(totals)
+        print("loss signal (per-row mean): "
+              + ", ".join(f"{name} {value:.1%}" for name, value in
+                          share.items() if not name.startswith("slice:")))
+        for name in ("strategic", "low_hp"):
+            if f"slice:{name}" in share:
+                print(f"  slice {name}: {share[f'slice:{name}']:.1%} of all")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--mix", type=Path,
@@ -242,8 +390,32 @@ def main() -> int:
     parser.add_argument("--battle-max-fight1-share", type=float, default=None,
                         metavar="SHARE",
                         help="also audit fight:1's share of battle rows")
+    parser.add_argument("--battle-strategic-gap", type=float, default=20.0,
+                        metavar="PTS",
+                        help="win-rate gap that makes a battle row strategic")
+    parser.add_argument("--battle-strategic-min-share", type=float, default=None,
+                        metavar="SHARE",
+                        help="also audit strategic rows' share of battle rows")
+    parser.add_argument("--battle-bucket-min", default="",
+                        metavar="BUCKET=N,...",
+                        help="also audit battle bucket minimums")
+    parser.add_argument("--planner-low-hp", type=float, default=25.0,
+                        metavar="PCT",
+                        help="HP share at or under which a planner row is "
+                             "low HP")
+    parser.add_argument("--val-min-strategic", type=int, default=None,
+                        metavar="N",
+                        help="also audit that val holds N strategic rows")
+    parser.add_argument("--val-min-low-hp", type=int, default=None,
+                        metavar="N",
+                        help="also audit that val holds N low-HP planner rows")
+    parser.add_argument("--source-weights", default="",
+                        help="comma list like battle=2 for the loss-share line")
+    parser.add_argument("--loss-per-row", action="store_true",
+                        help="print per-row loss-signal shares")
     args = parser.parse_args()
     rows = load(args.mix)
+    report(rows, args)
     check = Check()
     scanner = Scanner()
     planted(check, "no_eval_seeds", seed_audit, rows,
@@ -300,6 +472,39 @@ def main() -> int:
         check.add("battle_val", len(val) >= args.battle_val_min,
                   f"{len(val)} val battle rows from {seeds} battles "
                   f"(min {args.battle_val_min})")
+    planted(check, "prompt_switches", switch_audit, rows,
+            {"source": "planner", "seed": 0, "prompt": "probe", "reply": "ok",
+             "split": "train",
+             "meta": {"switches": {"show_status": True}}},
+            say=lambda found: f"{len(found)} rows differ")
+    limit = args.battle_strategic_min_share
+    if limit is not None and limit < 1:
+        battle = [row for row in rows if row["source"] == "battle"]
+        strategic = [row for row in battle
+                     if row_strategic(row, args.battle_strategic_gap)]
+        need = max(1, int(len(strategic) / limit) - len(battle) + 1)
+        bad = {"source": "battle", "seed": 0, "split": "train",
+               "prompt": "probe", "reply": 'fight("1")',
+               "meta": {"action": "fight:1", "strategic": False}}
+        planted(check, "battle_strategic",
+                lambda rs: strategic_audit(rs, args.battle_strategic_gap,
+                                           limit),
+                rows, [bad] * max(1, need),
+                say=lambda found: f"{len(found)} non-strategic rows")
+    minimums = parse_minimums(args.battle_bucket_min)
+    if minimums:
+        short = bucket_shortfall(rows, minimums, args.planner_low_hp)
+        check.add("battle_buckets", not short,
+                  ", ".join(f"{name} >= {minimums[name]}"
+                            for name in minimums)
+                  + (f"; short {short}" if short else "; all met"))
+    slices = slice_counts(rows)
+    for name, minimum in (("strategic", args.val_min_strategic),
+                          ("low_hp", args.val_min_low_hp)):
+        if minimum is not None:
+            count = slices[name]["val"]
+            check.add(f"val_{name}", count >= minimum,
+                      f"{count} val rows (min {minimum})")
     print(f"{len(rows)} rows: "
           f"{sum(row['split'] == 'train' for row in rows)} train, "
           f"{sum(row['split'] == 'val' for row in rows)} val")

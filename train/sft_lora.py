@@ -275,12 +275,16 @@ def encode_example(tokenizer, messages: list[dict], max_len: int,
 
 def prepare(tokenizer, rows: list[list[dict]], max_len: int,
             enable_thinking: bool,
-            sources: list[str] | None = None) -> tuple[list[dict], int, dict]:
+            sources: list[str] | None = None,
+            slices: list[str | None] | None = None
+            ) -> tuple[list[dict], int, dict]:
     """Encode rows; return (examples, skipped over-length, token stats).
 
     ``sources`` (one label per row) is copied onto each kept example as
     ``source`` so the per-source eval and the probe can group by it; skipped
-    rows are simply absent.
+    rows are simply absent. ``slices`` (one optional label per row) is copied
+    as ``slice`` (e.g. strategic battle rows, low-HP planner rows) so the
+    per-slice val loss can be reported separately.
     """
     examples, skipped = [], 0
     prompt_lens, reply_lens = [], []
@@ -304,6 +308,8 @@ def prepare(tokenizer, rows: list[list[dict]], max_len: int,
         reply_lens.append(len(example["input_ids"]) - prompt_len)
         if sources is not None:
             example["source"] = sources[index]
+        if slices is not None and slices[index]:
+            example["slice"] = slices[index]
         examples.append(example)
     stats = {"examples": len(examples), "skipped_over_length": skipped,
              "tokens_total": sum(len(e["input_ids"]) for e in examples),
@@ -753,6 +759,28 @@ def val_sources(path: str, rows: list[list[dict]], meta_path: str) -> list[str]:
     return split_sources(path, rows, meta_path, "val")
 
 
+def val_slices(path: str, rows: list[list[dict]],
+               meta_path: str) -> list[str | None]:
+    """Optional slice label per val row from meta.jsonl (strategic, low_hp).
+
+    None for rows outside a slice and for a mix with no slice field (every
+    mix before v5), so the slice eval simply has nothing to report.
+    """
+    if not meta_path:
+        candidate = Path(path).parent / "meta.jsonl"
+        meta_path = str(candidate) if candidate.exists() else ""
+    if not meta_path:
+        return [None] * len(rows)
+    meta = [json.loads(line) for line in
+            Path(meta_path).read_text().splitlines() if line.strip()]
+    labels = [row.get("slice") for row in meta if row.get("split") == "val"]
+    if len(labels) != len(rows):
+        print(f"warning: {meta_path} has {len(labels)} val slice labels for "
+              f"{len(rows)} val rows; skipping the per-slice eval", flush=True)
+        return [None] * len(rows)
+    return labels
+
+
 def signal_shares(examples: list[dict],
                   weights: dict[str, float],
                   per_row: bool) -> dict[str, float]:
@@ -952,16 +980,28 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
         def source_eval(self, state, metrics) -> None:
             """Per-source val loss from one extra forward pass (no backward).
 
-            ``eval_loss`` itself is untouched: this writes a separate
-            metrics.jsonl row, so patience and the best adapter still key on
-            the Trainer's own number.
+            Each slice recorded on the val rows (``slice``: strategic battle
+            rows, low-HP planner rows) also gets a loss, logged as
+            ``eval_<source>_<slice>_loss``. ``eval_loss`` itself is untouched:
+            this writes a separate metrics.jsonl row, so patience and the best
+            adapter still key on the Trainer's own number.
             """
             if not self.val_examples or self.collator is None:
                 return
             began = self.clock()
+            batch_size = max(1, self.args.batch_size)
             results = per_source_losses(self.model, self.val_examples,
-                                        max(1, self.args.batch_size),
-                                        self.collator)
+                                        batch_size, self.collator)
+            slices: dict[str, dict] = {}
+            for name in sorted({example.get("slice")
+                                for example in self.val_examples
+                                if example.get("slice")}):
+                subset = [example for example in self.val_examples
+                          if example.get("slice") == name]
+                for source, info in per_source_losses(
+                        self.model, subset, batch_size,
+                        self.collator).items():
+                    slices[f"{source}_{name}"] = info
             seconds = self.clock() - began
             row = {"step": state.global_step,
                    "source_eval_s": round(seconds, 1)}
@@ -970,17 +1010,22 @@ def make_monitor(args, out: Path, model, tokenizer, val_messages,
                 row["eval_runtime_s"] = round(runtime, 1)
                 row["source_eval_overhead"] = round(
                     seconds / runtime, 3) if runtime > 0 else None
-            for source, info in results.items():
-                row[f"eval_{source}_loss"] = (
+            for group, info in {**results, **slices}.items():
+                row[f"eval_{group}_loss"] = (
                     round(info["loss"], 6) if info["loss"] is not None else None)
-                row[f"eval_{source}_tokens"] = info["tokens"]
-                row[f"eval_{source}_n"] = info["n"]
+                row[f"eval_{group}_tokens"] = info["tokens"]
+                row[f"eval_{group}_n"] = info["n"]
             self.metric(row)
-            parts = [f"{source} {info['loss']:.4f} ({info['n']} rows)"
-                     if info["loss"] is not None else f"{source} -"
-                     for source, info in results.items()]
+            parts = [f"{group} {info['loss']:.4f} ({info['n']} rows)"
+                     if info["loss"] is not None else f"{group} -"
+                     for group, info in results.items()]
             print("per-source val: " + ", ".join(parts)
                   + f"  [{seconds:.1f} s]", flush=True)
+            if slices:
+                print("per-slice val: " + ", ".join(
+                    f"{group} {info['loss']:.4f} ({info['n']} rows)"
+                    if info["loss"] is not None else f"{group} -"
+                    for group, info in slices.items()), flush=True)
 
         def on_epoch_end(self, args, state, control, **kwargs):
             epoch = int(round(state.epoch or 0))
@@ -1398,12 +1443,14 @@ def _run(args, out: Path) -> int:
         train_sources_ = [classify_source(messages) for messages in train_rows]
     sources = (val_sources(args.val or args.train, val_rows, args.val_meta)
                if args.monitor and val_rows else [])
+    slices = (val_slices(args.val or args.train, val_rows, args.val_meta)
+              if args.monitor and val_rows else [])
     train_examples, train_skipped, train_stats = prepare(
         tokenizer, train_rows, max_len, args.enable_thinking,
         sources=train_sources_)
     val_examples, val_skipped, val_stats = prepare(
         tokenizer, val_rows, max_len, args.enable_thinking,
-        sources=sources or None)
+        sources=sources or None, slices=slices or None)
     weights = args.source_weights
     for example in train_examples:
         example["weight"] = weights.get(example.get("source", "?"), 1.0)

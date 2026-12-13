@@ -231,5 +231,28 @@ class WatchRunRender(unittest.TestCase):
         self.assertIn("3/6", text)             # probe overall: 1 + 2 + 0
 
 
+class ValSlices(unittest.TestCase):
+    def test_reads_the_slice_field_in_file_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "val.jsonl").write_text("{}\n{}\n{}\n")
+            (base / "meta.jsonl").write_text("\n".join(json.dumps(row) for row in [
+                {"split": "train", "source": "battle", "slice": "strategic"},
+                {"split": "val", "source": "battle", "slice": "strategic"},
+                {"split": "val", "source": "planner", "slice": "low_hp"},
+                {"split": "val", "source": "executor"},
+            ]) + "\n")
+            labels = sft_lora.val_slices(str(base / "val.jsonl"), [{}, {}, {}],
+                                         "")
+            self.assertEqual(labels, ["strategic", "low_hp", None])
+
+    def test_no_meta_means_no_slices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "val.jsonl"
+            path.write_text("{}\n{}\n")
+            self.assertEqual(sft_lora.val_slices(str(path), [{}, {}], ""),
+                             [None, None])
+
+
 if __name__ == "__main__":
     unittest.main()
