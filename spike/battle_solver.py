@@ -560,22 +560,51 @@ def _setup_slot(battle) -> int | None:
     return best[1] if best else None
 
 
+_UNSET = object()
+
+
+class _StepMemo:
+    """``rule_choice`` and ``_is_menu`` of the battle at one ``_playout``
+    step, shared by the playing policy and its shadows (both are pure in the
+    battle state, which changes only when the battle acts).  ``battle`` is
+    None outside a step, so every other caller computes afresh."""
+    battle = None
+    rule = _UNSET
+    menu = _UNSET
+
+
+def _rule(battle) -> str | None:
+    if _StepMemo.battle is not battle:
+        return rule_choice(battle)
+    if _StepMemo.rule is _UNSET:
+        _StepMemo.rule = rule_choice(battle)
+    return _StepMemo.rule
+
+
+def _menu(battle) -> bool:
+    if _StepMemo.battle is not battle:
+        return _is_menu(battle)
+    if _StepMemo.menu is _UNSET:
+        _StepMemo.menu = _is_menu(battle)
+    return _StepMemo.menu
+
+
 def _greedy(battle, state: _PolicyState) -> str | None:
-    return rule_choice(battle)
+    return _rule(battle)
 
 
 def _heal(battle, state: _PolicyState) -> str | None:
-    if _is_menu(battle):
+    if _menu(battle):
         item = _heal_choice(battle)
         if item:
             return item
-    return rule_choice(battle)
+    return _rule(battle)
 
 
 def _heal_run(battle, state: _PolicyState) -> str | None:
     """The heal rule, and in a wild battle flee at a third of HP or less when
     no healing item is usable (the E5 calibration arm for the survived rate)."""
-    if _is_menu(battle):
+    if _menu(battle):
         item = _heal_choice(battle)
         if item:
             return item
@@ -583,11 +612,11 @@ def _heal_run(battle, state: _PolicyState) -> str | None:
         if (not battle.trainer and "run" in battle.choices()
                 and active.hp * 3 <= active.stats["max_hp"]):
             return "run"
-    return rule_choice(battle)
+    return _rule(battle)
 
 
 def _status(battle, state: _PolicyState) -> str | None:
-    if not state.status_used and _is_menu(battle) \
+    if not state.status_used and _menu(battle) \
             and battle.active[1].status1 == 0:
         slot = _status_slot(battle)
         if slot is not None:
@@ -597,7 +626,7 @@ def _status(battle, state: _PolicyState) -> str | None:
 
 
 def _setup(battle, state: _PolicyState) -> str | None:
-    if state.setup_uses < SETUP_USES and _is_menu(battle) \
+    if state.setup_uses < SETUP_USES and _menu(battle) \
             and battle.active[0].mon.hp * 2 > battle.active[0].mon.stats["max_hp"]:
         slot = _setup_slot(battle)
         if slot is not None:
@@ -612,7 +641,7 @@ POLICIES = {"greedy": _greedy, "heal": _heal, "status": _status,
 
 def _shadow_choice(name: str, battle, state: _PolicyState) -> str | None:
     choice = POLICIES[name](battle, state)
-    return rule_choice(battle) if choice is None else choice
+    return _rule(battle) if choice is None else choice
 
 
 def _playout(walk: _Walk, choose, ctx: _Ctx,
@@ -631,10 +660,11 @@ def _playout(walk: _Walk, choose, ctx: _Ctx,
     shadows = {} if shadows is None else shadows
     try:
         while battle.outcome is None and turns < ctx.max_turns:
+            _StepMemo.battle, _StepMemo.rule, _StepMemo.menu = battle, _UNSET, _UNSET
             try:
                 choice = choose(battle, state)
                 if choice is None:
-                    choice = rule_choice(battle)
+                    choice = _rule(battle)
             except Exception:
                 shadows.clear()
                 raise
@@ -655,6 +685,7 @@ def _playout(walk: _Walk, choose, ctx: _Ctx,
             if choice.startswith("item:"):
                 items += 1
             walk.fought.add(battle.active_index[0])
+            _StepMemo.battle = None
             battle.act(choice)
             turns += 1
             walk.fought.add(battle.active_index[0])
@@ -662,6 +693,8 @@ def _playout(walk: _Walk, choose, ctx: _Ctx,
         return {"outcome": "error", "fought_hp": 0.0, "turns": turns,
                 "items": items,
                 "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+    finally:
+        _StepMemo.battle = None
     walk.acts, walk.items = turns, items
     return _draw(walk, ctx)
 
