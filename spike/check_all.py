@@ -133,6 +133,7 @@ def main() -> None:
              "H11 target planner: PASS"),
             ("spike/target_fixes_check.py", "target_fixes_check", "ALL PASS"),
             ("spike/field_item_check.py", "field_item_check", "ALL PASS"),
+            ("spike/move_cursor_check.py", "move_cursor_check", "ALL PASS"),
             ("spike/heal_filter_check.py", "heal_filter_check", "ALL PASS"),
             ("spike/trigger_check.py", "trigger_check", "H7 triggers: PASS"),
             ("spike/oracle_check.py", "oracle_check", "H6 oracle: PASS"),

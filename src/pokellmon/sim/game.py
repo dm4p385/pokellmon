@@ -2260,10 +2260,15 @@ class SimGame:
         battle_menu (comm 1); otherwise it shows with communication byte
         ``comm`` (4, or 6 after the SHIFT party screen's CANCEL)."""
         from .battle import Refused
+        active = self.battle.active_index[0]
         try:
             self.battle_lines = self.battle.act(choice)
         except Refused as exc:
             raise SimUnsupported(f"battle: {exc}") from exc
+        if self.battle.active_index[0] != active:
+            # pret battle_main.c HandleAction_Switch / SwitchInClearSetData:
+            # a switched-in mon's menus open on their first entries.
+            self.action_cursor, self.move_cursor = (0, 0), 0
         if self.battle_start is not None:
             self.battle_start.prefix.append(choice)
         self._sync_party()  # HP, PP and exp reach gPlayerParty in battle
