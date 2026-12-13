@@ -8,6 +8,7 @@ mechanics, not observation fields.
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
 
@@ -94,26 +95,43 @@ class MapView:
     frontier: list[tuple[int, int, int]]
 
 
+PARTY_LINE = re.compile(r"^(.+?) Lv(\d+) HP (\d+)/(\d+)(?: \| (.*))?$")
+_MOVE_LINE = re.compile(r"^(.+?) (\d+)/(\d+)$")
+_ENEMY_LINE = re.compile(r"^Enemy: (.+?) Lv(\d+) HP (\d+)%$")
+
+
+@functools.cache
+def _parse_mon_line(line: str):
+    """One party line as (nickname, species, level, hp, max_hp, moves), or
+    None. Pure, so it is cached: the same line recurs across turns."""
+    match = PARTY_LINE.match(line)
+    if not match:
+        return None
+    name_part, level, hp, max_hp, moves_text = match.groups()
+    nickname = ""
+    species = name_part.strip()
+    nick_match = re.match(r"^(.+?) \((.+)\)$", name_part.strip())
+    if nick_match:
+        nickname, species = nick_match.groups()
+    moves = []
+    for item in (moves_text or "").split(" | "):
+        move = _MOVE_LINE.match(item.strip())
+        if move:
+            moves.append((move.group(1), int(move.group(2)),
+                          int(move.group(3))))
+    return (nickname, species, int(level), int(hp), int(max_hp), tuple(moves))
+
+
 def parse_party(obs: Observation) -> list[MonView]:
     party = []
     for line in obs.party:
-        match = re.match(r"^(.+?) Lv(\d+) HP (\d+)/(\d+)(?: \| (.*))?$", line)
-        if not match:
+        parsed = _parse_mon_line(line)
+        if parsed is None:
             continue
-        name_part, level, hp, max_hp, moves_text = match.groups()
-        nickname = ""
-        species = name_part.strip()
-        nick_match = re.match(r"^(.+?) \((.+)\)$", name_part.strip())
-        if nick_match:
-            nickname, species = nick_match.groups()
-        moves = []
-        for item in (moves_text or "").split(" | "):
-            move = re.match(r"^(.+?) (\d+)/(\d+)$", item.strip())
-            if move:
-                moves.append(MoveView(move.group(1), int(move.group(2)),
-                                      int(move.group(3))))
+        nickname, species, level, hp, max_hp, moves = parsed
         party.append(MonView(nickname or species, species.upper(),
-                             int(level), int(hp), int(max_hp), moves))
+                             level, hp, max_hp,
+                             [MoveView(*move) for move in moves]))
     return party
 
 
@@ -186,15 +204,22 @@ def latest_text(obs: Observation) -> str:
     return text.split("] ", 1)[1] if "] " in text else text
 
 
-def _move_score(move: MoveView, mon: MonView, enemy: EnemyView) -> float:
-    data = MOVES_BY_NAME.get(move.name.upper())
-    if data is None or data["power"] <= 0 or move.pp <= 0:
+@functools.cache
+def _move_score_cached(move_name: str, pp: int, mon_species: str,
+                       enemy_name: str) -> float:
+    data = MOVES_BY_NAME.get(move_name)
+    if data is None or data["power"] <= 0 or pp <= 0:
         return 0.0
-    enemy_data = SPECIES_BY_NAME.get(enemy.name.upper(), {"types": ()})
-    mon_data = SPECIES_BY_NAME.get(mon.species.upper(), {"types": ()})
+    enemy_data = SPECIES_BY_NAME.get(enemy_name, {"types": ()})
+    mon_data = SPECIES_BY_NAME.get(mon_species, {"types": ()})
     return (data["power"]
             * type_multiplier(data["type"], enemy_data["types"])
             * stab_multiplier(data["type"], mon_data["types"]))
+
+
+def _move_score(move: MoveView, mon: MonView, enemy: EnemyView) -> float:
+    return _move_score_cached(move.name.upper(), move.pp, mon.species.upper(),
+                              enemy.name.upper())
 
 
 def best_move_slot(mon: MonView, enemy: EnemyView) -> int:

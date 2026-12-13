@@ -643,19 +643,25 @@ def _playout(walk: _Walk, choose, ctx: _Ctx) -> dict:
 
 
 def _portfolio(factory, prefix, offset: int, path: tuple,
-               ctx: _Ctx) -> dict:
-    """The best draw of the portfolio played from the end of ``path``."""
+               ctx: _Ctx, walk: _Walk | None = None) -> dict:
+    """The best draw of the portfolio played from the end of ``path``.
+
+    ``walk`` (when given) is an already-opened walk at the menu at the end of
+    ``path``: the first policy reuses it instead of replaying the battle."""
     best = None
     for name in ctx.policies:
-        walk = _open(factory, prefix, offset, path)
-        if walk.battle is None:
-            best = _better(best, _draw(walk, ctx))
-            continue
-        _to_menu(walk)
-        if walk.battle.outcome is not None:
-            draw = _draw(walk, ctx)
+        if walk is not None:
+            opened, walk = walk, None
         else:
-            draw = _playout(walk, POLICIES[name], ctx)
+            opened = _open(factory, prefix, offset, path)
+        if opened.battle is None:
+            best = _better(best, _draw(opened, ctx))
+            continue
+        _to_menu(opened)
+        if opened.battle.outcome is not None:
+            draw = _draw(opened, ctx)
+        else:
+            draw = _playout(opened, POLICIES[name], ctx)
         best = _better(best, draw)
     return best
 
@@ -671,7 +677,7 @@ def _node(factory, prefix, offset: int, path: tuple, depth_left: int,
     if walk.battle.outcome is not None:
         return _draw(walk, ctx)
     if depth_left <= 0 or not _is_menu(walk.battle):
-        return _portfolio(factory, prefix, offset, path, ctx)
+        return _portfolio(factory, prefix, offset, path, ctx, walk)
     best = None
     for choice in list(walk.battle.choices()):
         draw = _node(factory, prefix, offset, path + (choice,),
@@ -682,11 +688,40 @@ def _node(factory, prefix, offset: int, path: tuple, depth_left: int,
 
 # -- the solver ------------------------------------------------------------
 
+def _can_stop(taken: dict[str, list[dict]], total: int, done: int,
+              min_draws: int) -> bool:
+    """Whether the label can no longer change in the remaining ``total - done``
+    draws (the adaptive-draw study's rule, used by ``solve_battle``).
+
+    The best action's win count leads every other action's by more than the
+    draws left: even if it loses all of them and one rival wins all of them, no
+    rival can reach it on wins, so the win-first rank (and the potion gate,
+    which only reorders on wins) keeps the same best. Every remaining draw can
+    add at most one win to an action, so the bound is deterministic, not
+    statistical. No stop while any prefix draw is an error (an all-error action
+    is unsupported in the full run, which a prefix must not decide early).
+    """
+    if done < min_draws or done >= total:
+        return False
+    wins = {}
+    for name, rows in taken.items():
+        prefix = rows[:done]
+        if any(row.get("error") for row in prefix):
+            return False
+        wins[name] = sum(is_win(draw) for draw in prefix)
+    ordered = sorted(wins.values(), reverse=True)
+    leader = ordered[0]
+    second = ordered[1] if len(ordered) > 1 else -1
+    return leader - second > total - done
+
+
 def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
                  depth: int = DEPTH, policies=PORTFOLIO,
                  offsets=None, workers: int = 1,
                  deadline: float | None = None,
-                 max_turns: int = MAX_TURNS) -> dict:
+                 max_turns: int = MAX_TURNS,
+                 adaptive: int | None = None,
+                 adaptive_min: int = 50) -> dict:
     """Value every offered action of the state at ``prefix``.
 
     Returns ``unsupported`` when the prefix cannot be replayed, or when some
@@ -695,7 +730,12 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
     (scores, rank, best, wrong, informative) rank them.  ``deadline`` (a
     ``time.monotonic`` instant) raises ``SolverTimeout`` between offsets
     instead of finishing: the partial draws are discarded.  ``max_turns`` is
-    the act cap of one draw.
+    the act cap of one draw.  ``adaptive`` (a batch size, default off) draws
+    the offsets in batches and stops once ``_can_stop`` proves the label can
+    no longer change; ``adaptive_min`` is the smallest draw count it may stop
+    at.  With it on, ``draws`` in the result is still the planned count and
+    ``adaptive`` records where it stopped; the draws kept are the leading
+    offsets, exactly the full run's prefix.
     """
     offsets = tuple(key_offsets(draws)) if offsets is None else tuple(offsets)
     policies = tuple(policies)
@@ -717,6 +757,7 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
 
     names = [action_id(choice) for choice in raw]
     taken: dict[str, list[dict]] = {}
+    stopped_at = None
     if depth <= 0:
         # Depth 0 expands no decision: every action gets the same draws (the
         # portfolio on the state itself), so only the menu order decides.
@@ -726,33 +767,65 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
             rows.append(_portfolio(battle_factory, prefix, offset, (), ctx))
         taken = {name: list(rows) for name in names}
         judged = judge(names, taken)
-        return {"draws": len(offsets), "depth": depth,
-                "policies": list(policies), "actions": names,
-                **judged, "draws_by_action": taken}
-    for choice, name in zip(raw, names):
-        expire()
-        if workers > 1 and offsets:
-            chunk = max(1, len(offsets) // workers)
-            pieces = [offsets[i:i + chunk] for i in range(0, len(offsets), chunk)]
-            with cf.ProcessPoolExecutor(min(workers, len(pieces))) as pool:
-                jobs = [pool.submit(_offset_job, battle_factory, prefix,
-                                    piece, depth, policies, ctx.hp_at_decision,
-                                    (choice,)) for piece in pieces]
-                rows = [draw for job in jobs for draw in job.result()]
-        else:
-            rows = []
-            for offset in offsets:
+        result = {"draws": len(offsets), "depth": depth,
+                  "policies": list(policies), "actions": names,
+                  **judged, "draws_by_action": taken}
+        if adaptive:
+            result["adaptive"] = {"batch": adaptive, "stopped_at": len(offsets)}
+        return result
+    if adaptive and workers > 1:
+        # The batch decision is sequential; a process pool cannot be stopped
+        # between batches, so adaptive draws run on this process.
+        workers = 1
+    if adaptive:
+        rows_by = {name: [] for name in names}
+        done = 0
+        while done < len(offsets):
+            piece = offsets[done:done + adaptive]
+            for choice, name in zip(raw, names):
                 expire()
-                rows.append(_node(battle_factory, prefix, offset, (choice,),
-                                  depth - 1, ctx))
-        errors = [row for row in rows if row.get("error")]
-        if len(errors) == len(rows):
-            return {"unsupported": f"{name}: {errors[0]['error']}"}
-        taken[name] = rows
+                for offset in piece:
+                    rows_by[name].append(
+                        _node(battle_factory, prefix, offset, (choice,),
+                              depth - 1, ctx))
+            done += len(piece)
+            if _can_stop(rows_by, len(offsets), done, adaptive_min):
+                stopped_at = done
+                break
+        for name in names:
+            errors = [row for row in rows_by[name] if row.get("error")]
+            if len(errors) == len(rows_by[name]):
+                return {"unsupported": f"{name}: {errors[0]['error']}"}
+        taken = {name: rows for name, rows in rows_by.items()}
+    else:
+        for choice, name in zip(raw, names):
+            expire()
+            if workers > 1 and offsets:
+                chunk = max(1, len(offsets) // workers)
+                pieces = [offsets[i:i + chunk] for i in range(0, len(offsets), chunk)]
+                with cf.ProcessPoolExecutor(min(workers, len(pieces))) as pool:
+                    jobs = [pool.submit(_offset_job, battle_factory, prefix,
+                                        piece, depth, policies, ctx.hp_at_decision,
+                                        (choice,)) for piece in pieces]
+                    rows = [draw for job in jobs for draw in job.result()]
+            else:
+                rows = []
+                for offset in offsets:
+                    expire()
+                    rows.append(_node(battle_factory, prefix, offset, (choice,),
+                                      depth - 1, ctx))
+            errors = [row for row in rows if row.get("error")]
+            if len(errors) == len(rows):
+                return {"unsupported": f"{name}: {errors[0]['error']}"}
+            taken[name] = rows
     judged = judge(names, taken)
-    return {"draws": len(offsets), "depth": depth,
-            "policies": list(policies), "actions": names,
-            **judged, "draws_by_action": taken}
+    result = {"draws": len(offsets), "depth": depth,
+              "policies": list(policies), "actions": names,
+              **judged, "draws_by_action": taken}
+    if adaptive:
+        result["adaptive"] = {"batch": adaptive,
+                              "stopped_at": stopped_at or len(offsets)}
+    return result
 
 
 def _offset_job(factory, prefix, offsets, depth, policies, hp_at_decision,
@@ -776,13 +849,15 @@ class _ScenarioFactory:
 
 def solve_state(scenario: dict, prefix=(), draws: int = DRAWS,
                 depth: int = DEPTH, policies=PORTFOLIO, offsets=None,
-                workers: int = 1) -> dict:
+                workers: int = 1, adaptive: int | None = None,
+                adaptive_min: int = 50) -> dict:
     """The solver on a gen_sft_battle scenario at ``prefix`` (the choices
     logged so far).  Each worker rebuilds the battle from the scenario, so
     the pool needs nothing live."""
     return solve_battle(_ScenarioFactory(scenario), tuple(prefix),
                         draws=draws, depth=depth, policies=policies,
-                        offsets=offsets, workers=workers)
+                        offsets=offsets, workers=workers, adaptive=adaptive,
+                        adaptive_min=adaptive_min)
 
 
 # -- whole battles ---------------------------------------------------------
