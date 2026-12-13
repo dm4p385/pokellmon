@@ -5,6 +5,7 @@ tokenizer/config are read from the HF cache, and a tiny random Qwen3.5 text
 model of the same architecture is built in-process):
 
     .venv/bin/python3.14 train/check_sft_format.py
+    SFT_MIX_DIR=states/sft/mix/v5 .venv/bin/python3.14 train/check_sft_format.py
 
 Checks
 1. Label masking: loss is on the assistant answer (plus end-of-turn) only.
@@ -36,7 +37,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import sft_lora  # noqa: E402
 
-DATA = ROOT / "states" / "sft" / "mix" / "v3"
+# The mix to check: SFT_MIX_DIR (relative to the repo root), default mix v3.
+DATA = ROOT / (os.environ.get("SFT_MIX_DIR") or "states/sft/mix/v3")
 MODEL = "Qwen/Qwen3.5-9B"
 MAX_LEN = 4096
 SOURCES = ("planner", "executor", "battle")

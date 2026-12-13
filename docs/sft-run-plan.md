@@ -170,3 +170,178 @@ $5-6, which is more than the $5 credit. That would be your decision.
 - **Headline table:** E7, E3 and E6 for random / qwen / qwen_sft / SubQ /
   scripted, with paired differences. Record it in `STATUS.md` and
   `docs/writeup-notes.md`.
+
+## SFT v3 run (mix v5)
+
+Prepared 2026-12-14 on the `explorer` branch. Everything here was checked
+locally (CPU); nothing has run on a GPU yet.
+
+### Inputs
+
+`states/sft/mix/v5/` (`report.txt`): 4,661 train rows, 251 val rows,
+4,912 `meta.jsonl` rows (aligned 1:1 with train then val, in file order).
+
+| source | train | val |
+|---|---|---|
+| planner | 1,968 | 125 |
+| battle | 1,551 | 68 |
+| executor | 1,142 | 58 |
+
+Val slices: 12 `strategic`, 42 `low_hp`. The longest example is 3,793
+tokens, so nothing is skipped at `--max-seq-len 4096`.
+
+**How the row weights reach the trainer.** The weights are not a field in
+`train.jsonl` (its rows only have `messages`). The trainer reads each row's
+`source` from `meta.jsonl` next to `--train`, filtered by `split` in file
+order (`train/sft_lora.py:1439`, `split_sources` at `734-754`), then sets
+`example["weight"] = weights.get(source, 1.0)` from `--source-weights`
+(`train/sft_lora.py:1454-1456`). The collator packs those into
+`batch["row_weight"]` (`470-497`), and `WeightedLossMixin.compute_loss`
+pops it and computes the weighted loss (`1238-1264`) with
+`per_row_token_stats` + `reduce_weighted_loss` (`512-559`). The denominator
+spans the whole accumulated batch (`562-575`, `1230-1236`).
+
+On Unsloth, `UNSLOTH_RETURN_LOGITS=1` is set when weighting is on
+(`train/sft_lora.py:433-436`), the labels are popped so Unsloth returns
+logits (`1245-1248`), and a backend that returns no full logits raises
+`RuntimeError ... (use --backend trl)` (`1250-1254`). That path is
+**unverified on GPU** (the code comments say so at `433-436` and
+`1222-1227`).
+
+### Training command (Vast)
+
+Smoke first (5 steps, exercises the weighted Unsloth logits path):
+
+```bash
+train/vast_run.sh --host <IP> --port <SSH PORT> --key ~/.ssh/vast \
+    --instance-id <ID> --gpu "<GPU>" --usd-per-h <PRICE> \
+    --run smoke-v3 \
+    --train-data states/sft/mix/v5/train.jsonl \
+    --val-data states/sft/mix/v5/val.jsonl \
+    --data states/sft/mix/v5/meta.jsonl \
+    -- --max-steps 5 --loss-per-row --source-weights battle=2 \
+       --target-modules q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj
+```
+
+The real run (`--no-install` once the box is set up):
+
+```bash
+train/vast_run.sh --host <IP> --port <SSH PORT> --key ~/.ssh/vast \
+    --instance-id <ID> --gpu "<GPU>" --usd-per-h <PRICE> [--spot] \
+    --run sft-v3 \
+    --train-data states/sft/mix/v5/train.jsonl \
+    --val-data states/sft/mix/v5/val.jsonl \
+    --data states/sft/mix/v5/meta.jsonl \
+    -- --epochs 2 --lora-r 16 --lora-alpha 32 --lr 1e-4 \
+       --batch-size 1 --grad-accum 8 --max-seq-len 4096 \
+       --target-modules q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj \
+       --loss-per-row --source-weights battle=2 \
+       --monitor --eval-every 100 --max-hours 3.0 --probe --save-every-min 5
+```
+
+Where each value comes from:
+
+- `--loss-per-row --source-weights battle=2`: the v5 build (signal share in
+  `states/sft/mix/v5/report.txt:44-47`).
+- `--epochs 2`, `--lr 1e-4`, `--batch-size 1`, `--grad-accum 8`,
+  `--max-seq-len 4096`, `--lora-r 16`, `--lora-alpha 32`, the target list,
+  `--warmup-ratio 0.03` (default), cosine scheduler (default), `--seed 42`,
+  `--eval-every 100`, `--save-every-min 5`, `--max-hours 3.0`,
+  `--monitor`, `--probe`, `--early-gate-step 20`, `--val-patience 3`:
+  `states/sft/runs/sft-v2/run_config.json` (`args` block). v2e2 is
+  `sft-v2`'s epoch-2 adapter (`train/eval_box/run_evals.sh:9`,
+  `spike/eval_decisions.py:398`); its adapter config is r=16, alpha=32
+  (`states/sft/runs/sft-v2/epoch-2/adapter_config.json`).
+- `--target-modules`: the explicit list avoids putting LoRA on the vision
+  tower of the unified checkpoint (step 2 above).
+- `--data states/sft/mix/v5/meta.jsonl`: `vast_run.sh` only uploads
+  `--train-data`/`--val-data` by default (`train/vast_run.sh:545-552`).
+  Without meta the weights fall back to classifying the prompt
+  (`train/sft_lora.py:1439`, `754`) and the per-slice val losses disappear
+  (`train/sft_lora.py:762-781`).
+
+Verified with `train/vast_run.sh ... --dry-run`: it rsyncs `train/`,
+`train.jsonl`, `val.jsonl` and `meta.jsonl` into `pokellmon-train/` and runs
+`train/sft_lora.py --train data/train.jsonl --out runs/sft-v3 --val
+data/val.jsonl ...` in a `screen` session. 4,661 rows / 8 = 583 optimizer
+steps per epoch, 1,166 for 2 epochs.
+
+### Files to upload
+
+- Code: `train/` (`vast_run.sh` uploads it).
+- Data: `states/sft/mix/v5/train.jsonl`, `val.jsonl`, `meta.jsonl` only.
+- Never `rom/`, never FireRed save states, never the other `states/sft/`
+  data.
+
+### Eval command (three arms)
+
+Serve the base model plus one adapter per arm. `boot.sh` uploads only
+`adapter_config.json`, `adapter_model.safetensors` and `README.md` if
+present (`train/eval_box/boot.sh:130-134`).
+
+```bash
+train/eval_box/boot.sh --host <IP> --port <PORT> --key <KEY> \
+    --lora v2e2=states/sft/runs/sft-v2/epoch-2 \
+    --lora v3=states/sft/runs/sft-v3
+train/eval_box/tunnel.sh --host <IP> --port <PORT> --key <KEY>
+train/eval_box/run_evals.sh --python .venv/bin/python3.14 \
+    --arms "qwen qwen_sft_v2e2 qwen_sft_v3" --switches all --low-hp
+```
+
+How the arm names map: `run_evals.sh` turns `qwen_sft_v2e2 qwen_sft_v3`
+into `EVAL_LORA_ARMS="v2e2 v3"` (`train/eval_box/run_evals.sh:105-109`), and
+`eval_decisions.py` registers `qwen_sft_v3` as `partial(qwen, model="v3")`
+(`spike/eval_decisions.py:399-400`). So the vLLM server must serve adapters
+named `v2e2` and `v3`; `qwen` is the base model. No hardcoded arm name
+rejects `qwen_sft_v3`.
+
+`run_evals.sh --dry-run` printed, per arm, E7 (`eval_executor.py run ARM 1
+6`), E3 (`eval_episodes.py play ARM 900000-900099 8`), E6
+(`eval_fr_episodes.py play ARM 3`), E5 (`eval_battle_whole.py run ARM
+910000-910499 1`), plus the low-HP probe (`eval_low_hp.py run ARM`). Outputs
+go to `states/eval/*_vast_sw_tf_fnv_ss_smt_fi` with the switches on.
+
+### Checklist
+
+- [ ] mix v5 present: 4,661 / 251 rows, `meta.jsonl` 4,912 aligned (checked
+      2026-12-14).
+- [ ] weights: battle rows 2.0, planner/executor 1.0. The startup line
+      should read `loss: per-row mean (weights battle=2); signal share
+      battle 49.9% / executor 18.4% / planner 31.7%` (matches
+      `report.txt:44-47`).
+- [ ] unit tests: `train.test_loss_weighting` 5/5 and
+      `train.test_train_guards` 10/10 pass with
+      `.venv/bin/python3.14` (2026-12-14).
+- [ ] format check: `SFT_MIX_DIR=states/sft/mix/v5 .venv/bin/python3.14
+      train/check_sft_format.py` ALL CHECKS PASSED on 2026-12-14 (masking,
+      serving template byte-identical, 0 rows over 4096, CPU steps, resume).
+- [ ] smoke run with the weighted flags; confirm the Unsloth logits path. If
+      it raises the "weighted loss needs full logits" error, rerun with
+      `--no-unsloth`.
+- [ ] smoke adapter safetensors keys: `language_model.layers.*` only, no
+      `visual.*`, no `mtp.*`.
+- [ ] `/v1/models` lists `Qwen/Qwen3.5-9B`, `v2e2` and `v3`; `--max-loras`
+      >= 2 and `--max-lora-rank 16` >= the adapter rank.
+- [ ] 48 GB GPU for bf16 (24 GB is borderline, see below).
+- [ ] pull `states/sft/runs/sft-v3/`, then destroy the instance.
+
+### Blockers and risks
+
+- **Unsloth weighted-loss path is unverified on GPU.** The weighted loss
+  materialises full logits (batch 1 x 4k x ~248k vocab, bf16 ~2 GB) instead
+  of the fused CE, so peak memory is higher than the 22 GB estimate. Fits
+  48 GB, risky on 24 GB.
+- **`meta.jsonl` is not uploaded by default.** Pass `--data`; without it
+  the weights rely on prompt classification (which matched meta on all
+  4,661 train rows on 2026-12-14) and the val slice losses are lost.
+- **`run_evals.sh` picks `.venv/bin/python` when executable**
+  (`train/eval_box/run_evals.sh:99-101`); in this checkout that is 3.15
+  without torch (`train/README.md:81-83`). Pass
+  `--python .venv/bin/python3.14`.
+- **`--max-hours 3.0` early gate:** v3 has 1,166 steps vs v2's 724. v2 took
+  3,007 s (`states/sft/runs/sft-v2/run_config.json`), so v3 projects to about
+  80 minutes, perhaps 100-110 with the slower weighted loss: inside the cap
+  (the early gate at step 20 will show the real rate).
+- **vLLM LoRA on Qwen3.5:** already used on the v2 eval box (the v2e1/v2e2
+  arms, logs in `scratch/serving/vast_eval/`); v3 adds a second adapter, so
+  keep `--max-loras` >= 2.
