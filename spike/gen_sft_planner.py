@@ -23,13 +23,50 @@ decisions of it, on the teacher's own run.
     export                      chat JSONL: train.jsonl (kept and credited,
                                 the main set) and train_all.jsonl (also the
                                 kept decisions with no progress after them)
+    play-heal SEED_RANGE [WORKERS]
+                                the low-HP generation mode: the same play,
+                                but every harness switch on (facts, status,
+                                move types, field items, target fixes) and
+                                low-HP situations injected on purpose (see
+                                below), written to states/sft/planner_subq_heal
+    classify-lowhp FOLDER       run the low-HP filter over an existing
+                                planner folder (e.g. planner_subq_v4) and
+                                report how many low-HP rows it would keep
+
+Low-HP mode (``play-heal``). At free-movement planner calls, after a short
+warm-up, a seeded draw sometimes (``HEAL_INJECT_RATE``) puts the party in a
+low-HP situation through the simulator's own SetMonData path
+(``SimGame._set_mon``): the lead mon at 5-34% HP, sometimes a poison status,
+sometimes a fainted non-lead member, and a POTION/SUPER POTION in the bag in
+about 60% of the cases (no healing item in the rest). Every decision of the
+world is recorded; the ones at or below ``LOW_HP_PCT`` of the lead's max HP
+carry ``low_hp: true`` and the injected facts.
+
+The low-HP filter (``heal_decision``) keeps a low-HP decision only when the
+teacher ACTS on it in the same reply:
+
+- a usable healing item is in the bag: the reply must write a valid
+  ``use_item("<ITEM>", <slot>)`` line on a party member that the item helps
+  (HP item on a hurt, non-fainted mon; status item on a matching ailment);
+- no usable item: the reply must target a heal place (a POKéMON CENTER door
+  or nurse, the player's house door or Mom), or explicitly say it avoids
+  grass or battles while not targeting an unseen area or an edge (a sweep)
+  and not naming a gym or trainer as the target.
+
+Everything else is dropped: replies that ignore the HP (no heal words), and
+replies that mention healing in a note but go on sweeping. The rule is
+applied by ``load``/``export`` for rows that carry ``low_hp`` and by
+``classify-lowhp`` over any folder.
 
 A reply is kept when: DeepSeek's first reply passed the harness's own
 validation (no repair), every label of the state has a key value (no
 simulator refusal on any path), the prompt re-rendered from the save equals
 the prompt DeepSeek saw and the reply's first label passes the veto. The
 main training set is the kept examples that are also credited by outcome;
-the full set keeps the uncredited ones too. Identical prompts are kept once and at most PER_WORLD_CAP examples come from
+the full set keeps the uncredited ones too. A low-HP row (play-heal) is kept
+by the low-HP filter instead and skips the key's rollouts: its prompt must
+still re-render equal and its reply must still be valid. Identical prompts
+are kept once and at most PER_WORLD_CAP examples come from
 one world. Provider errors are retried and never scored or kept.
 
 Output (git-ignored): states/sft/planner/worlds/<seed>.jsonl (one line per
@@ -44,6 +81,8 @@ import contextlib
 import io
 import json
 import os
+import random
+import re
 import shutil
 import sys
 import tempfile
@@ -125,6 +164,39 @@ NAME_RESAMPLES = 3
 # target" trigger asks the planner again.
 NO_TARGET_STEPS = 3
 DEEPSEEK, DEEPSEEK_THINKING = ARMS[os.environ.get("SFT_TEACHER", "deepseek")]
+
+# -- low-HP generation mode (play-heal) -------------------------------------
+# Its own folder and its own seed range (planner_subq_v2 used 4000-4199,
+# planner_subq_v4 5000-5149).
+HEAL_OUT = Path(os.environ.get(
+    "SFT_PLANNER_HEAL_OUT", ROOT / "states" / "sft" / "planner_subq_heal"))
+HEAL_WORLDS = HEAL_OUT / "worlds"
+# The harness switches the v4 data was made with only target_fixes on; the
+# low-HP mode turns every one of them on, so the prompt shows status, move
+# types and the use_item line and the reply can use a field item.
+HEAL_SWITCHES = {"target_fixes": True, "facts_not_verdicts": True,
+                 "show_status": True, "show_move_types": True,
+                 "field_items": True}
+# sim_config reads the switches from the environment in the helper runners
+# (stem_prompt, the key's rollouts), so play-heal exports them too.
+HEAL_ENV = {"target_fixes": "POKELLMON_TARGET_FIXES",
+            "facts_not_verdicts": "POKELLMON_FACTS_NOT_VERDICTS",
+            "show_status": "POKELLMON_SHOW_STATUS",
+            "show_move_types": "POKELLMON_SHOW_MOVE_TYPES",
+            "field_items": "POKELLMON_FIELD_ITEMS"}
+# The lead mon is "low" at or below this percentage of its max HP (a fainted
+# lead, 0 HP, is included: the task counts "HP 0/24" as low).
+LOW_HP_PCT = 34
+# Share of eligible steps that get a low-HP injection, and the least number
+# of steps between two injections (so potions and damage are not stacked).
+HEAL_INJECT_RATE = 0.5
+HEAL_EVERY_STEPS = 6
+# The first steps of a world are left alone so the world gets going.
+HEAL_WARMUP = 2
+HEAL_ITEM_SHARE = 0.6
+HEAL_STATUS_SHARE = 0.25
+HEAL_FAINT_SHARE = 0.15
+HEAL_ITEMS = ("POTION", "SUPER POTION")
 
 
 class Teacher(ScriptedExecutor):
@@ -209,6 +281,93 @@ class Teacher(ScriptedExecutor):
         return super().act(obs)
 
 
+class HealTeacher(Teacher):
+    """The v4 teacher, but low-HP situations are injected on purpose before a
+    free-movement planner call, so the teacher answers them too.
+
+    The draw is seeded by the world's seed, so a world replays the same
+    injections. The facts are recorded on the decision (``heal_injected``).
+    """
+
+    def __init__(self, game: SimGame, call=DEEPSEEK) -> None:
+        super().__init__(game, call)
+        self.heal_rng = random.Random(game.world.seed * 7919 + 17)
+        self.last_inject_step = -HEAL_EVERY_STEPS
+        self.pending_injection: dict | None = None
+        self.heal_injected: dict | None = None
+        self.low_hp = False
+        self.lead_hp = self.lead_max_hp = 0
+
+    def maybe_inject_step(self, step: int) -> bool:
+        """Before a step's pre-state is saved (a clean step boundary, so the
+        prompt re-renders from it), sometimes put the party in a low-HP
+        situation. Injecting at the boundary instead of inside the planner
+        call keeps ``prompt_matches`` true: the saved game state then holds
+        the injected HP and bag."""
+        if step < HEAL_WARMUP or \
+                step - self.last_inject_step < HEAL_EVERY_STEPS or \
+                self.heal_rng.random() >= HEAL_INJECT_RATE:
+            return False
+        self.last_inject_step = step
+        self.pending_injection = inject_low_hp(self.game, self.heal_rng)
+        return True
+
+    def plan(self, obs):
+        self.heal_injected, self.pending_injection = \
+            self.pending_injection, None
+        lead = self.game.party[0] if self.game.party else None
+        if lead is not None:
+            self.lead_hp, self.lead_max_hp = lead["hp"], lead["max_hp"]
+            # The filter is for out-of-battle decisions: use_item is a field
+            # action and a battle prompt has its own tools.
+            self.low_hp = bool(
+                obs.situation == "free"
+                and lead["hp"] * 100 <= LOW_HP_PCT * max(1, lead["max_hp"]))
+        return super().plan(obs)
+
+
+def inject_low_hp(game: SimGame, rng: random.Random) -> dict:
+    """Put the party in a low-HP situation through the simulator's own
+    SetMonData path (``SimGame._set_mon``), varying it as the data needs:
+    lead 5-34% HP, sometimes poisoned, sometimes a fainted second mon, and a
+    POTION/SUPER POTION in the bag in HEAL_ITEM_SHARE of the cases (none in
+    the rest, so the right plan is to go heal or stay out of trouble)."""
+    from pokellmon.items import STATUS_POISON
+    lead = 0
+    mon = game.mons[lead] if game.mons is not None else game.party[lead]
+    max_hp = game.party[lead]["max_hp"]
+    percent = rng.randint(5, LOW_HP_PCT)
+    hp = max(1, max_hp * percent // 100)
+    game._set_mon(mon, hp=hp)
+    info = {"hp": hp, "max_hp": max_hp, "percent": percent}
+    if rng.random() < HEAL_STATUS_SHARE:
+        game._set_mon(mon, status=STATUS_POISON)
+        info["status"] = "POISON"
+    if len(game.party) > 1 and rng.random() < HEAL_FAINT_SHARE:
+        other = game.mons[1] if game.mons is not None else game.party[1]
+        if game._mon_hp(other) > 0:
+            game._set_mon(other, hp=0)
+            info["fainted"] = 1
+    if rng.random() < HEAL_ITEM_SHARE:
+        name = HEAL_ITEMS[1] if rng.random() < 0.3 else HEAL_ITEMS[0]
+        game.add_item(name, 1)
+        info["added"] = name
+    else:
+        removed = []
+        for name in (*HEAL_ITEMS, "HYPER POTION", "MAX POTION",
+                     "FULL RESTORE"):
+            slot = next((slot for slot in game.bag["items"]
+                         if slot["name"] == name), None)
+            if slot:
+                game.remove_item(name, slot["quantity"])
+                removed.append(name)
+        info["removed"] = removed
+    if "status" in info and rng.random() < 0.5:
+        game.add_item("ANTIDOTE", 1)
+        info["added_status_item"] = "ANTIDOTE"
+    return info
+
+
 def world_setting(seed: int) -> bool:
     """Battle gates on odd seeds, off on even ones."""
     return seed % 2 == 1
@@ -226,7 +385,8 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
               out_dir: Path = WORLDS, log=print,
               key_decisions: bool = True, teacher_class: type = Teacher,
               game_kwargs: dict | None = None,
-              battle_player=None) -> dict:
+              battle_player=None,
+              switches: dict | None = None) -> dict:
     """Play one world; write its decisions and summary to out_dir/seed.jsonl.
 
     ``teacher_class`` lets an eval swap the planner's reply source (it must
@@ -255,7 +415,11 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
         battle_log: list[str] = []
         teacher.battle_player = recorded_battles(
             battle_player or default_battle_player(), battle_log)
-        sim = SimRunner(game, policy=teacher, config=sim_config(MAX_STEPS))
+        config = sim_config(MAX_STEPS)
+        for name, value in (switches or {}).items():
+            setattr(config, name, value)
+        teacher.switches = dict(switches or {})
+        sim = SimRunner(game, policy=teacher, config=config)
         sim.start()
         harness = sim.harness
         # SimRunner.start leaves this unset; save_memory needs it and
@@ -270,6 +434,10 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
         def keyed_step() -> None:
             saved = False
             if game.battle is None:
+                # A low-HP injection goes in before the pre-state is saved,
+                # so the saved state is a clean step boundary that holds it.
+                if isinstance(teacher, HealTeacher):
+                    teacher.maybe_inject_step(harness.step)
                 harness.save_memory(pre)
                 saved = True
             chats_before = len(teacher.chats)
@@ -321,6 +489,7 @@ def play_seed(seed: int, call=DEEPSEEK, max_decisions: int = MAX_DECISIONS,
                    "first_stage_starter": True,
                    "worldgen_version": world.worldgen_version,
                    "target_fixes": harness.config.target_fixes,
+                   "switches": dict(switches or {}),
                    "stop": stop, "steps": harness.step,
                    "battle_player": battle_player_name(teacher.battle_player),
                    "decisions": counts["decisions"],
@@ -370,6 +539,11 @@ def decision(seed, gates, step, row, chats, saved, key, world, pre,
         "quest_scores": teacher.quest_scores,
         "quest_stay": teacher.quest_stay,
         "quest_progress": teacher.progress,
+        "low_hp": bool(getattr(teacher, "low_hp", False)),
+        "lead_hp": getattr(teacher, "lead_hp", 0),
+        "lead_max_hp": getattr(teacher, "lead_max_hp", 0),
+        "heal_injected": getattr(teacher, "heal_injected", None),
+        "switches": dict(getattr(teacher, "switches", {})),
     }
     if not saved:
         record.update(keyed=False, why_unkeyed="no save (battle)")
@@ -379,27 +553,57 @@ def decision(seed, gates, step, row, chats, saved, key, world, pre,
         started = time.monotonic()
         with contextlib.redirect_stdout(io.StringIO()):
             rendered = stem_prompt(world, pre)
-            values = key.score_state(pre)
-        ok, allowed = acceptable(values)
-        record.update(
-            keyed=True, prompt_matches=rendered == first["prompt"],
-            key={label: ({"value": e["value"], "blackout": e["blackout"],
-                          "draws": [d["best"] for d in e["draws"]],
-                          "paths": [d["path"] for d in e["draws"]]}
-                         if "value" in e else e)
-                 for label, e in values.items()},
-            acceptable=ok, allowed=allowed,
-            unsupported=[label for label, e in values.items()
-                         if "unsupported" in e],
-            key_seconds=round(time.monotonic() - started, 1))
+        record["prompt_matches"] = rendered == first["prompt"]
+        if not record["prompt_matches"]:
+            record["prompt_diff"] = first_difference(rendered, first["prompt"])
+        if record["low_hp"]:
+            # A low-HP row is kept by the low-HP filter (is_kept), not the
+            # quest veto; the three-draw key over every label is the slow
+            # part of a world, so it is skipped here.
+            record.update(keyed=False, why_unkeyed="low HP (filter is its key)")
+        else:
+            with contextlib.redirect_stdout(io.StringIO()):
+                values = key.score_state(pre)
+            ok, allowed = acceptable(values)
+            record.update(
+                keyed=True,
+                key={label: ({"value": e["value"], "blackout": e["blackout"],
+                              "draws": [d["best"] for d in e["draws"]],
+                              "paths": [d["path"] for d in e["draws"]]}
+                             if "value" in e else e)
+                     for label, e in values.items()},
+                acceptable=ok, allowed=allowed,
+                unsupported=[label for label, e in values.items()
+                             if "unsupported" in e])
+        record["key_seconds"] = round(time.monotonic() - started, 1)
     record["kept"] = is_kept(record)  # recomputed by load()
     return record
+
+
+def first_difference(saved: str, live: str) -> dict:
+    """The first line where a re-rendered prompt differs from the one the
+    teacher saw (for the prompt_matches check)."""
+    a, b = saved.splitlines(), live.splitlines()
+    for index, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return {"line": index, "saved": x[:200], "live": y[:200]}
+    return {"line": min(len(a), len(b)),
+            "saved": "<end>" if len(a) <= len(b) else a[len(b)][:200],
+            "live": "<end>" if len(b) <= len(a) else b[len(a)][:200]}
 
 
 def is_kept(record: dict) -> bool:
     """Valid, keyed, re-rendered equal, and the first label passes the
     key's veto. ``export`` writes the credited ones as the main file and
-    all of them as the full set."""
+    all of them as the full set.
+
+    A low-HP row is judged by the low-HP filter instead of the quest veto:
+    going to heal is often the right plan but finds nothing new, so the key
+    would veto it (and its three-draw rollouts are skipped for those rows).
+    The replayability checks (valid, re-rendered equal) stay."""
+    if record.get("low_hp"):
+        return bool(record["valid_first"] and record.get("prompt_matches")
+                    and record.get("heal_pass"))
     return bool(record["valid_first"] and record.get("keyed")
                 and not record.get("unsupported")
                 and record.get("prompt_matches")
@@ -447,6 +651,252 @@ def play(seeds: list[int], workers: int) -> None:
                   f"{result.get('seconds')} s", flush=True)
 
 
+def _play_heal_job(seed: int) -> dict:
+    log_path = HEAL_OUT / "logs" / f"{seed}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w") as log_file:
+        def log(line: str) -> None:
+            log_file.write(line + "\n")
+            log_file.flush()
+        try:
+            return play_seed(seed, out_dir=HEAL_WORLDS, log=log,
+                             teacher_class=HealTeacher,
+                             switches=HEAL_SWITCHES)
+        except Exception:  # noqa: BLE001 - one world's bug, recorded
+            log(traceback.format_exc())
+            return {"seed": seed, "stop": "error (see log)"}
+
+
+def play_heal(seeds: list[int], workers: int) -> None:
+    """The low-HP generation mode: every switch on, SubQ teacher, its own
+    folder and seed range."""
+    from sft_gates import require_fixes
+    # The gate, stem_prompt and the key's rollouts read the env switches;
+    # the live world is also given them directly (HEAL_SWITCHES).
+    for name, variable in HEAL_ENV.items():
+        os.environ[variable] = "1" if HEAL_SWITCHES[name] else "0"
+    require_fixes()
+    HEAL_WORLDS.mkdir(parents=True, exist_ok=True)
+    todo = [seed for seed in seeds
+            if not (HEAL_WORLDS / f"{seed}.jsonl").exists()]
+    print(f"low-HP mode, switches {HEAL_SWITCHES}: "
+          f"{len(seeds) - len(todo)} done, {len(todo)} to play, "
+          f"{workers} workers", flush=True)
+    with cf.ProcessPoolExecutor(workers) as pool:
+        futures = {pool.submit(_play_heal_job, seed): seed for seed in todo}
+        for future in cf.as_completed(futures):
+            result = future.result()
+            print(f"seed {futures[future]}: {result.get('stop')} "
+                  f"decisions {result.get('decisions')} "
+                  f"{result.get('seconds')} s", flush=True)
+
+
+# -- low-HP filter ---------------------------------------------------------
+
+_PARTY = re.compile(r"^Party: (.*)$", re.MULTILINE)
+_MON = re.compile(r"^(.*?) Lv(\d+) HP (\d+)/(\d+)(?: ([A-Z]{3}))?")
+_BAG = re.compile(r"^Bag: (.*)$", re.MULTILINE)
+_CHECK = re.compile(r"^([A-Z]+\d*)\s+(\S+)")
+_LOCATION = re.compile(r"^Location: (.*?) \(\d+, \d+\)$", re.MULTILINE)
+_ITEM_USE = re.compile(
+    r'use_item\(\s*"([^"]+)"\s*,\s*([1-6])\s*\)', re.IGNORECASE)
+# A reply that names healing is held to the rule: it must act, not only talk.
+_HEAL_WORDS = re.compile(
+    r"(?i)\b(hp|health|heal|healing|potion|hurt|low|faint\w*)\b")
+_AVOID = re.compile(
+    r"(?i)avoid(?:ing)? (?:the )?(?:tall )?grass|stay (?:out|away) "
+    r"(?:of|from) (?:the )?grass|skip (?:the )?grass|leave the grass|"
+    r"avoid(?:ing)? (?:wild )?battles?|no (?:more )?battles|"
+    r"don'?t (?:fight|battle)|stop battling")
+_HEAL_PLACE = re.compile(
+    r"(?i)pok[eé]mon center|\bcenter\b|\bcentre\b|\bheal\b|\bmom\b|"
+    r"player'?s house")
+_CHECK_KINDS = {"sign", "door", "person", "npc", "unseen", "area", "edge",
+                "item", "warp", "blocked", "object"}
+_STATUS_TOKENS = {"PSN": "STATUS_POISON", "TOX": "STATUS_TOXIC",
+                  "PAR": "STATUS_PARALYSIS", "SLP": "STATUS_SLEEP",
+                  "BRN": "STATUS_BURN", "FRZ": "STATUS_FREEZE"}
+
+
+def prompt_party(prompt: str) -> list[dict]:
+    """The party lines the planner saw: name, level, hp, max_hp, status."""
+    match = _PARTY.search(prompt)
+    if not match or match.group(1).strip() == "none":
+        return []
+    party = []
+    for chunk in match.group(1).split("; "):
+        mon = _MON.match(chunk)
+        if mon:
+            party.append({"name": mon.group(1).strip(),
+                          "level": int(mon.group(2)),
+                          "hp": int(mon.group(3)),
+                          "max_hp": int(mon.group(4)),
+                          "status": mon.group(5) or ""})
+    return party
+
+
+def prompt_bag(prompt: str) -> dict[str, int]:
+    match = _BAG.search(prompt)
+    if not match or match.group(1).strip() == "empty":
+        return {}
+    bag = {}
+    for chunk in match.group(1).split(", "):
+        slot = re.match(r"^(.*) x(\d+)$", chunk)
+        if slot:
+            bag[slot.group(1)] = int(slot.group(2))
+    return bag
+
+
+def prompt_checklist(prompt: str) -> dict[str, dict]:
+    """label -> {kind, text}, from the CHECKLIST block only."""
+    if "== CHECKLIST ==" not in prompt:
+        return {}
+    points = {}
+    block = prompt.split("== CHECKLIST ==", 1)[1].lstrip("\n")
+    for line in block.splitlines():
+        if not line.strip() or line.startswith(("==", "Not done")):
+            break
+        item = _CHECK.match(line)
+        if item and item.group(2) in _CHECK_KINDS:
+            points[item.group(1)] = {"kind": item.group(2), "text": line}
+    return points
+
+
+def prompt_location(prompt: str) -> str:
+    match = _LOCATION.search(prompt)
+    return match.group(1) if match else ""
+
+
+def _status_bits(token: str) -> int:
+    from pokellmon import items
+    return getattr(items, _STATUS_TOKENS[token], 0)
+
+
+def usable_items(party: list[dict], bag: dict[str, int]) -> list[str]:
+    """Bag items that would help some party member right now (the filter
+    only requires the reply to use one of these)."""
+    from pokellmon import items
+    usable = []
+    for name, quantity in bag.items():
+        if quantity <= 0:
+            continue
+        if name in items.HP_ITEMS and any(
+                mon["hp"] > 0 and mon["hp"] < mon["max_hp"] for mon in party):
+            usable.append(name)
+        elif name in items.STATUS_ITEMS:
+            mask = items.STATUS_ITEMS[name]
+            if any(mon["hp"] > 0 and _status_bits(mon["status"]) & mask
+                   for mon in party if mon["status"] in _STATUS_TOKENS):
+                usable.append(name)
+    return usable
+
+
+def valid_item_use(item: str, slot: int, party: list[dict],
+                   bag: dict[str, int]) -> tuple[bool, str]:
+    from pokellmon import items
+    if bag.get(item, 0) <= 0:
+        return False, f"{item} is not in the bag"
+    if not 1 <= slot <= len(party):
+        return False, f"party slot {slot} is empty"
+    mon = party[slot - 1]
+    if mon["hp"] <= 0:
+        return False, f"slot {slot} has fainted"
+    if item in items.HP_ITEMS and mon["hp"] < mon["max_hp"]:
+        return True, ""
+    if item in items.STATUS_ITEMS and mon["status"] in _STATUS_TOKENS and \
+            _status_bits(mon["status"]) & items.STATUS_ITEMS[item]:
+        return True, ""
+    return False, f"{item} would not help slot {slot}"
+
+
+def heal_target(label: str | None, points: dict[str, dict], raw: str,
+                location: str) -> bool:
+    """Does the first target go to a heal place (a center door or nurse, the
+    player's house door or Mom)?"""
+    if not label:
+        return False
+    entry = points.get(label) or {}
+    line, kind = entry.get("text", ""), entry.get("kind", "")
+    if kind == "door":
+        if re.search(r"(?i)-> .*(pok[eé]mon center|player'?s house)", line):
+            return True
+        return bool(_HEAL_PLACE.search(raw))
+    if kind in ("person", "npc"):
+        if re.search(r"(?i)pok[eé]mon center|\bheal\b|\bmom\b", line):
+            return True
+        return ("Center" in location or "house" in location.lower()) and \
+            bool(_HEAL_PLACE.search(raw))
+    return False
+
+
+def heal_decision(prompt: str, raw: str,
+                  field_items: bool | None = None) -> dict:
+    """The low-HP filter for one planner decision (rule in the module
+    docstring). Returns the facts it read and ``passes`` with a reason.
+
+    ``field_items`` defaults to whether the prompt carries the use_item
+    sentence, so an old prompt (the switch off) never credits an item line
+    the harness would not have executed.
+    """
+    party, bag = prompt_party(prompt), prompt_bag(prompt)
+    points, location = prompt_checklist(prompt), prompt_location(prompt)
+    if field_items is None:
+        field_items = 'use_item("<ITEM NAME>"' in prompt
+    lead = party[0] if party else {"hp": 0, "max_hp": 1}
+    low = bool(party and lead["hp"] * 100 <= LOW_HP_PCT * lead["max_hp"])
+    label = first_label(raw)
+    target = points.get(label or "", {})
+    usable = usable_items(party, bag)
+    mention = bool(_HEAL_WORDS.search(raw))
+    result = {"low_hp": low, "lead_hp": lead["hp"],
+              "lead_max_hp": lead["max_hp"], "target": label,
+              "target_kind": target.get("kind", ""),
+              "usable_items": usable, "mentions_heal": mention,
+              "field_items": field_items, "passes": False, "reason": ""}
+    if not low:
+        result["reason"] = "not low HP"
+        return result
+    uses = _ITEM_USE.findall(raw)
+    if uses:
+        if not field_items:
+            result["reason"] = "item line but field_items is off"
+            return result
+        checks = [valid_item_use(item, int(slot), party, bag)
+                  for item, slot in uses]
+        result["item_use"] = [{"item": item, "slot": int(slot),
+                               "ok": good, "why": why}
+                              for (item, slot), (good, why)
+                              in zip(uses, checks)]
+        from pokellmon import items
+        heals_hp = any(good and item in items.HP_ITEMS
+                       for (item, _), (good, _) in zip(uses, checks))
+        # A status cure alone does not answer low HP: it only counts when the
+        # plan also goes to a heal place.
+        if heals_hp or (any(good for good, _ in checks)
+                        and heal_target(label, points, raw, location)):
+            result.update(passes=True, reason="item")
+        elif any(good for good, _ in checks):
+            result["reason"] = "cured status but kept sweeping"
+        else:
+            result["reason"] = "invalid item use"
+        return result
+    if usable:
+        result["reason"] = "left HP low with a usable item in the bag"
+        return result
+    if heal_target(label, points, raw, location):
+        result.update(passes=True, reason="heal_target")
+        return result
+    # A label the CHECKLIST does not show (a truncated block) is treated as
+    # a sweep: saying "avoid battles" while walking into the unknown is not
+    # acting on the HP.
+    sweep = target.get("kind") in ("unseen", "edge") or not target
+    if _AVOID.search(raw) and not sweep:
+        result.update(passes=True, reason="avoids")
+        return result
+    result["reason"] = "sweeps despite low HP" if mention else "ignores HP"
+    return result
+
+
 # -- report and export ----------------------------------------------------
 
 def load(folder: Path = WORLDS) -> tuple[list[dict], list[dict]]:
@@ -465,6 +915,14 @@ def load(folder: Path = WORLDS) -> tuple[list[dict], list[dict]]:
             if row.get("keyed"):  # the current rules
                 row["acceptable"], row["allowed"] = acceptable(row["key"])
                 row["hindsight"] = hindsight_acceptable(row["key"])[0]
+            if "low_hp" in row:
+                switches = row.get("switches") or {}
+                row["heal"] = heal_decision(
+                    row["prompt"], row["raw"],
+                    field_items=(bool(switches["field_items"])
+                                 if "field_items" in switches else None))
+                row["heal_pass"] = row["heal"]["passes"]
+                row["low_hp"] = row["heal"]["low_hp"]
             row["kept"] = is_kept(row)
             row["credited"] = False
         end = next((row for row in rows if row["kind"] == "world"), None)
@@ -526,13 +984,28 @@ def select(decisions: list[dict], dropped: Counter | None = None) -> list[dict]:
     for seed, rows in sorted(by_world.items()):
         dropped["over the per-world cap"] += max(0, len(rows) - PER_WORLD_CAP)
         if len(rows) > PER_WORLD_CAP:
-            first = evenly([r for r in rows if r["credited"]],
-                           PER_WORLD_CAP)
-            rest = [row for row in rows if not row["credited"]]
-            rows = sorted(first + evenly(rest, PER_WORLD_CAP - len(first)),
+            # Heal examples first (the point of the low-HP set), then
+            # credited decisions, then the rest, each spread evenly.
+            first = evenly([r for r in rows if r.get("low_hp")
+                            and r.get("heal_pass")], PER_WORLD_CAP)
+            taken = {id(row) for row in first}
+            second = evenly([r for r in rows if id(r) not in taken
+                             and r["credited"]], PER_WORLD_CAP - len(first))
+            taken |= {id(row) for row in second}
+            third = evenly([r for r in rows if id(r) not in taken],
+                           PER_WORLD_CAP - len(first) - len(second))
+            rows = sorted(first + second + third,
                           key=lambda row: row["step"])
         chosen += rows
     return chosen
+
+
+def preferred(record: dict) -> bool:
+    """The main set: a kept low-HP row the filter passes (it acts on the HP),
+    or an ordinary decision credited by outcome. The per-world cap fills
+    these first, so a world's heal examples are not crowded out by sweeps."""
+    return bool((record.get("low_hp") and record.get("heal_pass"))
+                or record.get("credited"))
 
 
 # Characters per prompt token, measured on 195 logged Qwen3.5-9B planner
@@ -550,7 +1023,7 @@ def report() -> None:
     decisions, worlds = load()
     dropped = Counter()
     chosen = select(decisions, dropped)
-    main = [d for d in chosen if d["credited"]]
+    main = [d for d in chosen if preferred(d)]
     print(f"TRAINING SET: {len(main)} credited examples from "
           f"{len({d['seed'] for d in main})} worlds ({TRAIN.name}); full set "
           f"{len(chosen)} from {len({d['seed'] for d in chosen})} worlds "
@@ -596,6 +1069,20 @@ def report() -> None:
     print(f"kept (veto) {kept}/{total}; credited {credited}/{total}; kept and "
           f"credited {strict}/{total} (before dedupe, real names and the "
           "per-world cap)")
+    low = [d for d in decisions if d.get("low_hp")]
+    if low:
+        passed = [d for d in low if d["heal_pass"]]
+        kept_low = [d for d in chosen if d.get("low_hp") and d["heal_pass"]]
+        print(f"low HP: {len(low)} decisions, the filter passes {len(passed)} "
+              f"({len(passed) / len(low):.0%}); in the full set {len(kept_low)}")
+        print("  reasons:", dict(Counter(
+            d["heal"]["reason"] for d in low).most_common()))
+        print("  passes by reason:", dict(Counter(
+            d["heal"]["reason"] for d in passed)))
+        with_item = [d for d in low if d["heal"]["usable_items"]]
+        print(f"  a usable item was in the bag in {len(with_item)} of them; "
+              f"the reply used it in "
+              f"{sum(d['heal']['reason'] == 'item' for d in with_item)}")
     keyed = [d for d in decisions if d.get("keyed") and not d.get("unsupported")]
     print("why unkeyed:", dict(Counter(d.get("why_unkeyed") for d in decisions
                                        if not d.get("keyed"))))
@@ -658,7 +1145,7 @@ def report() -> None:
 def export() -> None:
     decisions, _ = load()
     chosen = select(decisions)
-    main = [d for d in chosen if d["credited"]]
+    main = [d for d in chosen if preferred(d)]
 
     def write(path: Path, rows: list[dict], meta_path: Path) -> None:
         with path.open("w") as train, meta_path.open("w") as meta:
@@ -669,13 +1156,22 @@ def export() -> None:
                 train.write(json.dumps({"messages": [
                     {"role": "user", "content": d["prompt"]},
                     {"role": "assistant", "content": d["raw"]}]}) + "\n")
-                meta.write(json.dumps({
-                    key: d[key] for key in (
+                row = {
+                    key: d.get(key) for key in (
                         "seed", "battle_gates", "step", "map", "trigger",
                         "label", "acceptable", "allowed", "quest_scores",
                         "quest_stay", "quest_progress", "credited")}
-                    | {"values": {label: e.get("value") for label, e in
-                                  d["key"].items()}}) + "\n")
+                row["values"] = {label: e.get("value") for label, e in
+                                 (d.get("key") or {}).items()}
+                # The low-HP rows keep their tag, why the filter passed
+                # them, and the switches the prompt was rendered with.
+                for key in ("low_hp", "lead_hp", "lead_max_hp", "heal_pass",
+                            "switches"):
+                    if key in d:
+                        row[key] = d[key]
+                if d.get("heal"):
+                    row["heal_reason"] = d["heal"]["reason"]
+                meta.write(json.dumps(row) + "\n")
 
     write(TRAIN, main, TRAIN_META)
     write(TRAIN_ALL, chosen, TRAIN_ALL_META)
@@ -692,6 +1188,55 @@ def export() -> None:
           f"{len(chosen)} to {TRAIN_ALL.name} (+ {TRAIN_ALL_META.name})")
 
 
+def classify_lowhp(folder: Path, examples: int = 5) -> None:
+    """Run the low-HP filter over every decision of an existing planner
+    folder and report how many low-HP rows it would keep, with examples.
+    Nothing is written."""
+    folder = folder / "worlds" if (folder / "worlds").is_dir() else folder
+    rows = []
+    for path in sorted(folder.glob("*.jsonl")):
+        if path.name.endswith(".provider_failed.jsonl"):
+            continue
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            if row.get("kind") == "decision":
+                row["heal"] = heal_decision(row["prompt"], row["raw"],
+                                            field_items=None)
+                rows.append(row)
+    low = [row for row in rows if row["heal"]["low_hp"]]
+    passed = [row for row in low if row["heal"]["passes"]]
+    with_item = [row for row in low if row["heal"]["usable_items"]]
+    print(f"{folder}: {len(rows)} decisions, {len(low)} low HP "
+          f"(lead at or below {LOW_HP_PCT}% of max)")
+    if not low:
+        return
+    print(f"filter passes {len(passed)} ({len(passed) / len(low):.0%})")
+    print("  passes by reason:", dict(Counter(
+        row["heal"]["reason"] for row in passed)))
+    print("  all low-HP reasons:", dict(Counter(
+        row["heal"]["reason"] for row in low).most_common()))
+    print(f"  a usable healing item was in the bag in {len(with_item)}; "
+          f"the reply used it in "
+          f"{sum(row['heal']['reason'] == 'item' for row in with_item)}")
+    mentioned = [row for row in low
+                 if not row["heal"]["passes"] and row["heal"]["mentions_heal"]]
+    ignored = [row for row in low
+               if not row["heal"]["passes"] and not row["heal"]["mentions_heal"]]
+    print(f"  dropped: {len(mentioned)} mention healing but do not act, "
+          f"{len(ignored)} say nothing about HP")
+    for name, group in (("KEPT", passed), ("DROPPED", [row for row in low
+                                                       if not row["heal"]
+                                                       ["passes"]])):
+        print(f"  {name} examples:")
+        for row in group[:examples]:
+            print(f"    seed {row['seed']} step {row['step']} "
+                  f"HP {row['heal']['lead_hp']}/{row['heal']['lead_max_hp']} "
+                  f"target {row['heal']['target']} "
+                  f"({row['heal']['target_kind']}) -> {row['heal']['reason']}")
+            print(f"      bag {row['heal']['usable_items'] or 'no usable item'}"
+                  f"; reply: {' '.join(row['raw'].split())[:220]}")
+
+
 def parse_seeds(text: str) -> list[int]:
     seeds = []
     for part in text.split(","):
@@ -705,6 +1250,11 @@ if __name__ == "__main__":
     if command == "play":
         play(parse_seeds(sys.argv[2]),
              int(sys.argv[3]) if len(sys.argv) > 3 else 4)
+    elif command == "play-heal":
+        play_heal(parse_seeds(sys.argv[2]),
+                  int(sys.argv[3]) if len(sys.argv) > 3 else 4)
+    elif command == "classify-lowhp":
+        classify_lowhp(Path(sys.argv[2]) if len(sys.argv) > 2 else HEAL_OUT)
     elif command == "export":
         export()
     else:

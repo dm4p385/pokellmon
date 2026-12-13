@@ -212,13 +212,23 @@ def sim_config(max_steps: int | None = 0) -> RunConfig:
 
     ``POKELLMON_TARGET_FIXES=1`` turns on ``RunConfig.target_fixes`` (off by
     default, so recorded runs and datasets replay unchanged); an env switch
-    so the eval scripts' worker processes inherit it."""
+    so the eval scripts' worker processes inherit it. The other harness
+    switches have the same env names as the prompt-affecting spike scripts
+    (``POKELLMON_FACTS_NOT_VERDICTS``, ``POKELLMON_SHOW_STATUS``,
+    ``POKELLMON_SHOW_MOVE_TYPES``, ``POKELLMON_FIELD_ITEMS``), all off by
+    default."""
     return RunConfig(policy_name="llm", max_steps=max_steps,
                      max_model_calls=10_000, max_tokens=10**9,
                      max_seconds=10**6, store_prompts=False,
                      game_clock="pause", fps=60,
                      target_fixes=os.environ.get(
                          "POKELLMON_TARGET_FIXES") == "1",
+                     facts_not_verdicts=os.environ.get(
+                         "POKELLMON_FACTS_NOT_VERDICTS") == "1",
+                     show_status=os.environ.get(
+                         "POKELLMON_SHOW_STATUS") == "1",
+                     show_move_types=os.environ.get(
+                         "POKELLMON_SHOW_MOVE_TYPES") == "1",
                      field_items=os.environ.get(
                          "POKELLMON_FIELD_ITEMS") == "1")
 
