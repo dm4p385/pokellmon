@@ -61,7 +61,8 @@ class DropRule(unittest.TestCase):
         self.assertEqual(data["rows"], [["battle_solver", 5, 0],
                                         ["battle_solver_v5", 1, 0]])
         # A second update adds nothing.
-        self.assertEqual(honest.update_drops(self.drops, ("battle_solver_v5",)),
+        self.assertEqual(honest.update_drops(self.drops, ("battle_solver_v5",),
+                                             values=self.values),
                          [])
 
 

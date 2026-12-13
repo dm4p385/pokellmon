@@ -74,18 +74,10 @@ def honest_decision(sid: str, seed: int, index: int, scenario: dict, prefix: lis
     offs = key_offsets(n)
     per: dict[str, dict] = {}
     for c, name in zip(raw, names):
-        per[name] = {}
-        for p in B.PORTFOLIO:
-            ds = []
-            for o in offs:
-                w = B._open(fac, prefix, o, (c,))
-                if w.battle is None:
-                    ds.append(B._draw(w, ctx))
-                    continue
-                B._to_menu(w)
-                ds.append(B._draw(w, ctx) if w.battle.outcome is not None
-                          else B._playout(w, B.POLICIES[p], ctx))
-            per[name][p] = ds
+        per[name] = {p: [] for p in B.PORTFOLIO}
+        for o in offs:
+            for p, draw in B._policy_draws(fac, prefix, o, (c,), ctx).items():
+                per[name][p].append(draw)
     clair = {a: [None] * len(offs) for a in names}
     for a in names:
         for i in range(len(offs)):

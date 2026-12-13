@@ -699,15 +699,13 @@ def _playout(walk: _Walk, choose, ctx: _Ctx,
     return _draw(walk, ctx)
 
 
-def _portfolio(factory, prefix, offset: int, path: tuple,
-               ctx: _Ctx, walk: _Walk | None = None) -> dict:
-    """The best draw of the portfolio played from the end of ``path``.
-
+def _policy_draws(factory, prefix, offset: int, path: tuple,
+                  ctx: _Ctx, walk: _Walk | None = None) -> dict[str, dict]:
+    """Every portfolio policy's draw played from the end of ``path``.
     ``walk`` (when given) is an already-opened walk at the menu at the end of
     ``path``: the first policy reuses it instead of replaying the battle.
     A policy that would play exactly the same choices as one already played
-    takes its draw without replaying (``_playout``'s shadows); the draws are
-    then folded in portfolio order, so ties resolve as before."""
+    takes its draw without replaying (``_playout``'s shadows)."""
     draws: dict[str, dict] = {}
     for name in ctx.policies:
         if name in draws:
@@ -731,6 +729,14 @@ def _portfolio(factory, prefix, offset: int, path: tuple,
         draws[name] = draw
         for other in same:
             draws[other] = dict(draw)
+    return draws
+
+
+def _portfolio(factory, prefix, offset: int, path: tuple,
+               ctx: _Ctx, walk: _Walk | None = None) -> dict:
+    """The best draw of the portfolio played from the end of ``path``, the
+    draws folded in portfolio order so ties resolve as before."""
+    draws = _policy_draws(factory, prefix, offset, path, ctx, walk)
     best = None
     for name in ctx.policies:
         best = _better(best, draws[name])
