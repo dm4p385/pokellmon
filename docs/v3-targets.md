@@ -16,3 +16,20 @@ show_move_types, field_items).
 Base 9B and v2e2 are re-run on E5 with the same switches on the v3 eval box,
 so the paired comparisons use identical prompts. The reference numbers above
 are from runs without the new switches.
+
+## Low-HP probe calibration (2026-12-14, before v3 is trained or scored)
+
+`spike/eval_low_hp.py` on `states/eval/low_hp_sw_tf_fnv_ss_smt_fi` (100
+prompts, seeds 900000-900099, 50 with a POTION in the bag, 50 without; all
+five switches on). Success = heals with an item or targets a heal place.
+
+| Arm | Potion (n=50) | No potion (n=50) | All (n=100) |
+|---|---|---|---|
+| random | 50.0% [36.6, 63.4] | 18.0% [9.8, 30.8] | 34% |
+| rule (always heals) | 100% | 100% | 100% |
+| subq (the teacher) | 74.0% [60.4, 84.1] | 42.0% [29.4, 55.8] | 58% |
+
+The 70% bar sits above the teacher (58%) and random (34%) and below the
+always-heal rule, so it separates the arms; it is kept unchanged. The base
+9B and v2e2 are measured on the eval box with the same switches (the probe's
+model arms crashed before c882d3d, so no earlier model numbers exist).
