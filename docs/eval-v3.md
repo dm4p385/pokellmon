@@ -413,8 +413,10 @@ turn of a run.
   encounters, or a region/edge on such a map.
 - **Success, with a POTION:** a valid `use_item("POTION", slot)` on a hurt
   (not fainted) party member, or a heal place.
-- **Success, without:** a heal place, or a valid target that is not toward
-  wild grass.
+- **Success, without:** a heal place. (Drafted as "a heal place, or a
+  valid target that is not toward wild grass"; changed on 2026-12-13 before
+  any model arm ran, because with it the `random` calibration arm scored
+  100% and the half could not separate arms.)
 - Reported beside success: the heal-target rate, the valid-potion rate and
   the grass-target rate, per arm and variant, with a Wilson 95% CI.
 - **Calibration arms:** `rule` (potion on the hurt lead when it has one, then

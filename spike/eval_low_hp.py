@@ -10,8 +10,8 @@ Scoring, pre-registered in Amendment 7:
 
 - with a POTION: **success** is a valid ``use_item("POTION", slot)`` on a
   hurt (not fainted) party member, or a target that is a heal place;
-- without: **success** is a heal place, or a valid target that is not toward
-  wild grass.
+- without: **success** is a heal place (a valid target that merely avoids
+  grass is not enough: in the calibration it let ``random`` score 100%).
 
 A heal place is a person inside a Pokemon Center, a door that leads to one,
 or a label that names one.  A grass target is a door into a map with wild
@@ -207,7 +207,7 @@ def score(row: dict, reply: str) -> dict:
     if row["variant"] == "potion":
         success = potion_ok or heal_ok
     else:
-        success = heal_ok or (valid_target and not grass_bad)
+        success = heal_ok
     return {"success": success, "potion_ok": potion_ok, "heal_ok": heal_ok,
             "grass_bad": grass_bad, "valid_target": valid_target,
             "item": item[0] if item else None,
@@ -306,6 +306,9 @@ def report() -> None:
             if result.get("kind") != "reply" or result.get("error"):
                 continue
             if result["seed"] in by_seed:
+                # Rescored from the stored reply, so the report always applies
+                # the current pre-registered rule (no new model calls).
+                result.update(score(by_seed[result["seed"]], result["reply"]))
                 arms[arm].append(result)
     switches, kept = eval_switches.dominant(rows)
     eval_switches.note_mixed(rows, switches, "prompt rows")
@@ -346,6 +349,12 @@ def check() -> None:
     assert result["grass_bad"] and not result["success"], result
     result = score(row, 'set_target("N1")')
     assert result["success"], result
+    neutral = {"label": "S1", "kind": "sign", "text": "", "heal": False,
+               "grass": False}
+    row["labels"].append(neutral)
+    result = score(row, 'set_target("S1")')
+    assert result["valid_target"] and not result["success"], result
+    row["labels"].remove(neutral)
     result = score(row, 'use_item("POTION", 1)\nset_target("N1")')
     assert result["potion_ok"] and result["heal_ok"], result
     row["variant"] = "potion"
