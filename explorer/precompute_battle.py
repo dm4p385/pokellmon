@@ -135,7 +135,7 @@ def qwen_jobs(draws: int, depth: int) -> list[tuple]:
 
 def run(workers: int, only: str | None, draws: int, depth: int, seeds: set[int] | None = None) -> None:
     paths.PRECOMPUTED.mkdir(parents=True, exist_ok=True)
-    workers = max(1, min(4, workers))
+    workers = max(1, min(8, workers))
     done_q = {(r["seed"], r["index"]) for r in read_jsonl(QWEN_PATH)}
     done_s = {r["seed"] for r in read_jsonl(SOLVER_ARM)}
     todo: list[tuple] = []
