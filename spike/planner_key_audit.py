@@ -207,7 +207,11 @@ class Replay:
 
     def __init__(self, seed: int, entry: dict, *,
                  save_decision_stems: bool = False,
-                 track_plan_starts: bool = False) -> None:
+                 track_plan_starts: bool = False,
+                 run_config=None) -> None:
+        # run_config overrides sim_config(MAX_STEPS): the prompt switches a
+        # re-render runs with (spike/sft_switches.py). None: as recorded.
+        self.run_config = run_config
         self.seed = seed
         self.decisions: list[dict] = entry["decisions"]
         self.world_row = entry["world"]
@@ -361,7 +365,8 @@ class Replay:
                     self.world_row["battle_calls"], default_battle_player())
             self.policy = policy
             self.sim = SimRunner(self.game, policy=policy,
-                                 config=sim_config(MAX_STEPS))
+                                 config=self.run_config
+                                 or sim_config(MAX_STEPS))
             self.sim.start()
             harness = self.harness = self.sim.harness
             if not hasattr(harness, "no_target_fired"):

@@ -277,7 +277,11 @@ class Observation:
                      if key != here and key in MAPS
                      for labels in [unchecked_labels(world, key)] if labels]
         if elsewhere:
-            known.append("Not done on other maps: " + "; ".join(elsewhere))
+            # Facts, not verdicts: the points have not been checked, which is
+            # not the same as the harness marking them done.
+            known.append(("Not yet checked on other maps: " if world.facts
+                          else "Not done on other maps: ")
+                         + "; ".join(elsewhere))
         return cls(
             goal=GOAL,
             subgoals=subgoals or [],

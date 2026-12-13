@@ -25,6 +25,12 @@ without touching it.
                                 teacher agreement and tool mix
     examples [N] [CALL]         teacher right/scripted wrong and the reverse,
                                 or N kept examples of one tool (CALL)
+    rerender [SOURCE] [--out FOLDER] [--workers N]
+                                re-render an existing prompts folder with the
+                                prompt switches on (spike/sft_switches.py);
+                                the label is unchanged, rows whose state does
+                                not reproduce or whose call no longer fits are
+                                dropped
     export [--fallback scripted] chat JSONL: train.jsonl and train_meta.jsonl
 
 ``--select stratified`` samples up to K turns a world by executor situation
@@ -439,6 +445,162 @@ def verify_prompts(files: list[Path], count: int) -> None:
           flush=True)
 
 
+def stable_prompt(text: str) -> str:
+    """A prompt with the one number that is not saved in harness memory
+    (new_tiles) normalised, as verify_prompts compares them."""
+    import re
+    return re.sub(r"new tiles this step \d+", "new tiles this step N", text)
+
+
+def _render_from_snapshot(world, snapshot: Path, config) -> str:
+    """The executor prompt the harness renders at a saved snapshot."""
+    from pokellmon.sim.game import SimGame
+    from pokellmon.sim.rng import Rng
+    from pokellmon.sim.runner import (SimRunner, WorldPlanner, read_state)
+
+    game = SimGame(world, Rng(world.seed))
+    sim = SimRunner(game, policy=WorldPlanner(game), config=config)
+    sim.harness.load_memory(snapshot)
+    return sim.harness._observation(read_state(sim.emu)).render().text
+
+
+def call_fit(reply: str, prompt: str) -> list[str]:
+    """Why an exported call no longer fits a re-rendered prompt (empty: it
+    fits): its tool is not offered, or a label it names is not shown."""
+    import re
+    reasons = []
+    name = reply.split("(", 1)[0].strip()
+    if name and f"{name}(" not in prompt:
+        reasons.append(f"tool {name} absent")
+    for arg in re.findall(r'"([^"]+)"', reply):
+        if re.fullmatch(r"[NSD]\d+|[XE][NSEW]", arg) and \
+                not re.search(rf"(?<!\w){re.escape(arg)}(?!\w)", prompt):
+            reasons.append(f"label {arg} absent")
+    return reasons
+
+
+def rerender_seed(path: str, out: str) -> dict:
+    """Re-render one prompts file with the prompt switches on.
+
+    Every row's snapshot is rendered twice: with the switches off, which must
+    equal the stored prompt (else the row is dropped: the state does not
+    reproduce), and with them on, which becomes the row's prompt. The label
+    (call, teacher reply) is unchanged. Rows are dropped when the call no
+    longer fits the new prompt.
+    """
+    from collections import Counter
+
+    from sft_switches import apply_switches, record
+    from pokellmon.sim.runner import sim_config
+    from pokellmon.sim.worldgen import generate_world, register, unregister
+
+    path = Path(path)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    decisions = [row for row in rows if row.get("kind") != "world"]
+    world_row = next((row for row in rows if row.get("kind") == "world"), None)
+    counts: Counter = Counter()
+    reasons: Counter = Counter()
+    out_rows = []
+    if decisions:
+        seed = decisions[0]["seed"]
+        target_fixes = bool((world_row or {}).get("target_fixes", True))
+        os.environ["POKELLMON_TARGET_FIXES"] = "1" if target_fixes else "0"
+        world = generate_world(
+            seed, battle_gates=base.world_setting(seed),
+            worldgen_version=decisions[0].get("worldgen_version", 1))
+        register(world)
+        try:
+            for row in decisions:
+                snapshot = Path(row.get("snapshot", ""))
+                if not snapshot.with_suffix(".state").exists():
+                    counts["snapshot missing"] += 1
+                    continue
+                try:
+                    off = _render_from_snapshot(world, snapshot, sim_config(0))
+                    on = _render_from_snapshot(
+                        world, snapshot,
+                        apply_switches(sim_config(0),
+                                       target_fixes=target_fixes))
+                except Exception:  # noqa: BLE001 - one row, counted
+                    counts["render error"] += 1
+                    continue
+                if stable_prompt(off) != stable_prompt(row["prompt"]):
+                    counts["state not reproduced"] += 1
+                    continue
+                label = row.get("teacher_call") if row.get("kept") else \
+                    row.get("call")
+                unfit = call_fit(label or "", on)
+                if unfit:
+                    counts["call no longer fits"] += 1
+                    reasons.update(unfit)
+                    continue
+                new = dict(row)
+                new["prompt"] = on
+                new["switches"] = record({"target_fixes": target_fixes})
+                new["rerender"] = {"state_reproduced": True}
+                out_rows.append(new)
+        finally:
+            unregister(world)
+    if out_rows:
+        folder = Path(out) / "prompts"
+        folder.mkdir(parents=True, exist_ok=True)
+        summary = dict(world_row or {"kind": "world", "seed":
+                                     out_rows[0]["seed"]})
+        summary["switches"] = record({
+            "target_fixes": bool((world_row or {}).get("target_fixes", True))})
+        summary["rerender"] = {
+            "source": str(path), "decisions": len(decisions),
+            "rerendered": len(out_rows), "dropped": dict(counts),
+            "reasons": dict(reasons)}
+        text = "".join(json.dumps(row) + "\n" for row in out_rows)
+        (folder / path.name).write_text(text + json.dumps(summary) + "\n")
+    return {"file": path.name, "decisions": len(decisions),
+            "kept": sum(bool(row.get("kept")) for row in decisions),
+            "rerendered": len(out_rows),
+            "rerendered_kept": sum(bool(row.get("kept")) for row in out_rows),
+            "dropped": dict(counts), "reasons": dict(reasons)}
+
+
+def rerender(source: Path = SOURCE, out: Path | None = None,
+             workers: int = 4) -> int:
+    """Re-render a whole executor data folder with the prompt switches on."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    from sft_switches import SWITCHES
+    prompts = source / "prompts" if (source / "prompts").is_dir() else source
+    out = out or prompts.parent.with_name(prompts.parent.name + "_sw")
+    files = sorted(prompts.glob("*.jsonl"))
+    if not files:
+        raise SystemExit(f"no prompt files under {prompts}")
+    out.mkdir(parents=True, exist_ok=True)
+    totals: dict[str, int] = defaultdict(int)
+    reasons: dict[str, int] = defaultdict(int)
+    rows = kept = kept_before = 0
+    with ProcessPoolExecutor(workers) as pool:
+        results = pool.map(rerender_seed, [str(path) for path in files],
+                           [str(out)] * len(files))
+        for result in results:
+            rows += result["rerendered"]
+            kept += result["rerendered_kept"]
+            kept_before += result["kept"]
+            for name, count in result["dropped"].items():
+                totals[name] += count
+            for name, count in result["reasons"].items():
+                reasons[name] += count
+    meta = {"source": str(source), "out": str(out), "files": len(files),
+            "switches": SWITCHES, "rerendered": rows,
+            "rerendered_kept": kept, "kept": kept_before,
+            "dropped": dict(totals), "reasons": dict(reasons)}
+    (out / "rerender_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    print(f"re-rendered {rows} executor prompts ({kept} kept, of "
+          f"{kept_before} kept before) from {len(files)} files into {out}")
+    if totals:
+        print(f"  dropped: {dict(totals)}")
+    if reasons:
+        print(f"  reasons: {dict(reasons)}")
+    return 0
+
+
 def write_seed(stem: str, world: dict | None, decisions: list[dict]) -> None:
     path = PROMPTS / f"{stem}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -716,6 +878,12 @@ def main() -> None:
             "--") else SOURCE
         label(source, int(option(args, "--workers", WORKERS)),
               int(option(args, "--verify", 0)))
+    elif command == "rerender":
+        source = (folder_of(args[1]) if len(args) > 1
+                  and not args[1].startswith("--") else SOURCE)
+        out = Path(option(args, "--out", "")) if option(args, "--out", "") \
+            else None
+        rerender(source, out, int(option(args, "--workers", 4)))
     elif command == "export":
         export(option(args, "--fallback", ""))
     elif command == "examples":

@@ -277,10 +277,28 @@ class Scanner:
         return [m.group(0) for m in self.held_out.finditer(text)]
 
 
+def prompt_without_system(prompt: str) -> str:
+    """``prompt`` after its system block.
+
+    The exact SYSTEM_TEXT when it is there; otherwise, for a full prompt
+    (it starts with the prompt_version line), the system block is everything
+    before the first "== ... ==" section. A prompt switch (facts_not_verdicts,
+    show_status, ...) changes the system text, and the block still names
+    "Pokemon FireRed" by design, so it must not be scanned. A body without the
+    system block is returned as is.
+    """
+    if prompt.startswith(SYSTEM_TEXT):
+        return prompt[len(SYSTEM_TEXT):]
+    if prompt.startswith("prompt_version "):
+        marker = prompt.find("\n\n== ")
+        if marker >= 0:
+            return prompt[marker + 2:]
+    return prompt
+
+
 def contamination(scanner: Scanner, prompt: str, reply: str) -> list[str]:
     """Every real-name hit in an example, outside the system block."""
-    body = prompt[len(SYSTEM_TEXT):] if prompt.startswith(SYSTEM_TEXT) \
-        else prompt
+    body = prompt_without_system(prompt)
     return ([f"user {hit}" for hit in scanner.names(body)]
             + [f"assistant {hit}" for hit in scanner.names(reply)]
             + [f"user species:{hit}" for hit in scanner.species(body)]
