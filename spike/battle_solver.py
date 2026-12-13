@@ -610,17 +610,41 @@ POLICIES = {"greedy": _greedy, "heal": _heal, "status": _status,
             "setup": _setup, "heal_run": _heal_run}
 
 
-def _playout(walk: _Walk, choose, ctx: _Ctx) -> dict:
-    """Play the walk's battle to its end (or the cap) with one policy."""
+def _shadow_choice(name: str, battle, state: _PolicyState) -> str | None:
+    choice = POLICIES[name](battle, state)
+    return rule_choice(battle) if choice is None else choice
+
+
+def _playout(walk: _Walk, choose, ctx: _Ctx,
+             shadows: dict | None = None) -> dict:
+    """Play the walk's battle to its end (or the cap) with one policy.
+
+    ``shadows`` (policy name -> its own ``_PolicyState``) are other policies
+    checked at every step: one that would pick a different choice (or raises
+    while picking) is dropped.  The sim is deterministic given the choices, so
+    a shadow still in the dict at the end would have played exactly this
+    battle and has exactly this draw."""
     battle = walk.battle
     state = _PolicyState()
     turns = walk.acts
     items = walk.items
+    shadows = {} if shadows is None else shadows
     try:
         while battle.outcome is None and turns < ctx.max_turns:
-            choice = choose(battle, state)
-            if choice is None:
-                choice = rule_choice(battle)
+            try:
+                choice = choose(battle, state)
+                if choice is None:
+                    choice = rule_choice(battle)
+            except Exception:
+                shadows.clear()
+                raise
+            for name in list(shadows):
+                try:
+                    same = _shadow_choice(name, battle, shadows[name]) == choice
+                except Exception:
+                    same = False
+                if not same:
+                    del shadows[name]
             if choice is None:
                 break
             if choice not in battle.choices():
@@ -647,22 +671,36 @@ def _portfolio(factory, prefix, offset: int, path: tuple,
     """The best draw of the portfolio played from the end of ``path``.
 
     ``walk`` (when given) is an already-opened walk at the menu at the end of
-    ``path``: the first policy reuses it instead of replaying the battle."""
-    best = None
+    ``path``: the first policy reuses it instead of replaying the battle.
+    A policy that would play exactly the same choices as one already played
+    takes its draw without replaying (``_playout``'s shadows); the draws are
+    then folded in portfolio order, so ties resolve as before."""
+    draws: dict[str, dict] = {}
     for name in ctx.policies:
+        if name in draws:
+            continue
         if walk is not None:
             opened, walk = walk, None
         else:
             opened = _open(factory, prefix, offset, path)
+        pending = [other for other in ctx.policies
+                   if other not in draws and other != name]
         if opened.battle is None:
-            best = _better(best, _draw(opened, ctx))
-            continue
-        _to_menu(opened)
-        if opened.battle.outcome is not None:
-            draw = _draw(opened, ctx)
+            draw, same = _draw(opened, ctx), pending
         else:
-            draw = _playout(opened, POLICIES[name], ctx)
-        best = _better(best, draw)
+            _to_menu(opened)
+            if opened.battle.outcome is not None:
+                draw, same = _draw(opened, ctx), pending
+            else:
+                shadows = {other: _PolicyState() for other in pending}
+                draw = _playout(opened, POLICIES[name], ctx, shadows)
+                same = list(shadows)
+        draws[name] = draw
+        for other in same:
+            draws[other] = dict(draw)
+    best = None
+    for name in ctx.policies:
+        best = _better(best, draws[name])
     return best
 
 
