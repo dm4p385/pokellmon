@@ -40,6 +40,8 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "spike"))
+import eval_switches  # noqa: E402
 Z95 = 1.959963984540054
 
 
@@ -194,6 +196,7 @@ def main(argv=None) -> int:
     out = Path(args.out)
     if not out.is_absolute():
         out = ROOT / out
+    out = eval_switches.out_dir(out)
     out.mkdir(parents=True, exist_ok=True)
 
     rows = load_val(mix)
@@ -239,6 +242,7 @@ def main(argv=None) -> int:
             "correct": probe_correct(row["source"], raw, row["target"]),
             "latency_s": latency,
             "error": error,
+            **eval_switches.header(),
         }
 
     if pending:
@@ -286,6 +290,8 @@ def build_summary(rows, models, done, probe_answer, probe_correct, mix):
         "per_source": dict(Counter(row["source"] for row in rows)),
         "models": {},
         "baselines": {},
+        "switches": eval_switches.read(),
+        "switches_tag": eval_switches.tag(),
     }
     for model in models:
         entry = {"sources": {}}
@@ -355,7 +361,9 @@ def build_summary(rows, models, done, probe_answer, probe_correct, mix):
 def render_markdown(summary: dict) -> str:
     lines = ["# Val decisions", "",
              f"mix `{summary['mix']}` - {summary['n_val']} val rows "
-             f"({summary['per_source']})", ""]
+             f"({summary['per_source']})", "",
+             f"switches `{summary.get('switches_tag', 'off')}` "
+             f"({summary.get('switches')})", ""]
     lines += ["| model | source | n | correct | accuracy [95% CI] | "
               "invalid | mean s |", "|---|---|---|---|---|---|---|"]
     for model, entry in summary["models"].items():

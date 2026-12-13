@@ -377,3 +377,47 @@ instead of fleeing. Trainer battles cannot be fled (the game refuses).
   rate beats the best non-run action's win rate by at least `WIN_GAP` and an
   exact paired sign test rejects at `ALPHA`. Existing pools and the E1/E2 keys
   are unchanged.
+
+## Amendment 7 (2026-12-13, the SFT v3 prompt switches and the low-HP probe)
+
+SFT v3 is trained with five prompt switches on: `target_fixes`,
+`facts_not_verdicts`, `show_status`, `show_move_types` and `field_items`
+(`RunConfig`, read from `POKELLMON_TARGET_FIXES`, `POKELLMON_FACTS_NOT_VERDICTS`,
+`POKELLMON_SHOW_STATUS`, `POKELLMON_SHOW_MOVE_TYPES`, `POKELLMON_FIELD_ITEMS`).
+Every eval must be able to run with the same set, and one GPU box must produce
+the whole comparison.
+
+- **One switch set per report.** `spike/eval_switches.py` reads the five
+  variables into `RunConfig` for E3, E5, E6 and E7 (and records them for the
+  val decision eval). Every result row carries `switches` (the five booleans)
+  and `switches_tag`; a row written before this amendment counts as all off.
+  A report keeps the dominant set and drops (with a note) rows from another
+  one, and refuses to pair arms run under different sets. With any switch on,
+  results go to a `_sw_<tag>` folder, so they never mix with the old runs.
+- **No change when the switches are off.** The defaults are all off: prompts
+  re-render byte-identical to the 2026-12-10 harness (checked on stored E7
+  prompts), and recorded runs replay unchanged.
+- **E5 on the box.** `run_evals.sh` plays the E5 scenarios (scripted arms),
+  then the strategy-split seeds and the rest of the 500 for every arm
+  (resumable), and can run the low-HP probe.
+
+**Low-HP planner probe** (`spike/eval_low_hp.py`), pre-registered before any
+arm runs. Held-out synthetic worlds from the E3 range (seeds 900000-900099;
+building only, never training) are set up in a town beside a Pokemon Center,
+with the lead mon at about a sixth of its HP. Half the prompts carry a
+`POTION`, half do not (seed parity). The planner is asked the first planner
+turn of a run.
+
+- **Heal place:** a person inside a Pokemon Center, a door that leads to one,
+  or a label that names one. **Grass target:** a door into a map with wild
+  encounters, or a region/edge on such a map.
+- **Success, with a POTION:** a valid `use_item("POTION", slot)` on a hurt
+  (not fainted) party member, or a heal place.
+- **Success, without:** a heal place, or a valid target that is not toward
+  wild grass.
+- Reported beside success: the heal-target rate, the valid-potion rate and
+  the grass-target rate, per arm and variant, with a Wilson 95% CI.
+- **Calibration arms:** `rule` (potion on the hurt lead when it has one, then
+  a heal place, else a non-grass point) and `random`. LLM arms use the E5/E7
+  arm names and run on the eval box. The probe's `check` covers the scoring
+  rules on synthetic replies.

@@ -48,7 +48,6 @@ import concurrent.futures as cf
 import hashlib
 import inspect
 import json
-import os
 import random
 import subprocess
 import sys
@@ -72,10 +71,14 @@ from pokellmon.progress import OUTCOME_WORDS  # noqa: E402
 from pokellmon.sim.game import SimEpisodeEnd, SimUnsupported  # noqa: E402
 from pokellmon.sim.worldgen import EVAL_SEEDS, generate_world, register, \
     unregister  # noqa: E402
+import eval_switches  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "states" / "eval" / "battle_whole"
-CACHE = OUT / "seeds"
+BASE_OUT = ROOT / "states" / "eval" / "battle_whole"
+# Results carry the prompt switches in their rows and go to a tagged folder;
+# the scenario cache does not depend on prompt display, so it stays shared.
+OUT = eval_switches.out_dir(BASE_OUT)
+CACHE = BASE_OUT / "seeds"
 SEED_RANGE = (910000, 910499)
 ARMS = ("random", "rule", "heal", "solver")
 POLICY = {"random": "random", "rule": "greedy", "heal": "heal",
@@ -85,10 +88,12 @@ BOOTSTRAP = 10_000
 BOOTSTRAP_SEED = 0
 BOOTSTRAP_LEVEL = 0.95
 MAX_MODEL_TURNS = 400   # harness turns before a model battle is abandoned
-# The same prompt switches as training (gen_sft_battle reads them too): an
-# eval can run with the features the model was trained with.
-SHOW_STATUS = os.environ.get("POKELLMON_SHOW_STATUS") == "1"
-SHOW_MOVE_TYPES = os.environ.get("POKELLMON_SHOW_MOVE_TYPES") == "1"
+
+
+def switches() -> dict[str, bool]:
+    """The prompt switches of this run (eval_switches), read at call time."""
+    return eval_switches.read()
+
 
 
 def survived(value: dict) -> float:
@@ -203,6 +208,29 @@ def _commit() -> str:
         return "unknown"
 
 
+def open_battle(scenario: dict, world, max_turns: int = MAX_MODEL_TURNS):
+    """open_runner with every prompt switch applied (eval_switches).
+
+    gen_sft_battle's open_runner takes the two display switches as
+    arguments; the rest are set on the harness's config here, with the
+    effects Runner.__init__ gives them (world facts, no-route reporting,
+    field items)."""
+    current = switches()
+    sim_runner, game = open_runner(
+        scenario, world, max_turns=max_turns, battle_stall=False,
+        show_status=current["show_status"],
+        show_move_types=current["show_move_types"])
+    config = sim_runner.harness.config
+    config.target_fixes = current["target_fixes"]
+    config.facts_not_verdicts = current["facts_not_verdicts"]
+    config.field_items = current["field_items"]
+    sim_runner.harness.world.facts = current["facts_not_verdicts"]
+    sim_runner.harness.nav.report_no_route = current["target_fixes"]
+    sim_runner.policy.field_items = current["field_items"]
+    game.field_items = current["field_items"]
+    return sim_runner, game
+
+
 def play_model(seed: int, arm: str, path: Path, sample: int = 0) -> dict:
     """One battle played by an LLM arm, resuming from the stored decisions of
     this seed: the battle is replayed with the stored actions (the simulator
@@ -214,6 +242,7 @@ def play_model(seed: int, arm: str, path: Path, sample: int = 0) -> dict:
     stored = [row for row in _read_rows(path)
               if row.get("seed") == seed and row.get("sample", 0) == sample
               and row["kind"] == "decision"]
+    current = switches()
     scenario = make_scenario(seed)
     world = generate_world(seed)
     register(world)
@@ -226,11 +255,7 @@ def play_model(seed: int, arm: str, path: Path, sample: int = 0) -> dict:
     error = ""
     outcome = "unfinished"
     try:
-        sim_runner, game = open_runner(scenario, world,
-                                       max_turns=MAX_MODEL_TURNS,
-                                       battle_stall=False,
-                                       show_status=SHOW_STATUS,
-                                       show_move_types=SHOW_MOVE_TYPES)
+        sim_runner, game = open_battle(scenario, world)
         hp_at_start = [mon.hp for mon in game.mons]
         with ChoiceLog(game.battle), path.open("a") as handle:
             turn = sim_runner.next_turn()
@@ -259,7 +284,8 @@ def play_model(seed: int, arm: str, path: Path, sample: int = 0) -> dict:
                                                ).hexdigest()[:16],
                                "actions": point["actions"], "reply": reply,
                                "action": action, "error": "",
-                               "commit": _commit()}
+                               "commit": _commit(),
+                               **eval_switches.header(current)}
                         handle.write(json.dumps(row) + "\n")
                         handle.flush()
                     index += 1
@@ -299,7 +325,8 @@ def play_model(seed: int, arm: str, path: Path, sample: int = 0) -> dict:
            "items": items, "turns": turns, "invalid": invalid,
            "decisions": index, "error": error,
            "seconds": round(time.monotonic() - started, 1),
-           "commit": _commit()}
+           "commit": _commit(),
+           **eval_switches.header(current)}
     with path.open("a") as handle:
         handle.write(json.dumps(row) + "\n")
         handle.flush()
@@ -343,7 +370,8 @@ def play_heal_run(seeds: list[int]) -> None:
                    "won": value["won"], "fought_hp": value["fought_hp"],
                    "items": value["items"], "turns": value["turns"],
                    "invalid": 0, "decisions": value["decisions"],
-                   "error": value["error"], "commit": _commit()}
+                   "error": value["error"], "commit": _commit(),
+                   **eval_switches.header()}
             handle.write(json.dumps(row) + "\n")
             handle.flush()
             print(f"[{index}/{len(todo)}] seed {seed}: {row['outcome']} "
@@ -379,13 +407,31 @@ def load(seeds: list[int]) -> list[dict]:
     return [row for row in rows if row.get("code") == code]
 
 
+def result_switches(seeds: list[int] | None = None) -> dict[str, bool]:
+    """The switch set of the stored E5 battle rows (the dominant one)."""
+    rows = [row for path in sorted(OUT.glob("results_*.jsonl"))
+            for row in _read_rows(path)
+            if row["kind"] == "battle"
+            and (seeds is None or row["seed"] in seeds)]
+    switches, _ = eval_switches.dominant(rows)
+    return switches
+
+
 def model_rows(seeds: list[int] | None = None) -> dict[str, dict[int, dict]]:
-    """arm -> seed -> the battle row of the first sample."""
+    """arm -> seed -> the battle row of the first sample.
+
+    Rows from another switch set than the dominant one are skipped (a report
+    never compares arms run under different prompts)."""
     arms: dict[str, dict[int, dict]] = {}
+    all_rows = [row for path in sorted(OUT.glob("results_*.jsonl"))
+                for row in _read_rows(path) if row["kind"] == "battle"]
+    switches, kept = eval_switches.dominant(all_rows)
+    eval_switches.note_mixed(all_rows, switches, "E5 result rows")
     for path in sorted(OUT.glob("results_*.jsonl")):
         arm = path.stem.removeprefix("results_")
         for row in _read_rows(path):
-            if row["kind"] != "battle":
+            if row["kind"] != "battle" \
+                    or eval_switches.row_switches(row) != switches:
                 continue
             if seeds is not None and row["seed"] not in seeds:
                 continue
@@ -479,7 +525,8 @@ def report(seeds: list[int]) -> None:
     print(f"WHOLE BATTLES: {len(rows)} of {len(seeds)} requested scenarios"
           f"{partial}, seeds {seeds[0]}-{seeds[-1]}, code "
           f"{rows[0].get('code')}, solver {rows[0]['draws']} draws, depth "
-          f"{rows[0]['depth']}, {SPLIT_DRAWS} draws for the split")
+          f"{rows[0]['depth']}, {SPLIT_DRAWS} draws for the split; switches "
+          f"{eval_switches.describe(result_switches(set(seeds)))}")
 
     def arm_pairs(arm: str) -> list[tuple[int, dict]]:
         if arm in ARMS:
@@ -581,6 +628,25 @@ def report(seeds: list[int]) -> None:
           + "; ".join(verdict))
 
 
+def split_seeds(seeds: list[int]) -> str:
+    """The strategy-split seeds of the cached scenarios, as a comma range
+    list (e.g. ``910001,910005-910007``) for ``run`` to play first."""
+    ids = sorted(row["seed"] for row in load(seeds)
+                 if row.get("solver_vs_rule"))
+    parts: list[str] = []
+    for seed in ids:
+        if parts and parts[-1].endswith(f"-{seed - 1}"):
+            low = parts[-1].split("-")[0]
+            parts[-1] = f"{low}-{seed}"
+        elif parts and parts[-1] == str(seed - 1):
+            parts[-1] = f"{seed - 1}-{seed}"
+        else:
+            parts.append(str(seed))
+    text = ",".join(parts)
+    print(text)
+    return text
+
+
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "report"
     if command == "play":
@@ -594,6 +660,8 @@ if __name__ == "__main__":
             int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     elif command == "heal-run":
         play_heal_run(parse_range(sys.argv[2] if len(sys.argv) > 2 else None))
+    elif command == "split-seeds":
+        split_seeds(parse_range(sys.argv[2] if len(sys.argv) > 2 else None))
     elif command == "check":
         sys.argv = [sys.argv[0]]
         import eval_battle_whole_check

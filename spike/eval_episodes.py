@@ -94,14 +94,16 @@ from pokellmon.sim.game import SimEpisodeEnd, SimGame  # noqa: E402
 from pokellmon.sim.quest import BADGE  # noqa: E402
 from pokellmon.sim.rng import Rng  # noqa: E402
 from pokellmon.sim.runner import (BridgePolicy, SimRunner,  # noqa: E402
-                                  hidden_goals, oracle_label, sim_config)
+                                  hidden_goals, oracle_label)
 from pokellmon.sim.worldgen import EVAL_SEEDS, generate_world, register, \
     unregister  # noqa: E402
+import eval_switches  # noqa: E402
+from eval_switches import sim_config  # noqa: E402
 
-OUT = Path(os.environ.get("EPISODES_OUT",
-                          ROOT / "states" / "eval" / "episodes"))
-OUT_FULL = Path(os.environ.get("EPISODES_FULL_OUT",
-                              ROOT / "states" / "eval" / "episodes_full"))
+OUT = eval_switches.out_dir(os.environ.get(
+    "EPISODES_OUT", ROOT / "states" / "eval" / "episodes"))
+OUT_FULL = eval_switches.out_dir(os.environ.get(
+    "EPISODES_FULL_OUT", ROOT / "states" / "eval" / "episodes_full"))
 # E3's 100 worlds and E3-full's first 40 (docs/eval-v3.md, Amendment 1).
 E3_SEEDS = list(range(900_000, 900_100))
 E3_FULL_SEEDS = E3_SEEDS[:40]
@@ -523,6 +525,7 @@ def e3_records(rows: list[dict], arm: str, seed: int, *,
         "battle_gates": gen.world_setting(seed),
         "worldgen_version": world.worldgen_version,
         "target_fixes": sim_config(0).target_fixes,
+        **eval_switches.header(),
         "battle_player": battle_player,
         "continue_after_whiteout": continue_after_whiteout,
         "continue_after_whiteout_applied": continue_applied,
@@ -710,6 +713,7 @@ def play_full_one(arm: Arm, seed: int, out_dir: Path = OUT_FULL,
             "quest_flags": sorted(game.quest_flags),
             "seconds": round(time.monotonic() - started, 1),
             "commit": git_commit(),
+            **eval_switches.header(),
         }
         summary_end["progress_fraction"] = (
             summary_end["final_progress"] / summary_end["chain_length"]
@@ -950,9 +954,18 @@ def report(full: bool = False) -> None:
     names = sorted(path.name for path in Path(out_dir).glob("*")
                    if path.is_dir() and any(path.glob("*.jsonl")))
     loaded = {name: load_arm(name, out_dir) for name in names}
+    worlds = [entry["world"] for arm in loaded.values()
+              for entry in arm.values()]
+    switches, kept = eval_switches.dominant(worlds)
+    eval_switches.note_mixed(worlds, switches, "world rows")
+    keep = {(row.get("arm"), row["seed"]) for row in kept}
+    loaded = {name: {seed: entry for seed, entry in arm.items()
+                     if (name, seed) in keep}
+              for name, arm in loaded.items()}
     title = "E3-full (model planner and executor)" if full else "E3 episodes"
     print(f"{title}: mean quest progress fraction over worlds, 95% "
-          "bootstrap CI (10,000 resamples, seed 0)")
+          "bootstrap CI (10,000 resamples, seed 0); "
+          f"switches {eval_switches.describe(switches)}")
     print(f"{'arm':9} {'n':>3}  progress             badge"
           f"                p@20  p@40  s@20   s@40  inval  decs")
     for name, worlds in loaded.items():
