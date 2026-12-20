@@ -2069,12 +2069,18 @@ class SimGame:
         self.action_cursor, self.move_cursor = (0, 0), 0
         self.screen, self.menu_tail, self.line_comm = None, 0, 4
         # BufferBattlePartyCurrentOrder: the active mon first, the rest in
-        # order; the measured case is the lead leading, and when the starter
-        # has fainted the first healthy mon leads first the same way.
-        active = battle.active_index[0]
-        self.battle_order = ([active] + [index for index in range(len(self.mons))
-                                         if index != active]
-                             if len(self.mons) else None)
+        # order. The measured case is the lead leading. Catch-enabled worlds
+        # extend this to a non-lead active mon (the starter fainted and a
+        # caught mon leads); ordinary worlds keep the old None behaviour so
+        # old replays stay byte-identical with the catch switch off.
+        if catch_enabled():
+            active = battle.active_index[0]
+            self.battle_order = ([active] + [
+                index for index in range(len(self.mons)) if index != active]
+                if len(self.mons) else None)
+        else:
+            self.battle_order = (list(range(len(self.mons)))
+                                 if battle.active_index[0] == 0 else None)
         self._refuse_prompt()
         self._lines_changed(self.frames)
 
