@@ -123,7 +123,7 @@ CATCH_LEVEL_REF = 8          # world max level: a level-8 body is full quality
 # Calibrated by spike/calibrate_catch_value.py on paired episode rollouts
 # (catch the first wild mon vs never catch, same world seed, fast solver
 # player, badge rate to the gym); see docs/catching-labels-design.md section 5.
-CATCH_TEAM_VALUE = 0.15
+CATCH_TEAM_VALUE = 0.18
 HP_ITEM_IDS = frozenset(key for name, key in sim.ITEM_ID.items()
                         if name in sim.HP_ITEMS)
 
@@ -951,7 +951,10 @@ def judge_catch(actions: list[str], taken: dict[str, list[dict]],
         rows = taken[action]
         stats = draw_stats(rows)
         if _ball_item(action) is not None:
-            p_catch = ball_catch_probability(root_battle, action)
+            # A trainer blocks the ball: it can never catch there, so its
+            # value is the failure branch only (and it is not a label).
+            p_catch = (0.0 if root_battle.trainer
+                       else ball_catch_probability(root_battle, action))
             u_success = catch_success_utility(root_battle, action, value)
             failures = [row["utility"] for row in rows
                         if not row.get("error")
@@ -976,7 +979,8 @@ def judge_catch(actions: list[str], taken: dict[str, list[dict]],
     # actions are ranked directly by the utility U, as the design requires.
     candidates = [action for action in actions
                   if not (action.startswith("item:")
-                          and _ball_item(action) is None)]
+                          and (_ball_item(action) is None
+                               or root_battle.trainer))]
     if not candidates:
         candidates = list(actions)
     ranked = sorted(candidates, key=lambda a: (scores[a]["utility"],

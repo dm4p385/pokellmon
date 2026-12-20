@@ -2034,6 +2034,12 @@ def catch_report(folder: Path | None = None,
     action_kinds = Counter(d["action"].split(":")[0] for d in decisions)
     gaps = sorted(float((d.get("solver") or {}).get("utility_gap") or 0.0)
                   for d in decisions)
+    wrong_gaps = sorted(
+        float(entry.get("utility_gap") or 0.0)
+        for d in decisions
+        for entry in ((d.get("solver") or {}).get("wrong") or {}).values())
+    margins_used = sorted({float((d.get("solver") or {}).get("margin") or 0.0)
+                           for d in decisions})
     items = sorted(d["action"] for d in decisions if d["action"].startswith("item:"))
     report = {
         "decisions": total,
@@ -2056,6 +2062,11 @@ def catch_report(folder: Path | None = None,
             "gap_ge_0.1": sum(g >= 0.1 - 1e-12 for g in gaps),
             "gap_ge_0.2": sum(g >= 0.2 - 1e-12 for g in gaps),
             "gap_ge_0.5": sum(g >= 0.5 - 1e-12 for g in gaps),
+            "margin_threshold": margins_used,
+            "wrong_actions": len(wrong_gaps),
+            "wrong_gap_min": round(wrong_gaps[0], 4) if wrong_gaps else 0.0,
+            "wrong_gap_median": (round(statistics.median(wrong_gaps), 4)
+                                 if wrong_gaps else 0.0),
         },
         "draws": sorted({b.get("draws") for b in battles if b.get("draws")}),
         "depth": sorted({b.get("depth") for b in battles
@@ -2089,7 +2100,11 @@ def catch_report(folder: Path | None = None,
             f"mean {report['margins']['mean']}, max {report['margins']['max']}; "
             f">=0.1 {report['margins']['gap_ge_0.1']}, "
             f">=0.2 {report['margins']['gap_ge_0.2']}, "
-            f">=0.5 {report['margins']['gap_ge_0.5']}",
+            f">=0.5 {report['margins']['gap_ge_0.5']}; "
+            f"margin threshold {report['margins']['margin_threshold']}, "
+            f"{report['margins']['wrong_actions']} wrong actions with gap "
+            f"min {report['margins']['wrong_gap_min']} / median "
+            f"{report['margins']['wrong_gap_median']}",
             f"catch value {report['catch_value']}, draws {report['draws']}, "
             f"depth {report['depth']}",
             f"stops: {report['stops']}",
