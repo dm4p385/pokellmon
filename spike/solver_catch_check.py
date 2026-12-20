@@ -192,7 +192,11 @@ def section_weaken_then_throw() -> None:
 # -- 4. margin filter ---------------------------------------------------------
 
 def section_margin() -> None:
-    default_ = solve(wild(*LOW_FOE))
+    # At the step-5c calibrated value (0.406) the LOW_FOE fixture's ball gap
+    # is 0.108, just above the 0.10 margin, so the tiny-gap case pins an
+    # explicit lower team value (the old step-5b value 0.08) where the same
+    # fixture is under the margin; the margin filter itself is unchanged.
+    default_ = solve(wild(*LOW_FOE), team_value=0.08)
     report("4.1 a tiny best-vs-second gap is not informative",
            not default_["informative"]
            and default_["utility_gap"] < bs.CATCH_MARGIN,

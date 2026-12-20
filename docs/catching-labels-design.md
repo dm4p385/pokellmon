@@ -493,6 +493,86 @@ inside the rollouts; 6 workers, 18.8 s wall):
   value, one-shake probability, depth 1, high margin, trainer/duplicate/party/
   reserve-rule cases and v=0).
 
+## 5c. Step 5c recalibration on rebalanced catch worlds (2026-12-21)
+
+**This section supersedes 5b for both the world distribution and the team
+value.** The 5b run used v3 worlds whose hinted counter species was present in
+every first route table (3000/3000) but at mean 21.79% / median 16.0% of land
+encounters, mostly at first-route max level 2-5 (only 1073/3000 = 35.8% could
+reach the leader's max level), and only 244/3000 (8.13%) had a first-route
+counter species that actually knew a damaging move of the hinted type by level
+8 (most had Normal/status moves only). 2243/3000 (74.8%) worlds also had no
+mon gift because the catch giver replaced the v2 required gift, and the same
+2243 had a one-mon leader team. On seeds 0-299 of those worlds the catch arm
+caught 240/300 (80.0%), the caught mon was in the party at the gym in 82/86
+gym entries (95.3%), but the fast solver chose an explicit switch in only 4/82
+gym battles (4.9%); the caught mon became active in 26/82 (31.7%), mostly on
+the forced send-out after the starter fainted. Gym win rate among entries was
+27.3% never vs 27.9% catch.
+
+**Worldgen and player changes** (`docs/catching-port-plan.md`, step 5c);
+all behind `POKELLMON_SIM_CATCH=1`, v1/v2 output unchanged:
+
+- catch-world gym/counter pairs are restricted to counter species that know a
+  damaging move of the hinted type by level 8 (Flying vs Grass gym; Grass vs
+  Rock/Ground/Water/Ice gyms); starters and partner gifts avoid those types
+  and are not weak to the counter type;
+- the counter species fills the top three encounter slots (rates 20, 20 and
+  10: 50% of wild encounters) at leader level (`top + 1` base, so the counter
+  is at the leader's own level range); hinted-type species without a useful
+  move of that type are kept out of catch-world wild tables;
+- the catch giver also hands over the v2 partner mon as an extra gift in the
+  same talk (catch RNG stream only), restoring a guaranteed two-mon party on
+  the quest path; the leader keeps a team of at most the guaranteed party;
+- `game.begin_battle` records `battle_order` with the active mon first when a
+  non-lead leads (starter fainted), so forced party screens work with caught
+  mons;
+- `spike/calibrate_catch_value.py`'s catch arm follows the in-game hint: it
+  only catches wild mons of the hinted counter type, recording `hint_skips`,
+  and lets the fast solver play other wild battles.
+
+**Calibration** (`spike/calibrate_catch_value.py`, `POKELLMON_SIM_CATCH=1`,
+seeds 0-2999, 3,000 paired worlds, 10 workers, 1386.3 s wall; solver catch
+value off inside the rollouts):
+
+| arm / world | badges / n | rate (95% Wilson CI) |
+|---|---:|---:|
+| never-catch, rebalanced catch v3 | 583 / 3000 | 19.43% [18.06%, 20.89%] |
+| catch-hinted rule, rebalanced catch v3 | 804 / 3000 | 26.80% [25.25%, 28.41%] |
+| never-catch, ordinary v2 | 1071 / 3000 | 35.70% [34.00%, 37.43%] |
+
+- **Catch success**: 2032 / 3000 = 67.73% (95% Wilson [66.04%, 69.38%]);
+  mean throws per pair 0.833 (1.205 among caught pairs); mean caught-mon
+  quality 0.2837.
+- **Paired badge difference (catch minus never, all pairs)**: mean **+0.0737**,
+  paired bootstrap 95% CI **[+0.0607, +0.0867]** (10,000 resamples, seed 0);
+  315 pairs catch better, 2591 tie, 94 catch worse. Among the 2032 caught
+  pairs: +0.1152, 95% CI [+0.0969, +0.1339].
+- **Fitted team value**: pooled ratio `sum(delta_badge) / sum(quality)` over
+  caught pairs (quality sum 576.392) = **0.406**, paired bootstrap 95% CI
+  **[0.3407, 0.4720]**; median per-pair ratio 0.0. Chosen solver constant:
+  **`CATCH_TEAM_VALUE = 0.406`** (`spike/battle_solver.py`). Stop causes:
+  never whiteout 1648 (54.9%), stuck 709, quest done 583; catch whiteout
+  1405 (46.8%), quest done 804, stuck 709.
+- **Catch worlds vs v2 worlds**: the same fast solver player wins 35.70% of
+  ordinary v2 worlds and 19.43% of rebalanced catch worlds as never-catch
+  (paired v2-minus-never +0.1627, 95% CI [+0.1427, +0.1823]); catch worlds
+  are harder but no longer near-unwinnable, and catching the hinted counter
+  type pays clearly (+7.37 percentage points overall, +11.52 among caught).
+
+**Regenerated pilot labels** (`POKELLMON_SIM_CATCH=1
+POKELLMON_SOLVER_CATCH=1 POKELLMON_BATTLE_BALLS=1 spike/gen_sft_battle.py
+play-solver-catch 600000-600399 10`, depth 2, 30 draws, max 8 decisions per
+battle, `CATCH_TEAM_VALUE=0.406`): 399 battles, 1511 keyed decisions,
+**826 informative** (54.7% of keyed), 685 below margin, 0 unsupported,
+0 draw errors. Action shares: throw 142 (17.2%; 127 Poké Ball, 15 Great
+Ball), weaken 227 (27.5%), attack 246 (29.8%), run 72 (8.7%), switch 139
+(16.8%). Utility gap (best minus second): min 0.0, median 0.0217, mean
+0.0426, max 0.471; >=0.1: 98, >=0.2: 21; <0.02: 394 (47.7%), <0.05: 577
+(69.8%); 1592 wrong actions with gap min 0.1001, median 0.1625. Stops:
+battle over 252 (outcomes 7/4/1), runner planner 61, decision cap 52,
+refused: whiteout 23, others 12.
+
 ## Open questions
 
 - What does a full-party catch do in the simulator? pret sends the mon to the

@@ -62,19 +62,25 @@ BOOTSTRAP_SEED = 0
 class _CatchRuleArm:
     """Fast solver player, with the catch rule oracle on wild battles until
     one mon is caught (throws, status and weaken actions all come from
-    ``catch_rule.catch_rule_label``). After the catch the fast solver plays."""
+    ``catch_rule.catch_rule_label``). After the catch the fast solver plays.
+    When the world has a gym-type hint (catch-enabled worlds), the arm behaves
+    like a player who read the hint NPC: it only catches a wild mon of the
+    hinted counter type, and lets the fast solver handle other wild battles."""
 
-    def __init__(self) -> None:
+    def __init__(self, counter_type: str = "") -> None:
         import battle_solver as bs
         self.bs = bs
+        self.counter_type = counter_type
         self.game = None
         self.caught = False
         self.in_solver = False
         self.throws = 0
         self.rule_actions = 0
         self.wild_decisions = 0
+        self.hint_skips = 0
 
     def __call__(self, policy, obs):
+        from pokellmon.data import SPECIES
         from pokellmon.output import ToolCall
         import catch_rule as cr
         bs = self.bs
@@ -84,6 +90,15 @@ class _CatchRuleArm:
         if (not self.caught and battle is not None and not battle.trainer
                 and obs.situation in ("battle_menu", "battle_moves")):
             self.wild_decisions += 1
+            if self.counter_type:
+                foe = battle.active[1].mon.species
+                if self.counter_type not in SPECIES[foe]["types"]:
+                    self.hint_skips += 1
+                    self.in_solver = True
+                    try:
+                        return bs.battle_call(policy, obs)
+                    finally:
+                        self.in_solver = False
             label = cr.catch_rule_label(battle)
             action = label.get("action") if label.get("confident") else None
             if action:
@@ -134,9 +149,9 @@ def play_pair(seed: int) -> dict:
     kwargs = {"battle_gates": seed % 2}
     catch_kwargs = dict(kwargs, catch_enabled=True)
 
-    never = play_world(generate_world(seed, **catch_kwargs),
-                       battle_player=bs.battle_call)
-    player = _CatchRuleArm()
+    never_world = generate_world(seed, **catch_kwargs)
+    never = play_world(never_world, battle_player=bs.battle_call)
+    player = _CatchRuleArm(never_world.gym_hint_type)
     caught = []
     original = sim.give_caught_mon
 
@@ -171,6 +186,7 @@ def play_pair(seed: int) -> dict:
                       "throws": player.throws,
                       "rule_actions": player.rule_actions,
                       "wild_decisions": player.wild_decisions,
+                      "hint_skips": player.hint_skips,
                       "caught": bool(caught)},
             "v2": {"badge": _badge(v2), "stop": v2["stop"],
                    "battles": v2["battles"], "steps": v2["steps"],

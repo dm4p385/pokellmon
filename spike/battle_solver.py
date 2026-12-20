@@ -122,9 +122,10 @@ CATCH_POTION_BONUS = 0.02    # fixed bonus per usable potion, capped at two
 CATCH_LEVEL_REF = 8          # world max level: a level-8 body is full quality
 # Calibrated by spike/calibrate_catch_value.py on paired episode rollouts
 # (catch-aware rule oracle until one wild mon is caught vs never catch, same
-# world seed, fast solver player, badge rate to the gym; 3,000 paired worlds,
-# step 5b); see docs/catching-labels-design.md section 5.
-CATCH_TEAM_VALUE = 0.08
+# world seed, fast solver player, badge rate to the gym; 3,000 paired worlds
+# on rebalanced v3 catch worlds, step 5c); see docs/catching-labels-design.md
+# section 5c. The step-5b value was 0.08.
+CATCH_TEAM_VALUE = 0.406
 HP_ITEM_IDS = frozenset(key for name, key in sim.ITEM_ID.items()
                         if name in sim.HP_ITEMS)
 
