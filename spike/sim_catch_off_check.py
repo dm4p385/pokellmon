@@ -66,7 +66,9 @@ def norm(value):
             # switch is off: compare the pre-port world JSON, which they do
             # not change.
             if type(value).__name__ == "SimWorld" and \
-                    f.name in ("bag", "caught_species") and not item:
+                    f.name in ("bag", "caught_species", "catch_enabled",
+                               "catch_balls", "gym_type", "gym_hint_type") \
+                    and not item:
                 continue
             pairs.append([f.name, norm(item)])
         return ["dataclass", type(value).__name__, pairs]
