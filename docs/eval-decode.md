@@ -139,3 +139,39 @@ Real-line misses are mostly genuine ambiguity: gym guides who say doors open
 after beating the trainers (read as chatter), the Route 22 rival (labelled
 blocked, read as battle), "I want a bright red bicycle" and the robbed house
 read as fetch requests.
+
+## Qwen results (2026-12-20)
+
+Vast RTX 3090 (Quebec), vLLM 0.34, fp16, thinking off, temperature 0, the
+same prompt and scoring as the teachers. Two boxes were rented (the first
+stuck loading the image and was destroyed): $0.13 in all.
+
+| Arm | Template | Reworded | FireRed | Emerald | Overall |
+|---|---|---|---|---|---|
+| DeepSeek V4.1 Flash | 60/60 | 147/150 | 36/40 | 37/40 | 280/290 (96.6%) |
+| SubQ | 58/60 | 148/150 | 39/40 | 36/40 | 281/290 (96.9%) |
+| Qwen3.5-9B base | 48/60 | 136/150 | 30/40 | 28/40 | 242/290 (83.4%) |
+| v2e2 | 50/60 | 143/150 | 31/40 | 31/40 | 255/290 (87.9%) |
+| v3e2 | 49/60 | 145/150 | 32/40 | 32/40 | 258/290 (89.0%) |
+
+**Pre-registered rule** (reworded within 10 points of template): passes for
+all three Qwen arms; reworded is *higher* than template (v3e2 96.7% vs
+81.7%). The template set is small (60) and holds the odd cases below.
+
+**The Qwen misses are real reading errors, not scoring artefacts** (the
+teachers get the same items right):
+- fetch: names the person who has the item as `to` ("I'm waiting for a
+  NUGGET from BOTRA" → to=BOTRA), tpl-0020 to 0023.
+- a receiver given only as a description ("the person who blocks the way")
+  left empty.
+- a gym trainer's gate ("To reach our LEADER, beat me first!") read as a
+  battle with the LEADER.
+- tips read as instructions ("a POKéMON CENTER can heal them" → heal):
+  5/38 none false positives, against 3-4 for the teachers.
+- the implied_block style is the weakest (75-81%).
+
+**The parcel line:** v3e2 decodes fr-0001 exactly (deliver ORDER to PROF.
+OAK, PALLET TOWN) when asked directly, yet in the live run it kept "find the
+gym" after receiving the parcel. Reading is mostly there; acting on what was
+read is the gap. That is what the decode line in the planner reply and the
+act-on-the-decode planner data target.

@@ -757,3 +757,13 @@ objective), 127 follow a received item (19 name it), and only 127 of 937
 objectives cite a clue; 88% of rows teach sweeping (unseen, door, person,
 sign, edge). The SFT runs reached Viridian on that sweep habit, valid
 replies and the heal batch, not on quest decoding.
+
+## Quest decode eval: Qwen arms (2026-12-20)
+
+290 items, thinking off, temperature 0. Overall action-correct: base 9B
+83.4%, v2e2 87.9%, v3e2 89.0%, DeepSeek 96.6%, SubQ 96.9%. Real FireRed /
+Emerald lines: v3e2 32/40 and 32/40, teachers 36-39/40. SFT added about 5
+points of reading over base. v3e2 decodes the parcel line correctly in
+isolation but did not act on it live: the gap is acting, not reading.
+Details and error classes: `docs/eval-decode.md`, "Qwen results". Cost
+$0.13 (two Vast 3090s; the first stuck loading and was destroyed).
