@@ -648,6 +648,20 @@ def scene_reopens_talks(check: Check, emu: Emu) -> None:
     check.add("a reopened person is not marked done",
               not any(line.startswith("N5") and "· done" in line
                       for line in lines.splitlines()), lines)
+    # sft_v3e2_primer1 step 207: with facts_not_verdicts the same talks
+    # showed "same reply last 2 times · nothing new since" after Oak's scene,
+    # and the planner left the lab. A talk from before the scene says so.
+    facts = WorldMemory()
+    facts.facts = True
+    facts.update(lab, 0)
+    facts.record_talk(lab, "N7", "Those are POKe BALLS.", step=92)
+    facts.record_talk(lab, "N7", "Those are POKe BALLS.", step=102)
+    facts.note_scene(key)
+    n7 = next(line for line in checklist_lines(lab, facts)
+              if line.startswith("N7"))
+    check.add("facts: a talk before a new scene says so, no stale verdicts",
+              "a new scene played since" in n7 and "nothing new" not in n7
+              and "same reply" not in n7 and "at step 102" in n7, n7)
     journal = Journal()
     base = {"map_name": "Oak's lab", "map_group": 4, "map_num": 3, "x": 6,
             "y": 7, "text_valid": True, "text_ready": True,

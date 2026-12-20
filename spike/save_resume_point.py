@@ -45,15 +45,18 @@ class RecordedPolicy(LLMPolicy):
         self.acts = [(row["raw"], int(row.get("idle_frames") or 0))
                      for row in rows if not row.get("auto") and row.get("raw")]
         self.reply = ("", 0)
+        self.think_frames = 0
 
     def plan(self, obs):
         self.reply = self.plans.pop(0)
         self.emu.step(self.reply[1])
+        self.think_frames = self.reply[1]
         return super().plan(obs)
 
     def act(self, obs):
         self.reply = self.acts.pop(0)
         self.emu.step(self.reply[1])
+        self.think_frames = self.reply[1]
         return super().act(obs)
 
     def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
@@ -77,7 +80,11 @@ def main() -> None:
     config = RunConfig(policy_name="llm", max_steps=args.step,
                        max_model_calls=10_000, max_tokens=10**9,
                        max_seconds=10**6, store_prompts=False,
-                       game_clock="pause", fps=60)
+                       game_clock="pause", fps=60,
+                       # The run's own switches, or the replay drifts.
+                       target_fixes=bool(manifest.get("target_fixes")),
+                       **{name: bool(value) for name, value
+                          in (manifest.get("switches") or {}).items()})
     log = SCRATCH / f"{args.name}.jsonl"
     runner = Runner(emu, RecordedPolicy(rows, emu), config, log_path=log,
                     manifest_path=SCRATCH / f"{args.name}_manifest.json")

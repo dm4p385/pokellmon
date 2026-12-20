@@ -174,6 +174,14 @@ copy() {
         echo "[dry] rsync $*"
         return 0
     fi
+    # The Vast SSH proxy drops connections now and then; a single dropped
+    # rsync must not abort the run (and destroy the box), so retry it.
+    local attempt
+    for attempt in 1 2 3 4; do
+        "${RSYNC[@]}" "$@" && return 0
+        echo "rsync attempt $attempt failed; retrying in $((attempt * 15)) s" >&2
+        sleep $((attempt * 15))
+    done
     "${RSYNC[@]}" "$@"
 }
 

@@ -266,6 +266,10 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--max-seconds", type=float, default=1200)
     parser.add_argument("--max-tokens", type=int, default=200000)
+    parser.add_argument("--max-stale-steps", type=int, default=None,
+                        help="stop after this many steps with no progress")
+    parser.add_argument("--loop-guard", action="store_true",
+                        help="press B on out-of-battle text stuck repeating")
     parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--planner-max-new-tokens", type=int, default=400)
     parser.add_argument("--temperature", type=float, default=0.0)
@@ -286,6 +290,12 @@ def main() -> None:
                         help="RunConfig.field_items (use_item planner line)")
     parser.add_argument("--show-move-types", action="store_true",
                         help="RunConfig.show_move_types")
+    parser.add_argument("--fast-actions", action="store_true",
+                        help="RunConfig.fast_actions (unpaced frames outside "
+                             "model thinking)")
+    parser.add_argument("--game-primer", action="store_true",
+                        help="RunConfig.game_primer (general goal and game "
+                             "knowledge block)")
     parser.add_argument("--opencode", action="store_true",
                         help="--model is an opencode model, e.g. "
                              "opencode-go/deepseek-v4.1-flash")
@@ -346,7 +356,10 @@ def main() -> None:
         facts_not_verdicts=args.facts_not_verdicts,
         show_status=args.show_status,
         field_items=args.field_items,
-        show_move_types=args.show_move_types)
+        show_move_types=args.show_move_types,
+        game_primer=args.game_primer,
+        fast_actions=args.fast_actions,
+        loop_guard=args.loop_guard, max_stale_steps=args.max_stale_steps)
     runner = Runner(emu, policy, config, log_path=log_path,
                     manifest_path=manifest_path, live=live)
     if args.resume:

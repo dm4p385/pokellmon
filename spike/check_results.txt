@@ -1,6 +1,6 @@
-timestamp: 2026-12-13T18:12:50
-commit: 6031226
-tree: 7ca8c740fd49c6d8ad9996cf71a7c6f713ddc50b
+timestamp: 2026-12-14T02:07:33
+commit: 876bbd9
+tree: 080d929c59f001c4ff46685184f35cf6ebf4fdd8
 code_clean: True
 python: 3.15.0
 full: False
@@ -20,6 +20,8 @@ steering_check: PASS  H10 steering: PASS
 target_check: PASS  H11 target planner: PASS
 target_fixes_check: PASS  ALL PASS
 field_item_check: PASS  ALL PASS
+move_cursor_check: PASS  ALL PASS
+heal_filter_check: PASS  ALL PASS
 trigger_check: PASS  H7 triggers: PASS
 oracle_check: PASS  H6 oracle: PASS
 llm_check: PASS  H8 llm: PASS

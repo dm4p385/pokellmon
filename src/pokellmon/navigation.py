@@ -646,9 +646,17 @@ class Navigator:
         extra = self._dynamic_objects(state)
         seen = self._known(state)
         warps = {(warp["x"], warp["y"]) for warp in mapdata["warps"]}
-        best = None
+        counters = set(mapdata.get("counters", ()))
+        stands = []
         for direction, (dx, dy) in DIRS.items():
             nx, ny = tile[0] - dx, tile[1] - dy
+            stands.append((direction, nx, ny))
+            if point["kind"] == "npc" and (nx, ny) in counters:
+                # A press across a counter reaches the person beyond it
+                # (GetInteractedObjectEventScript): nurses and clerks.
+                stands.append((direction, nx - dx, ny - dy))
+        best = None
+        for direction, nx, ny in stands:
             if not (0 <= nx < mapdata["width"] and 0 <= ny < mapdata["height"]):
                 continue
             if mapdata["collision"][ny][nx] == "1":

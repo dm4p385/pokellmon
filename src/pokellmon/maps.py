@@ -19,6 +19,7 @@ MAPS = {
         'connections': [],
         'objects': ((29, 58), (45, 58), (47, 45), (47, 29), (7, 22), (5, 41), (40, 21), (21, 34), (43, 6), (16, 5), (49, 60)),
         'signs': ((39, 59), (43, 26), (9, 29), (6, 12), (28, 44), (31, 60)),
+        'counters': (),
     },
     (3, 0): {
         'name': 'Pallet Town',
@@ -31,6 +32,7 @@ MAPS = {
         'connections': [{'direction': 'up', 'offset': 0, 'to': (3, 19)}, {'direction': 'down', 'offset': 0, 'to': (3, 39)}],
         'objects': ((3, 10), (13, 17), (10, 8)),
         'signs': ((16, 16), (4, 7), (13, 7), (9, 11), (5, 14)),
+        'counters': (),
     },
     (3, 1): {
         'name': 'Viridian City',
@@ -43,6 +45,7 @@ MAPS = {
         'connections': [{'direction': 'up', 'offset': 12, 'to': (3, 20)}, {'direction': 'down', 'offset': 12, 'to': (3, 19)}, {'direction': 'left', 'offset': 10, 'to': (3, 41)}],
         'objects': ((8, 26), (11, 24), (34, 11), (21, 6), (20, 12), (33, 26), (16, 22), (18, 5), (17, 5)),
         'signs': ((23, 1), (32, 10), (20, 31), (20, 16), (36, 10)),
+        'counters': (),
     },
     (3, 2): {
         'name': 'Pewter City',
@@ -55,6 +58,7 @@ MAPS = {
         'connections': [{'direction': 'down', 'offset': 12, 'to': (3, 20)}, {'direction': 'right', 'offset': 10, 'to': (3, 21)}],
         'objects': ((6, 15), (33, 17), (21, 28), (33, 27), (42, 20), (30, 5), (46, 20)),
         'signs': ((19, 7), (39, 19), (11, 16), (20, 30), (31, 25)),
+        'counters': (),
     },
     (3, 6): {
         'name': 'Celadon City',
@@ -67,6 +71,7 @@ MAPS = {
         'connections': [{'direction': 'left', 'offset': 10, 'to': (3, 34)}, {'direction': 'right', 'offset': 10, 'to': (3, 25)}],
         'objects': ((48, 15), (38, 14), (36, 14), (11, 18), (18, 22), (30, 24), (26, 19), (38, 31), (9, 30), (52, 22), (40, 35), (25, 10), (-7, 21), (5, 3), (47, 24)),
         'signs': ((45, 23), (38, 23), (33, 23), (22, 18), (26, 11), (33, 16), (18, 14), (16, 31)),
+        'counters': (),
     },
     (3, 19): {
         'name': 'Route 1',
@@ -79,6 +84,7 @@ MAPS = {
         'connections': [{'direction': 'up', 'offset': -12, 'to': (3, 1)}, {'direction': 'down', 'offset': 0, 'to': (3, 0)}],
         'objects': ((6, 28), (19, 16)),
         'signs': ((9, 31),),
+        'counters': (),
     },
     (3, 20): {
         'name': 'Route 2',
@@ -91,6 +97,7 @@ MAPS = {
         'connections': [{'direction': 'up', 'offset': -12, 'to': (3, 2)}, {'direction': 'down', 'offset': -12, 'to': (3, 1)}],
         'objects': ((16, 62), (15, 69), (11, 13), (18, 26), (17, 54), (17, 64), (6, 85)),
         'signs': ((14, 12), (7, 73)),
+        'counters': (),
     },
     (3, 21): {
         'name': 'Route 3',
@@ -103,6 +110,7 @@ MAPS = {
         'connections': [{'direction': 'up', 'offset': 60, 'to': (3, 22)}, {'direction': 'left', 'offset': -10, 'to': (3, 2)}],
         'objects': ((70, 13), (40, 11), (32, 6), (30, 3), (25, 4), (29, 10), (19, 9), (12, 6), (17, 4)),
         'signs': ((72, 11),),
+        'counters': (),
     },
     (3, 25): {
         'name': 'Route 7',
@@ -115,6 +123,7 @@ MAPS = {
         'connections': [{'direction': 'left', 'offset': -10, 'to': (3, 6)}, {'direction': 'right', 'offset': -10, 'to': (3, 11)}],
         'objects': ((-8, 12),),
         'signs': ((5, 14),),
+        'counters': (),
     },
     (3, 41): {
         'name': 'Route 22',
@@ -127,6 +136,7 @@ MAPS = {
         'connections': [{'direction': 'up', 'offset': 0, 'to': (3, 42)}, {'direction': 'right', 'offset': -10, 'to': (3, 1)}],
         'objects': ((25, 4),),
         'signs': ((7, 12),),
+        'counters': (),
     },
     (4, 0): {
         'name': "Player's house 1F",
@@ -139,6 +149,7 @@ MAPS = {
         'connections': [],
         'objects': ((8, 4),),
         'signs': ((6, 1),),
+        'counters': (),
     },
     (4, 1): {
         'name': "Player's house 2F",
@@ -151,6 +162,7 @@ MAPS = {
         'connections': [],
         'objects': (),
         'signs': ((6, 5), (1, 1), (11, 1)),
+        'counters': (),
     },
     (4, 2): {
         'name': "Rival's house",
@@ -163,6 +175,7 @@ MAPS = {
         'connections': [],
         'objects': ((10, 6), (6, 4)),
         'signs': ((12, 1), (11, 1), (9, 1)),
+        'counters': (),
     },
     (4, 3): {
         'name': "Oak's lab",
@@ -175,6 +188,7 @@ MAPS = {
         'connections': [],
         'objects': ((3, 11), (2, 10), (11, 10), (6, 3), (8, 4), (9, 4), (10, 4), (5, 4), (4, 1), (5, 1)),
         'signs': ((2, 1), (3, 1), (6, 1), (7, 1)),
+        'counters': (),
     },
     (5, 0): {
         'name': 'Viridian City house',
@@ -187,6 +201,7 @@ MAPS = {
         'connections': [],
         'objects': ((7, 4), (2, 5), (6, 6)),
         'signs': ((7, 1),),
+        'counters': (),
     },
     (5, 1): {
         'name': 'Viridian Gym',
@@ -199,6 +214,7 @@ MAPS = {
         'connections': [],
         'objects': ((10, 2), (12, 10), (11, 14), (10, 10), (2, 21), (3, 11), (6, 8), (2, 2), (13, 7), (16, 20)),
         'signs': ((15, 20), (19, 20)),
+        'counters': (),
     },
     (5, 2): {
         'name': 'Viridian City school',
@@ -211,6 +227,7 @@ MAPS = {
         'connections': [],
         'objects': ((6, 2), (4, 5)),
         'signs': ((4, 4), (5, 1), (4, 1), (9, 2), (8, 2)),
+        'counters': (),
     },
     (5, 3): {
         'name': 'Viridian City Mart',
@@ -223,6 +240,7 @@ MAPS = {
         'connections': [],
         'objects': ((2, 3), (6, 2), (9, 5)),
         'signs': (),
+        'counters': ((3, 2), (3, 3), (0, 4), (2, 4), (3, 4)),
     },
     (5, 4): {
         'name': 'Viridian City Pokemon Center',
@@ -235,6 +253,7 @@ MAPS = {
         'connections': [],
         'objects': ((7, 2), (12, 5), (4, 7), (2, 3)),
         'signs': (),
+        'counters': ((4, 2), (10, 2), (5, 3), (6, 3), (7, 3), (8, 3), (9, 3)),
     },
     (5, 5): {
         'name': 'Viridian City Pokemon Center 2F',
@@ -247,6 +266,7 @@ MAPS = {
         'connections': [],
         'objects': ((6, 2), (2, 2), (10, 2), (1, 2)),
         'signs': (),
+        'counters': ((0, 3), (1, 3), (2, 3), (4, 3), (6, 3), (7, 3), (10, 3), (11, 3)),
     },
     (6, 0): {
         'name': 'Pewter Museum 1F',
@@ -259,6 +279,7 @@ MAPS = {
         'connections': [],
         'objects': ((16, 5), (2, 4), (21, 3), (22, 3), (26, 4), (26, 7)),
         'signs': ((4, 4), (4, 7), (27, 1), (26, 1)),
+        'counters': ((15, 2), (15, 3), (15, 4), (11, 5), (15, 5), (11, 6), (15, 6), (11, 7), (16, 7), (17, 7), (17, 8), (17, 9)),
     },
     (6, 1): {
         'name': 'Pewter Museum 2F',
@@ -271,6 +292,7 @@ MAPS = {
         'connections': [],
         'objects': ((10, 5), (4, 9), (0, 6), (15, 8), (16, 8)),
         'signs': ((3, 6), (15, 5), (14, 5), (16, 5), (14, 4), (15, 4), (16, 4), (3, 5)),
+        'counters': ((8, 5), (8, 6), (8, 7)),
     },
     (6, 2): {
         'name': 'Pewter Gym',
@@ -283,6 +305,7 @@ MAPS = {
         'connections': [],
         'objects': ((6, 5), (3, 8), (7, 12)),
         'signs': ((4, 12), (8, 12)),
+        'counters': (),
     },
     (6, 3): {
         'name': 'Pewter City Mart',
@@ -295,6 +318,7 @@ MAPS = {
         'connections': [],
         'objects': ((8, 2), (6, 4), (2, 3)),
         'signs': (),
+        'counters': ((3, 2), (3, 3), (0, 4), (2, 4), (3, 4)),
     },
     (6, 4): {
         'name': 'Pewter City house 1',
@@ -307,6 +331,7 @@ MAPS = {
         'connections': [],
         'objects': ((1, 2), (5, 3), (6, 3)),
         'signs': (),
+        'counters': (),
     },
     (6, 5): {
         'name': 'Pewter City Pokemon Center',
@@ -319,6 +344,7 @@ MAPS = {
         'connections': [],
         'objects': ((2, 2), (4, 8), (7, 2), (1, 2), (13, 2), (10, 7), (14, 6)),
         'signs': (),
+        'counters': ((4, 2), (10, 2), (5, 3), (6, 3), (7, 3), (8, 3), (9, 3)),
     },
     (6, 6): {
         'name': 'Pewter City Pokemon Center 2F',
@@ -331,6 +357,7 @@ MAPS = {
         'connections': [],
         'objects': ((6, 2), (2, 2), (10, 2), (1, 2)),
         'signs': (),
+        'counters': ((0, 3), (1, 3), (2, 3), (4, 3), (6, 3), (7, 3), (10, 3), (11, 3)),
     },
     (6, 7): {
         'name': 'Pewter City house 2',
@@ -343,6 +370,7 @@ MAPS = {
         'connections': [],
         'objects': ((3, 3), (5, 3)),
         'signs': (),
+        'counters': (),
     },
     (10, 7): {
         'name': 'Celadon Condominiums 1F',
@@ -355,6 +383,7 @@ MAPS = {
         'connections': [],
         'objects': ((1, 9), (5, 13), (5, 8), (2, 9)),
         'signs': ((8, 12), (7, 12)),
+        'counters': (),
     },
     (10, 8): {
         'name': 'Celadon Condominiums 2F',
@@ -367,6 +396,7 @@ MAPS = {
         'connections': [],
         'objects': ((6, 6), (5, 6)),
         'signs': ((8, 12), (7, 12)),
+        'counters': (),
     },
     (10, 9): {
         'name': 'Celadon Condominiums 3F',
@@ -379,6 +409,7 @@ MAPS = {
         'connections': [],
         'objects': ((0, 10), (3, 8), (4, 10), (0, 13)),
         'signs': ((8, 12), (1, 9), (5, 9), (1, 12), (7, 12), (0, 12), (0, 9), (4, 9)),
+        'counters': (),
     },
     (10, 10): {
         'name': 'Celadon Condominiums Roof',
@@ -391,6 +422,7 @@ MAPS = {
         'connections': [],
         'objects': (),
         'signs': ((4, 12), (3, 12)),
+        'counters': (),
     },
     (15, 0): {
         'name': 'Route 2 Forest South Gate',
@@ -403,6 +435,7 @@ MAPS = {
         'connections': [],
         'objects': ((10, 6), (4, 7)),
         'signs': (),
+        'counters': (),
     },
     (15, 1): {
         'name': 'Route 2 house',
@@ -415,6 +448,7 @@ MAPS = {
         'connections': [],
         'objects': ((4, 5), (7, 2)),
         'signs': (),
+        'counters': (),
     },
     (15, 2): {
         'name': 'Route 2 east building',
@@ -427,6 +461,7 @@ MAPS = {
         'connections': [],
         'objects': ((4, 6), (10, 3)),
         'signs': (),
+        'counters': (),
     },
     (15, 3): {
         'name': 'Route 2 Forest North Gate',
@@ -439,6 +474,7 @@ MAPS = {
         'connections': [],
         'objects': ((5, 4), (4, 7), (10, 5)),
         'signs': (),
+        'counters': (),
     },
     (28, 0): {
         'name': 'Route 22 north gate',
@@ -451,6 +487,7 @@ MAPS = {
         'connections': [],
         'objects': ((8, 2),),
         'signs': (),
+        'counters': (),
     },
 }
 

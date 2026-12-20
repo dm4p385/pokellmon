@@ -219,7 +219,7 @@ train/vast_run.sh --host <IP> --port <SSH PORT> --key ~/.ssh/vast \
     --train-data states/sft/mix/v5/train.jsonl \
     --val-data states/sft/mix/v5/val.jsonl \
     --data states/sft/mix/v5/meta.jsonl \
-    -- --max-steps 5 --loss-per-row --source-weights battle=2 \
+    -- --max-steps 5 --loss-per-row --source-weights battle=1.5 \
        --target-modules q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj
 ```
 
@@ -235,13 +235,13 @@ train/vast_run.sh --host <IP> --port <SSH PORT> --key ~/.ssh/vast \
     -- --epochs 2 --lora-r 16 --lora-alpha 32 --lr 1e-4 \
        --batch-size 1 --grad-accum 8 --max-seq-len 4096 \
        --target-modules q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj \
-       --loss-per-row --source-weights battle=2 \
+       --loss-per-row --source-weights battle=1.5 \
        --monitor --eval-every 100 --max-hours 3.0 --probe --save-every-min 5
 ```
 
 Where each value comes from:
 
-- `--loss-per-row --source-weights battle=2`: the v5 build (signal share in
+- `--loss-per-row --source-weights battle=1.5`: the v5 build (signal share in
   `states/sft/mix/v5/report.txt:44-47`).
 - `--epochs 2`, `--lr 1e-4`, `--batch-size 1`, `--grad-accum 8`,
   `--max-seq-len 4096`, `--lora-r 16`, `--lora-alpha 32`, the target list,
@@ -306,7 +306,7 @@ go to `states/eval/*_vast_sw_tf_fnv_ss_smt_fi` with the switches on.
 - [ ] mix v5 present: 4,661 / 251 rows, `meta.jsonl` 4,912 aligned (checked
       2026-12-14).
 - [ ] weights: battle rows 2.0, planner/executor 1.0. The startup line
-      should read `loss: per-row mean (weights battle=2); signal share
+      should read `loss: per-row mean (weights battle=1.5); signal share
       battle 49.9% / executor 18.4% / planner 31.7%` (matches
       `report.txt:44-47`).
 - [ ] unit tests: `train.test_loss_weighting` 5/5 and

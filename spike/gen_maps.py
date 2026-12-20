@@ -44,6 +44,7 @@ NAMES = [
     "Route3",
 ]
 
+MB_COUNTER = 0x80  # pret metatile_behaviors.h: talk across it to the person beyond
 GRASS_BEHAVIORS = {0x02}  # MB_TALL_GRASS
 WATER_BEHAVIORS = {0x13, 0x15, 0x16, 0x17, 0x22}  # waterfall/ocean/puddle/shallow/seaweed
 ICE_BEHAVIORS = {0x23}
@@ -159,6 +160,7 @@ def main() -> None:
                       for warp in meta.get("warp_events") or []}
         rows = []
         terrain_rows = []
+        counters = []
         for y in range(height):
             row = []
             terrain_row = []
@@ -167,6 +169,8 @@ def main() -> None:
                 collision = (value >> 10) & 3
                 row.append("1" if collision else "0")
                 behavior = metatile_behavior(value, primary_attrs, secondary_attrs)
+                if behavior == MB_COUNTER:
+                    counters.append((x, y))
                 if (x, y) in warp_tiles:
                     tile = "D"
                 elif collision:
@@ -195,6 +199,7 @@ def main() -> None:
             "warps": [],
             "connections": [],
             "objects": [],
+            "counters": tuple(counters),
         }
         for warp in meta.get("warp_events") or []:
             block = struct.unpack_from(
@@ -255,6 +260,8 @@ def main() -> None:
         lines.append(f"        'connections': {entry['connections']!r},")
         lines.append(f"        'objects': {tuple(entry['objects'])!r},")
         lines.append(f"        'signs': {tuple(entry['signs'])!r},")
+        # Talk across a counter to the person beyond it (nurses, clerks).
+        lines.append(f"        'counters': {entry['counters']!r},")
         lines.append("    },")
     lines += ["}", "", "ALIASES = {"]
     for alias, key in sorted(aliases.items()):

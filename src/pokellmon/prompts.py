@@ -8,6 +8,20 @@ from __future__ import annotations
 
 PROMPT_VERSION = "0.30"
 GOAL = "Earn your first gym badge."
+# RunConfig.game_primer: a goal past the first badge and a short block of
+# general game knowledge. Every line is true in FireRed and in the synthetic
+# worlds and names no place, person or item (user, 2026-12-16, after
+# sft_v3e2_live1 left Oak's lab 40 times with an empty party).
+GAME_GOAL = "Beat the game: earn gym badges and become the Champion."
+GAME_PRIMER = [
+    "HOW THE GAME WORKS",
+    "- You need at least one Pokemon in your party to battle or make progress. If your party is empty, getting one comes before anything else: when someone offers you a Pokemon, take it.",
+    "- Gyms are in towns. Beating a gym's leader earns its badge. Leaders are stronger than the trainers and wild Pokemon before them, so your party needs to be ready.",
+    "- The game tells you what to do next through people and events. When someone offers you something, asks you to do something, or stops you, that is usually your next step.",
+    "- If someone blocks your way or says you can't go yet, something must be done first. Look for it in what people have said.",
+    "- When new text changes what you should do, update your objective with set_objective.",
+    "- Tall grass has wild Pokemon. Heal at a Pokemon Centre before your party's HP runs low.",
+]
 INTENT_MAX_CHARS = 120
 # Legacy 0.8 planner limits, kept for reading old logs and checks.
 STRATEGY_MAX_CHARS = 280
@@ -187,13 +201,17 @@ FACTS_WORDING = {
 
 
 def planner_system(facts: bool = False, show_status: bool = False,
-                   field_items: bool = False) -> list[str]:
+                   field_items: bool = False,
+                   game_primer: bool = False) -> list[str]:
     """facts (RunConfig.facts_not_verdicts): no person is marked done, so the
     rule against re-targeting done points is left out and the "not yet done"
     wording is replaced by what was actually done (read, talked to).
 
     field_items (RunConfig.field_items): the planner may write one
     use_item line before set_target.
+
+    game_primer (RunConfig.game_primer): GAME_PRIMER right after the rule
+    on choosing targets.
     """
     lines = list(PLANNER_SYSTEM)
     if facts:
@@ -207,4 +225,8 @@ def planner_system(facts: bool = False, show_status: bool = False,
                          '<party slot 1-6>) before set_target to use a bag '
                          'item on that party member; its result is shown in '
                          'YOUR LAST PLANS.']
+    if game_primer:
+        choose = next(index for index, line in enumerate(lines)
+                      if line.startswith("Choose the target"))
+        lines[choose + 1:choose + 1] = ["", *GAME_PRIMER, ""]
     return [f"prompt_version {PROMPT_VERSION}", "", *lines]

@@ -43,6 +43,10 @@ from .world import WorldMemory
 
 ROOT = Path(__file__).resolve().parents[2]
 AUTO_SITUATIONS = {"dialogue", "battle"}
+# loop_guard: auto A presses on out-of-battle text with nothing new before
+# the harness presses B instead (sft_v3e2_primer5: A on the Viridian school
+# blackboard's topic list read the same topics for 536 steps).
+STALE_TEXT_LIMIT = 20
 # The intro's animations and fades take no input; wait them out in slices.
 INTRO_WAIT_FRAMES = 600
 INTRO_WAIT_SLICE = 10
@@ -117,6 +121,8 @@ OFF_PLAN = "error: the target is "
 HARNESS_REFUSALS = (OFF_PLAN, "error: unknown label", "error: unknown direction")
 # A plan step ends this way and the next step is taken without a call.
 PLAN_CONTINUES = ("target done", "ended by map change")
+# RunConfig.fast_actions: the live view gets every Nth unpaced frame.
+FAST_FRAME_EVERY = 4
 
 
 def _aim(line: str) -> str:
@@ -145,6 +151,12 @@ class RunConfig:
     warp_settle: str = WARP_SETTLE
     fps: int = 60
     game_clock: str = "run"
+    # Live runs only: frames outside model thinking (walking, text) run as
+    # fast as the emulator goes instead of at fps; frames stepped while the
+    # model thinks keep the fps clock, so the game moves exactly as much per
+    # second of thinking as before. The live view shows every 4th of those
+    # frames and no audio. Off: every frame paced at fps, as before.
+    fast_actions: bool = False
     # Safety cap for a run; D11 has no formal budget yet.
     max_seconds: float | None = None
     endpoint: str = ""
@@ -181,6 +193,15 @@ class RunConfig:
     # Show each move's type after its PP on the party lines, as the game's
     # FIGHT menu does. Off: the old prompts byte for byte.
     show_move_types: bool = False
+    # The general goal (GAME_GOAL) and the HOW THE GAME WORKS block in the
+    # planner prompt. Off: the old prompts byte for byte.
+    game_primer: bool = False
+    # On: stale out-of-battle text gets B instead of A (STALE_TEXT_LIMIT).
+    # Off: the old behaviour, so recorded runs replay unchanged.
+    loop_guard: bool = False
+    # Stop when no checkpoint, new text, new map or new tile for this many
+    # steps. None: no such stop.
+    max_stale_steps: int | None = None
     price_in_per_million: float = 0.0
     price_out_per_million: float = 0.0
 
@@ -248,11 +269,36 @@ def speaker_for(call, result: str, points: list[dict], after: dict) -> str:
         kind, "no speaker")
 
 
+def blocked_walk_result(call, result: str, points: list[dict],
+                        same_map: bool) -> str:
+    """facts_not_verdicts: a go_to or talk_to that a text stopped short, on
+    the same map, did not get there: say so as an error, so it counts as
+    tried and failed (sft_v3e2_live1 and sft_v3e2_primer3: OAK's "Don't go
+    away yet!" stopped go_to("D2") 40 times, each reported as ok;
+    sft_v3e2_primer5_r300c: the Viridian old man's scene stopped go_to("EE")
+    and talk_to("S4") about 50 times, each ok, so neither was ever refused)."""
+    if not (call is not None and call.name in ("go_to", "talk_to")
+            and call.args and same_map and result.startswith("ok: stopped at")
+            and "a text opened" in result):
+        return result
+    label = str(call.args[0])
+    point = next((item for item in points if item["label"] == label), {})
+    stop = re.match(r"ok: stopped at \((\d+), (\d+)\)", result)
+    if point.get("kind") == "sign" and point.get("tile") and stop and \
+            abs(int(stop[1]) - point["tile"][0]) \
+            + abs(int(stop[2]) - point["tile"][1]) == 1:
+        return result  # a sign opens as the player walks up to it: reached
+    return f"error: did not reach {label}; " + result.removeprefix("ok: ")
+
+
 # Errors that mean "no route over the tiles seen so far" (seen-only walking).
 ROUTE_UNKNOWN = ("no known path", "no way to stand next to")
 
 
 class Runner:
+    # True while _policy_call steps frames for a thinking model.
+    _model_thinking = False
+
     def __init__(self, emu, policy: Policy, config: RunConfig | None = None,
                  log_path: str | Path | None = None,
                  manifest_path: str | Path | None = None,
@@ -316,6 +362,8 @@ class Runner:
         self.whiteouts = 0
         self.planner_suppressed = ""
         self.new_tiles = 0
+        self.stale_text = 0
+        self.last_progress_step = 0
         self.party_fainted = False
         self.failed_plans: list[dict] = []
         self.loop_history: list[dict] = []
@@ -398,6 +446,7 @@ class Runner:
         self.history = list(data.get("recent", []))
         self.counters = RunCounters(**data.get("counters", {}))
         self.step = int(data.get("step", 0))
+        self.last_progress_step = self.step
         self.checkpoint_hit = set(data.get("checkpoints", []))
         self.recent_calls = list(data.get("recent_calls", []))
         self.triggers = list(data.get("triggers", []))
@@ -604,6 +653,10 @@ class Runner:
         return self.summary()
 
     def _should_stop(self) -> bool:
+        if self.config.max_stale_steps is not None and \
+                self.step - self.last_progress_step >= self.config.max_stale_steps:
+            self.stop_reason = "no progress"
+            return True
         if self.config.max_steps is not None and self.step >= self.config.max_steps:
             self.stop_reason = "max steps"
             return True
@@ -634,15 +687,18 @@ class Runner:
         """Read-only per-frame hook: encode the screen and drain audio."""
         if self.live is None:
             return
+        fast = self.config.fast_actions and not self._model_thinking
         try:
-            self.live.push_frame(frame, self.emu.png_bytes())
+            if not fast or frame % FAST_FRAME_EVERY == 0:
+                self.live.push_frame(frame, self.emu.png_bytes())
             pcm = self.emu.read_audio()
-            if pcm:
+            if pcm and not fast:
                 self.live.push_audio(frame, pcm, self.emu.audio_rate)
         except Exception:
             self.live.stats["frame_errors"] = \
                 self.live.stats.get("frame_errors", 0) + 1
-        if self.config.real_time:
+        # fast_actions: thinking frames are paced by _policy_call's clock.
+        if self.config.real_time and not self.config.fast_actions:
             self.pacer.wait()
             self.live.stats["late_frames"] = self.pacer.late
 
@@ -654,7 +710,10 @@ class Runner:
             if self.live is not None:
                 self.live.set_thinking(True)
             try:
-                return fn(obs), 0
+                # A replayed policy steps its recorded think frames itself
+                # and reports them, so the runner re-reads the screen as live.
+                value = fn(obs)
+                return value, int(getattr(self.policy, "think_frames", 0) or 0)
             finally:
                 if self.live is not None:
                     self.live.set_thinking(False)
@@ -672,10 +731,14 @@ class Runner:
         thread.start()
         clock = Pacer(self.config.fps)
         frames = 0
-        while thread.is_alive():
-            self.emu.step(1)
-            clock.wait()
-            frames += 1
+        self._model_thinking = True
+        try:
+            while thread.is_alive():
+                self.emu.step(1)
+                clock.wait()
+                frames += 1
+        finally:
+            self._model_thinking = False
         thread.join()
         if self.live is not None:
             self.live.set_thinking(False)
@@ -821,7 +884,19 @@ class Runner:
             call = self.policy.act(obs) if peek is not None else None
             rendered_call = call.render() if call is not None else "advance()"
             started = time.perf_counter()
-            result = self.tools.advance()
+            if (self.config.loop_guard and situation == "dialogue"
+                    and self.stale_text >= STALE_TEXT_LIMIT):
+                self.stale_text = 0
+                rendered_call = "press_b()"
+                # B leaves a list (a text page needs one more to reach it).
+                for _ in range(8):
+                    self.tools._tap("b", 90)
+                    if read_state(self.emu)["situation"] != "dialogue":
+                        break
+                result = (f"ok: pressed B; {STALE_TEXT_LIMIT} pages with "
+                          f"nothing new -> {read_state(self.emu)['situation']}")
+            else:
+                result = self.tools.advance()
             latency = time.perf_counter() - started
             after = read_state(self.emu)
             progress = progress_events(
@@ -833,6 +908,8 @@ class Runner:
             self._detect_triggers(step, before, after, progress, newly,
                                   None, None, True)
             self.counters.auto_steps += 1
+            stale = situation == "dialogue" and not progress
+            self.stale_text = self.stale_text + 1 if stale else 0
             self._record(step, frame, situation, True, rendered_call, result,
                          latency, 0, None, None, progress,
                          planner_called=planner_called, idle_frames=0,
@@ -940,6 +1017,11 @@ class Runner:
         if (after["map_group"], after["map_num"]) != \
                 (executed["map_group"], executed["map_num"]):
             after = settle_after_warp(self.emu, self.config.warp_settle)
+        if self.config.facts_not_verdicts:
+            result = blocked_walk_result(
+                call, result, self.world.points(before),
+                (after["map_group"], after["map_num"])
+                == (executed["map_group"], executed["map_num"]))
         if situation == "free":
             # A conversation belongs to the free-movement call that opened it,
             # including a go_to that walks into a sign.
@@ -963,6 +1045,9 @@ class Runner:
         for event in progress:
             if event["type"] == "battle_result" and event["result"] == "won":
                 self.counters.battles_won += 1
+            if event["type"] == "battle_result":
+                self._lift_failures_after_event(
+                    (after["map_group"], after["map_num"]), "a battle")
         self._detect_triggers(step, before, after, progress, newly,
                               call, result, False, drift=drift,
                               target_trigger=target_trigger)
@@ -1076,6 +1161,26 @@ class Runner:
                 and self.world.npc_object(key, target.object_id) is None
                 and talked)
 
+    def _lift_failures_after_event(self, key, what: str) -> None:
+        """facts_not_verdicts: a battle or a new scene changes the game, so a
+        failure on map ``key`` from before it no longer refuses the target,
+        and KNOWN says it came before (sft_v3e2_primer2: D2 failed twice
+        while Oak's and the rival's scripts held the player, was refused for
+        the rest of the visit and the run ended with no targets left)."""
+        if not self.config.facts_not_verdicts:
+            return
+        counts = self.target_failures.counts
+        for failure in [f for f in counts if f[0] == key]:
+            del counts[failure]
+        for failure in [f for f in self.route_failures if f[0] == key]:
+            del self.route_failures[failure]
+        name = MAPS.get(key, {}).get("name")
+        mark = f" (before {what} at step {self.step})"
+        if name in self.failures:
+            self.failures[name] = [entry if entry.endswith(")") and " (before "
+                                   in entry else entry + mark
+                                   for entry in self.failures[name]]
+
     def _lift_route_failures(self, key) -> None:
         """Undo the failures on map ``key`` that only said no route."""
         counts = self.target_failures.counts
@@ -1106,8 +1211,17 @@ class Runner:
         key = (state["map_group"], state["map_num"])
         self.policy.failed_targets = self.target_failures.blocked_targets(key)
         exhausted = {}
+        # facts_not_verdicts: a map's only way out is never refused as
+        # exhausted (sft_v3e2_primer4: after a blackout the stairs were
+        # 2F's only exit, were refused, and the run ended with no targets).
+        ways_out = [item["label"] for item in self.world.points(state)
+                    if item["kind"] in ("door", "exit")]
+        only_exit = (ways_out[0] if self.config.facts_not_verdicts
+                     and len(ways_out) == 1 else None)
         for item in self.world.points(state):
             label, kind = item["label"], item["kind"]
+            if label == only_exit:
+                continue
             if kind == "npc" and self.world.same_reply(state, label) \
                     and self.world.nothing_new(state, label):
                 exhausted[label] = ("the last two replies were the same and "
@@ -1387,6 +1501,8 @@ class Runner:
             if (kind not in ("person", "sign") and conversation.get("new")
                     and conversation["key"]):
                 self.world.note_scene(tuple(conversation["key"]))
+                self._lift_failures_after_event(tuple(conversation["key"]),
+                                                "a new scene")
             if (kind not in ("person", "sign") or not label
                     or conversation.get("declined")):
                 continue
@@ -1881,7 +1997,8 @@ class Runner:
             loop_line=self._loop_line(),
             show_status=self.config.show_status,
             field_items=self.config.field_items,
-            show_move_types=self.config.show_move_types)
+            show_move_types=self.config.show_move_types,
+            game_primer=self.config.game_primer)
         if self.config.harness_walks and obs.situation == "free":
             obs.tools = []
         if obs.situation == "intro_menu":
@@ -1946,6 +2063,8 @@ class Runner:
                 observed_target: dict | None = None,
                 executed_map: str = "",
                 executed_position: list[int] | None = None) -> None:
+        if progress or self.new_tiles:
+            self.last_progress_step = step
         plan_hash = self._plan_hash()
         prompt = rendered.text if rendered is not None else ""
         state = read_state(self.emu)
@@ -2165,6 +2284,9 @@ class Runner:
                              "history": TARGET_HISTORY},
             "harness_walks": self.config.harness_walks,
             "target_fixes": self.config.target_fixes,
+            "switches": {name: getattr(self.config, name) for name in (
+                "facts_not_verdicts", "show_status", "field_items",
+                "show_move_types", "game_primer", "loop_guard")},
             "tools": {label: ([] if label == "free"
                               and self.config.harness_walks else list(names))
                       for label, names in TOOL_SETS.items()},
@@ -2185,6 +2307,7 @@ class Runner:
             "live": self.live is not None,
             "game_clock": self.config.game_clock,
             "fps": self.config.fps,
+            "fast_actions": self.config.fast_actions,
             "warp_settle": self.config.warp_settle,
             "real_time": self.config.real_time,
             "price_in_per_million": self.config.price_in_per_million,

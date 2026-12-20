@@ -19,7 +19,7 @@ from .journal import Journal
 from .maps import MAPS
 from .plan import Plan, named_places
 from .state import NEW_GAME, status_label
-from .prompts import (GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS, PLANNER_TRIGGERS,
+from .prompts import (GAME_GOAL, GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS, PLANNER_TRIGGERS,
                       PROMPT_VERSION, STATUS_HELP, TOOL_SETS, executor_system,
                       planner_system, signature)
 from .target import KIND_WORDS, checklist_lines, unchecked_labels
@@ -168,6 +168,7 @@ class Observation:
     show_status: bool = False  # RunConfig.show_status
     field_items: bool = False  # RunConfig.field_items
     show_move_types: bool = False  # RunConfig.show_move_types
+    game_primer: bool = False  # RunConfig.game_primer
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -187,7 +188,8 @@ class Observation:
                    loop_line: str = "", trail: str = "",
                    show_status: bool = False,
                    field_items: bool = False,
-                   show_move_types: bool = False) -> "Observation":
+                   show_move_types: bool = False,
+                   game_primer: bool = False) -> "Observation":
         situation = state["situation"]
         # The party screen's tools are for the in-battle screen; the field
         # party menu (opened from the start menu) keeps none.
@@ -283,7 +285,7 @@ class Observation:
                           else "Not done on other maps: ")
                          + "; ".join(elsewhere))
         return cls(
-            goal=GOAL,
+            goal=GAME_GOAL if game_primer else GOAL,
             subgoals=subgoals or [],
             plan=plan or [],
             situation=situation,
@@ -320,6 +322,7 @@ class Observation:
             facts=world.facts,
             show_status=show_status,
             field_items=field_items,
+            game_primer=game_primer,
         )
 
     def _goal_lines(self) -> list[str]:
@@ -449,7 +452,7 @@ class Observation:
             raise ValueError(f"unknown planner trigger {trigger!r}")
         blocks = [
             ("system", planner_system(self.facts, self.show_status,
-                                      self.field_items)),
+                                      self.field_items, self.game_primer)),
             ("goal", self._goal_lines()),
             ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),
             ("thread", ["== YOUR LAST PLANS ==",

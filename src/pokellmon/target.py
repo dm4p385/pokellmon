@@ -270,9 +270,14 @@ def checklist_lines(state: dict, world) -> list[str]:
                 if speaker:
                     text += f"   {speaker} ·"
                 text += f' talked {info["count"]}x · last: "{last}"'
-                if world.same_reply(state, label):
+                # A new scene since the last talk makes the old reply stale
+                # (sft_v3e2_primer1 step 207: the balls before Oak's scene).
+                # Facts mode only: the old wording replays byte for byte.
+                scene_since = world.facts and (int(info.get("scene", 0))
+                                               != world.scenes.get(key, 0))
+                if world.same_reply(state, label) and not scene_since:
                     text += " · same reply last 2 times"
-                if world.nothing_new(state, label):
+                if world.nothing_new(state, label) and not scene_since:
                     text += " · nothing new since"
                 if world.facts:
                     # Facts, not verdicts: when, not whether it is done.
@@ -283,6 +288,8 @@ def checklist_lines(state: dict, world) -> list[str]:
                             f'talked {info["count"]}x'
                             + (" at" if info["count"] == 1 else ", last at")
                             + f" step {step}", 1)
+                    if scene_since:
+                        text += " · a new scene played since"
                 elif world.talk_done(key, label):
                     text += " · done"
                 else:
