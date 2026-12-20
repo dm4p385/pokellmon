@@ -125,7 +125,7 @@ def section_probability() -> None:
 # -- 2. ball action and analytic Q -------------------------------------------
 
 LOW_FOE = ([("CHARMANDER", 5, ["SCRATCH"])],
-           ("CATERPIE", 3, ["TACKLE"], 3), {POKE: 3}, 3)
+           ("CATERPIE", 8, ["TACKLE"], 8), {POKE: 3}, 3)
 FULL_FOE = ([("CHARMANDER", 5, ["SCRATCH"])],
             ("CATERPIE", 3, ["TACKLE"]), {POKE: 3}, 3)
 
@@ -165,7 +165,11 @@ def section_ball_value() -> None:
 # -- 3. weaken then throw -----------------------------------------------------
 
 def section_weaken_then_throw() -> None:
-    result = solve(wild(*FULL_FOE))
+    # At the step-5 value 0.18 weakening first paid; at the step-5b
+    # calibrated value 0.08 the solver may throw now or fight instead, so
+    # this tests the depth-2 mechanics at the value where weaken-then-throw
+    # is the right tactical line.
+    result = solve(wild(*FULL_FOE), team_value=0.18)
     utility = result.get("utility") or {}
     best = result.get("best")
     report("3.1 depth-2 solver weakens a full-HP mon before throwing",
@@ -177,7 +181,7 @@ def section_weaken_then_throw() -> None:
     report("3.2 the weakening label classifies as weaken",
            _catch_bucket(best, root) == "weaken",
            f"bucket {_catch_bucket(best, root)}")
-    shallow = solve(wild(*FULL_FOE), depth=1)
+    shallow = solve(wild(*FULL_FOE), depth=1, team_value=0.18)
     report("3.3 red control (depth 1 does not see the follow-up throw)",
            shallow.get("best") != "fight:1"
            or shallow["utility"].get("item:POKE BALL", -9)

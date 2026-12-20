@@ -536,3 +536,97 @@ Project: `docs/whiteout-diagnosis.md` (timings, party-size losses),
 `spike/battle_solver.py`, `spike/gen_sft_battle.py`,
 `spike/gen_sft_planner.py`, `spike/sim_key.py`,
 `src/pokellmon/sim/{battle,game,quest,worldgen}.py`.
+
+## 5b. Step 5b recalibration with a realistic catch arm (2026-12-21)
+
+**The section 5 calibration above is superseded by this run.** Its numbers
+are kept for the record, but they were based on 100 pairs (paired badge
+difference +0.020, 95% CI [-0.03, +0.08]) and a catch arm that threw at most
+one ball on the first wild battle (32/100 pairs recorded as caught). The old
+script also predates enabling `POKELLMON_BATTLE_BALLS=1` for the simulator
+harness (the episode tool refuses `use_item` balls when that switch is off)
+and its `give_caught_mon` hook could record a catch from a solver simulation;
+the new script sets the switch and ignores hook calls while the solver is
+evaluating.
+
+**Method** (`spike/calibrate_catch_value.py`, `POKELLMON_SIM_CATCH=1`,
+seeds 0-2999, 3,000 paired worlds, 10 workers, 783.6 s wall = 529.4 s for
+seeds 0-1999 plus 254.2 s for seeds 2000-2999; solver catch value off inside
+the rollouts). Each seed is played three ways:
+
+- **never**: catch-enabled v3 world
+  `generate_world(seed, catch_enabled=True, battle_gates=seed % 2)`, fast
+  solver player (`battle_solver.battle_call`), quest oracle planner to
+  badge/whiteout/step cap;
+- **catch**: the same world, planner and fast solver player, except that
+  while no mon is caught yet every wild battle is played by the catch-aware
+  rule oracle (`spike/catch_rule.py` `catch_rule_label`: weaken/status when
+  confident, throw a Poké Ball when its party/type/HP/ball-reserve conditions
+  hold), across all wild encounters until one mon is caught or the rule keeps
+  its last ball in reserve; after the catch the fast solver plays on;
+- **v2**: the ordinary v2 world for the same seed and battle gates
+  (`generate_world(seed, battle_gates=seed % 2)`) with the same fast solver
+  player, to test whether catch worlds are harder for the same player.
+
+| arm / world | badges / n | rate (95% Wilson CI) |
+|---|---:|---:|
+| never-catch, catch-enabled v3 world | 191 / 3000 | 6.37% [5.55%, 7.30%] |
+| catch-rule, catch-enabled v3 world | 228 / 3000 | 7.60% [6.71%, 8.60%] |
+| never-catch, ordinary v2 world | 1058 / 3000 | 35.27% [33.58%, 36.99%] |
+
+- **Catch success rate**: 2245 / 3000 = 74.83% (95% Wilson CI [73.25%,
+  76.35%]); mean throws per pair 0.999 (1.291 among caught pairs); mean
+  caught-mon quality 0.240 (quality = HP fraction x level factor up to level
+  8; the rule weakens before throwing, so caught mons are low-HP bodies).
+- **Paired badge difference (catch - never, all pairs)**: mean **+0.0123**,
+  paired bootstrap 95% CI **[+0.0037, +0.0210]** (10,000 resamples, seed 0);
+  107 pairs catch better, 2823 tie, 70 catch worse. Among the 2245 caught
+  pairs the mean paired difference is +0.0200 (95% CI [+0.0085, +0.0312]).
+- **Fitted team value**: pooled ratio `sum(delta_badge) / sum(quality)` over
+  the 2245 caught pairs (quality sum 538.842) = **0.0835**, paired bootstrap
+  95% CI **[0.0370, 0.1311]**; median per-pair ratio 0.0. Chosen solver
+  constant: **`CATCH_TEAM_VALUE = 0.08`** (`spike/battle_solver.py`),
+  replacing 0.18.
+- **Catch worlds vs v2 worlds**: the same fast solver player wins 35.27% of
+  ordinary v2 worlds but only 6.37% of catch-enabled worlds (paired
+  v2-minus-never difference +0.2890, 95% CI [+0.2713, +0.3077]). Catch
+  worlds are much harder for this player, not near-unwinnable overall: the
+  never arm still takes 6.4% of badges, and the catch rule lifts that to
+  7.6%. The dominant stop is whiteout in both catch-world arms (never 2185
+  = 72.8%, catch 2069 = 69.0%; v2 whiteout 880 = 29.3%, stuck 941, quest done
+  1058). The effect is real but small, and it is measured only in the
+  catch-enabled world distribution; it says little about ordinary v2 worlds.
+  The fast solver player is the bottleneck in these worlds, and the catch
+  arm's low-HP catches mean one full-quality warm body is worth about 0.08
+  badge-probability units.
+
+**Regenerated pilot labels** (`POKELLMON_SIM_CATCH=1
+POKELLMON_SOLVER_CATCH=1 POKELLMON_BATTLE_BALLS=1
+spike/gen_sft_battle.py play-solver-catch 600000-600399 10`, depth 2, 30
+draws, max 8 decisions per battle, `CATCH_TEAM_VALUE=0.08`): 399 battles,
+1404 keyed decisions, **31 informative** (vs 268 at 0.18), 1373 below margin,
+0 unsupported, 0 draw errors. The lower team value makes far fewer catch
+decisions clear-cut. Action shares: throw 1 (3.2%; 1 Poké Ball), weaken 6
+(19.4%), attack 6 (19.4%), run 12 (38.7%), switch 6 (19.4%). Utility gap
+(best minus second): min 0.0, median 0.0398, mean 0.0424, max 0.124;
+**14 / 31 kept rows (45.2%) have gap < 0.02** (< 0.05: 17 / 31 = 54.8%);
+52 wrong actions, gap min 0.1007, median 0.1137. `spike/gen_sft_battle.py
+report-solver-catch` now records the < 0.02 / < 0.05 near-tie shares in
+`report.json` and `report.txt`.
+
+**Near-tie convention and recommendation**: the existing battle labels keep
+near-ties. `judge` marks a state informative when some action is
+significantly worse by the paired test, not when best beats second by a
+margin; in the existing `states/sft/battle_solver_v5` set the median
+best-vs-second win-rate gap is 0.0 and 64.3% of rows are below 0.02. The
+only battle labels dropped are the 483/3892 v5 rows (plus older sets) in
+`spike/battle_label_drops.json`, chosen by the honest open-loop audit, not by
+a near-tie cutoff; `spike/build_sft_mix.py` tags rows strategic when the
+chosen action beats the reference by >= 20 win-rate points but keeps them.
+**Recommendation: keep the 31 pilot rows and mark the 14 rows with utility
+gap < 0.02 as multi-acceptable (any action within 0.02 of best accepted),
+rather than dropping them.** Dropping would discard 45% of an already tiny
+pilot, and the same near-tie rate is normal in the accepted battle data; the
+pilot should be scaled (more seeds, e.g. 2000 scenarios, or easy-case rule
+labels) before SFT rather than filtered on tie margin. If the value is later
+moved toward the upper end of its CI (0.13), more throw labels appear.
