@@ -2062,6 +2062,12 @@ def catch_report(folder: Path | None = None,
             "gap_ge_0.1": sum(g >= 0.1 - 1e-12 for g in gaps),
             "gap_ge_0.2": sum(g >= 0.2 - 1e-12 for g in gaps),
             "gap_ge_0.5": sum(g >= 0.5 - 1e-12 for g in gaps),
+            "gap_lt_0.02": sum(g < 0.02 for g in gaps),
+            "gap_lt_0.02_share": (round(sum(g < 0.02 for g in gaps)
+                                         / len(gaps), 4) if gaps else 0.0),
+            "gap_lt_0.05": sum(g < 0.05 for g in gaps),
+            "gap_lt_0.05_share": (round(sum(g < 0.05 for g in gaps)
+                                         / len(gaps), 4) if gaps else 0.0),
             "margin_threshold": margins_used,
             "wrong_actions": len(wrong_gaps),
             "wrong_gap_min": round(wrong_gaps[0], 4) if wrong_gaps else 0.0,
@@ -2100,7 +2106,11 @@ def catch_report(folder: Path | None = None,
             f"mean {report['margins']['mean']}, max {report['margins']['max']}; "
             f">=0.1 {report['margins']['gap_ge_0.1']}, "
             f">=0.2 {report['margins']['gap_ge_0.2']}, "
-            f">=0.5 {report['margins']['gap_ge_0.5']}; "
+            f">=0.5 {report['margins']['gap_ge_0.5']}, "
+            f"<0.02 {report['margins']['gap_lt_0.02']} "
+            f"({report['margins']['gap_lt_0.02_share']:.1%}), "
+            f"<0.05 {report['margins']['gap_lt_0.05']} "
+            f"({report['margins']['gap_lt_0.05_share']:.1%}); "
             f"margin threshold {report['margins']['margin_threshold']}, "
             f"{report['margins']['wrong_actions']} wrong actions with gap "
             f"min {report['margins']['wrong_gap_min']} / median "
