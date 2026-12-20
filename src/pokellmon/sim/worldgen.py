@@ -34,7 +34,7 @@ import re
 from dataclasses import dataclass, field
 
 from ..world import WINDOW_DOWN, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_UP
-from ..data import EVOLUTIONS, MOVES, SPECIES_BATTLE, type_multiplier
+from ..data import EVOLUTIONS, MOVES, SPECIES, SPECIES_BATTLE, type_multiplier
 from .battle import (catch_enabled as sim_catch_enabled, level_up_moves,
                      species_allowed)
 from .quest import BADGE, Person, Quest
@@ -963,7 +963,8 @@ def _catch_plan(rng: random.Random) -> dict:
                           for kind in SPECIES[species]["types"]}
             ok_starters = tuple(
                 species for species in starters
-                if not (set(SPECIES[species]["types"]) & wild_types))
+                if not (set(SPECIES[species]["types"]) & wild_types)
+                and type_multiplier(counter, SPECIES[species]["types"]) <= 1)
             if ok_starters:
                 counters.append((counter, wild, ok_starters))
         if counters:
@@ -1101,12 +1102,6 @@ def generate_world(seed: int, battle_gates: bool = False,
     gym_town = towns[-1]
     sites = [("route", route) for route in routes] + [("gym", gym_town)]
     gate_count = min(len(sites), rng.choice((1, 2, 2, 3, 3)))
-    if catch:
-        # Keep (or restore) the v2 second-mon gift: gate 0 hands over the
-        # balls, gate 1 is a required partner mon gift, so the quest path
-        # guarantees two party mons at the gym and the leader has a team of
-        # two (the guaranteed party).
-        gate_count = max(2, gate_count)
     gate_sites = sorted(rng.sample(sites, gate_count), key=lambda item: item[1].index)
     if v2:
         # The first gate is on the first route, so the required gift below is
@@ -1122,8 +1117,6 @@ def generate_world(seed: int, battle_gates: bool = False,
                    if town.index < where.index or (kind == "gym" and town is where)]
         if v2 and number == 0:
             key_kind = ("balls" if catch and catch_balls > 0 else "mon")
-        elif catch and number == 1 and catch_balls > 0:
-            key_kind = "mon"
         else:
             key_kind = rng.choice(("item", "mon", "fetch", "fetch3"))
         giver_town = rng.choice(holders)
@@ -1142,6 +1135,24 @@ def generate_world(seed: int, battle_gates: bool = False,
             rng.randint(4, 6)
             giver.role = "catch_giver"
             giver.gives = f"item:{POKE_BALL_NAME}:{catch_balls}"
+            # Restore the v2 second-mon gift alongside the balls: an extra
+            # partner gift on the same catch giver (catch RNG only, so the
+            # base world layout and RNG draws stay unchanged).
+            counter_types = {kind for species in catch_plan["wild"]
+                             for kind in SPECIES[species]["types"]}
+            partner_pool = [
+                candidate for candidate in STARTER_SPECIES
+                if candidate != starter
+                and not (set(SPECIES[candidate]["types"]) & counter_types)
+                and type_multiplier(catch_plan["counter"],
+                                    SPECIES[candidate]["types"]) <= 1]
+            if not partner_pool:
+                partner_pool = [candidate for candidate in STARTER_SPECIES
+                                if candidate != starter] or list(STARTER_SPECIES)
+            partner = catch_rng.choice(partner_pool)
+            partner_level = catch_rng.randint(4, 6)
+            giver.extra_gift = f"mon:{_species_name(partner)}:{partner_level}"
+            mon_gifts += 1
             giver.lines = say("Oh, a TRAINER! Take these POKé BALLS for the wild POKéMON ahead.",
                               speaker=voice)
             giver.after = say("Throw a POKé BALL at a wild POKéMON to catch it!")
@@ -1154,7 +1165,7 @@ def generate_world(seed: int, battle_gates: bool = False,
             giver.after = say(f"Use that {item} well!")
             need = f"the {item} from {giver.name}"
         elif key_kind == "mon":
-            if v2 and (number == 0 or (catch and number == 1)):
+            if v2 and number == 0:
                 # The required partner gift: a first-stage species that is
                 # not the starter's, at a plausible early level.
                 pool = [candidate for candidate in STARTER_SPECIES
@@ -1382,7 +1393,7 @@ def generate_world(seed: int, battle_gates: bool = False,
     heal = []
     respawns: dict = {}
     top = max(route.level for route in routes)
-    leader_base_level = top + 2
+    leader_base_level = top + (1 if catch else 2)
 
     def raw_of(name: str) -> str:
         return f"Sim{seed}_" + re.sub(r"[^A-Za-z0-9]", "", name.title())
@@ -1441,27 +1452,56 @@ def generate_world(seed: int, battle_gates: bool = False,
         add_map(area.key, area.name, rows, warps, connections, persons,
                 area.sign_tiles, doors, area.kind)
         if area.grass:
-            pool = CATCH_WILD_SPECIES if catch else ENEMY_SPECIES
             if catch:
-                # Early grass leads with a catchable counter species of the
-                # hinted type at a level that can fight the gym leader; the
-                # other 2-4 species are the usual varied wild pool.
-                counter_species = catch_rng.choice(catch_plan["wild"])
-                others = [species for species in pool
-                          if species != counter_species]
-                chosen = [counter_species] + rng.sample(
-                    others, rng.randint(2, 4))
+                # Keep a hinted-type wild mon honest: only put species of the
+                # hinted type in the table when they have a damaging move of
+                # that type (the counter species), so the hint never points
+                # at a type that cannot attack.
+                hint = catch_plan["counter"]
+                pool = tuple(
+                    species for species in CATCH_WILD_SPECIES
+                    if hint not in SPECIES[species]["types"]
+                    or species in catch_plan["wild"])
             else:
-                chosen = rng.sample(pool, rng.randint(3, 5))
+                pool = ENEMY_SPECIES
+            chosen = rng.sample(pool, rng.randint(3, 5))
             table = []
             for slot, rate in enumerate(LAND_SLOT_RATES):
                 species = chosen[slot % len(chosen)]
                 low = area.level + rng.randint(0, 1)
-                high = low + rng.randint(0, 2)
-                if catch and species == counter_species:
-                    low = max(2, min(WORLD_MAX_LEVEL, leader_base_level - 1))
-                    high = min(WORLD_MAX_LEVEL, low + 1)
-                table.append((species, low, high, rate))
+                table.append((species, low, low + rng.randint(0, 2), rate))
+            if catch:
+                # Early grass leads with a catchable counter species of the
+                # hinted type at a level that can fight the gym leader; the
+                # other 2-4 species are the usual varied wild pool. Only the
+                # catch RNG stream is used, so the base world layout, its RNG
+                # draws and solvability stay unchanged.
+                counter_species = catch_rng.choice(catch_plan["wild"])
+                others = [species for species in chosen
+                          if species != counter_species]
+                if len(others) < 2:
+                    others = [species for species in CATCH_WILD_SPECIES
+                              if species != counter_species][:2]
+                counter_low = max(2, min(WORLD_MAX_LEVEL,
+                                         leader_base_level))
+                counter_high = min(WORLD_MAX_LEVEL, counter_low + 1)
+                # The hinted counter species fills the top three slots (rates
+                # 20, 20 and 10: half of wild encounters, a reasonable rate
+                # to find it on the route); the other 2-4 species keep the
+                # remaining slots and their own level ranges.
+                fixed = []
+                other_index = 0
+                for slot, rate in enumerate(LAND_SLOT_RATES):
+                    _, olow, ohigh, _ = table[slot]
+                    if slot < 3:
+                        species, low, high = (counter_species, counter_low,
+                                              counter_high)
+                    else:
+                        species = others[other_index % len(others)]
+                        other_index += 1
+                        low, high = olow, ohigh
+                    fixed.append((species, low, high, rate))
+                table = fixed
             encounters[area.key] = table
             rates[area.key] = ENCOUNTER_RATE
         for site in area.sites:
@@ -1534,7 +1574,8 @@ def generate_world(seed: int, battle_gates: bool = False,
     # required mon gift. The leader's team never exceeds it, so the gym stays
     # a fight the player can win with what the path gives them.
     guaranteed = len(world.start_party) + mon_gifts
-    _give_parties(random.Random(f"trainers:{seed}"), trainers, leader, top + 2,
+    _give_parties(random.Random(f"trainers:{seed}"), trainers, leader,
+                  leader_base_level,
                   leader_count=min(2, guaranteed) if v2 else 2)
     if catch:
         leader.party = tuple(

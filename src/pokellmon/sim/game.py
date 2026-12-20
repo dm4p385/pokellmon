@@ -576,6 +576,9 @@ def person_pages(person, flags: set[str], player: str) -> list[Page]:
     effects.sets_flag = person.sets_flag
     gift = (gift_pages(person.gives, person.name, player)
             if person.gives and person.gives.startswith("mon:") else [])
+    extra_gift = getattr(person, "extra_gift", None)
+    if extra_gift and extra_gift.startswith("mon:"):
+        gift = gift + gift_pages(extra_gift, person.name, player)
     if person.asks is not None:
         ask = page(person.asks, len(pages) + 1)
         ask.choice = True
@@ -2066,9 +2069,12 @@ class SimGame:
         self.action_cursor, self.move_cursor = (0, 0), 0
         self.screen, self.menu_tail, self.line_comm = None, 0, 4
         # BufferBattlePartyCurrentOrder: the active mon first, the rest in
-        # order; the measured case is the lead leading.
-        self.battle_order = (list(range(len(self.mons)))
-                             if battle.active_index[0] == 0 else None)
+        # order; the measured case is the lead leading, and when the starter
+        # has fainted the first healthy mon leads first the same way.
+        active = battle.active_index[0]
+        self.battle_order = ([active] + [index for index in range(len(self.mons))
+                                         if index != active]
+                             if len(self.mons) else None)
         self._refuse_prompt()
         self._lines_changed(self.frames)
 
