@@ -426,6 +426,73 @@ labels underperform.
 - If SubQ beats the solver-utility arm on E8 by a CI-separated margin, use
   teacher labels filtered by outcome (d) as the main source.
 
+## 5. Step 5 calibration and pilot evidence (2026-12-21)
+
+**Team-value calibration** (`spike/calibrate_catch_value.py`, seeds 0-99,
+catch-enabled worlds `generate_world(seed, catch_enabled=True,
+battle_gates=seed % 2)`, `POKELLMON_SIM_CATCH=1`, solver catch value off
+inside the rollouts; 6 workers, 18.8 s wall):
+
+- Paired arms on the same world: never throw vs throw one Poké Ball on the
+  first wild battle menu where a ball is in the bag, then play on with the
+  existing fast solver player (`battle_solver.battle_call`) and the quest
+  oracle planner to badge/whiteout/step cap.
+- Badge rate: never 11/100 (11.0%), catch-first 13/100 (13.0%). Paired badge
+  difference mean +0.020, bootstrap 95% CI [-0.03, +0.08] over all 100 pairs.
+- 32/100 catch arms caught the first wild mon (mean caught-mon quality 0.6914,
+  where quality = HP fraction x level factor up to level 8, range 0-1).
+  Among those 32 caught pairs the mean paired badge difference is +0.125
+  (4 pairs +1, 28 pairs 0, 0 pairs -1).
+- Pooled ratio `team_value = sum(delta_badge) / sum(quality)` = **0.1808**,
+  10,000-resample paired bootstrap 95% CI **[0.0447, 0.3636]** (seed 0);
+  median per-pair ratio 0.0 (most pairs have zero badge delta; the mean
+  ratio estimator uses the whole caught sample). Chosen solver constant:
+  `CATCH_TEAM_VALUE = 0.18` (`spike/battle_solver.py`).
+- Stop causes: never whiteout 73, stuck 14, quest done 11, 2 refusals;
+  catch whiteout 68, stuck 19, quest done 13. The CI excludes 0, so the
+  design's "do not catch if v is near 0" branch did not trigger, but the
+  value is small and uncertain: one caught mon is worth roughly 0.18 badge
+  probability units at full quality, versus a ball price of 0.02.
+
+**Solver, rule oracle, margin filter and pilot**
+(`POKELLMON_SIM_CATCH=1 POKELLMON_SOLVER_CATCH=1`):
+
+- Exact `P_catch` in `sim.catch_probability` (reuses `catch_odds` and
+  `shake_threshold`, no re-derivation); checked against 10,000 simulated
+  `ball_shakes` throws at a fixed state (empirical 0.4980 vs analytic 0.5028,
+  inside the 95% CI, one-shake red control outside it).
+- Utility `U(end) = P_badge(party, bag) - 0.02 * balls_used - 0.10 * hp_lost`;
+  `P_badge = clip(0.18 * sum(mon_quality) + 0.02 * min(2, potions))`, no
+  hidden leader data and no type-coverage term. Ball action
+  `Q(b) = P_catch * U_success + (1 - P_catch) * mean(U_failure draws)`;
+  failure branch is the mean utility of paired draws where the throw failed.
+  Healing items keep the potion gate (never the label); balls are ranked
+  directly by `U`; trainer battles never label a ball.
+- Margin filter: `CATCH_MARGIN = 0.10` badge-probability units (an action is
+  wrong only when its utility is at least 0.10 below the best; a decision is
+  informative only when some action is wrong).
+- Rule oracle `spike/catch_rule.py`: confident labels only while party < 3,
+  wild, non-duplicate type, a ball left after keeping one in reserve, HP
+  <= 1/2 for catch rate >= 190 else <= 1/3, Great Ball when the exact Poké
+  Ball chance is < 0.35, status move first when available, never trainers;
+  also the E8 calibration arm (`catch_rule_call`, battle_name `catch_rule`).
+- Pilot generation `spike/gen_sft_battle.py play-solver-catch
+  600000-600399 8` (depth 2, 30 draws, max 8 decisions per battle) wrote 268
+  informative decisions from 399 catch-pilot battle scenarios into
+  `states/sft/battle_catch_pilot/` (same decision/battle row schema and
+  chat/meta export files as `states/sft/battle_solver_v5`): 1459 keyed, 1191
+  below margin, 0 unsupported, 0 draw errors. Action shares: throw 42
+  (15.7%; 40 Poké Ball, 2 Great Ball), weaken 58 (21.6%), attack 82 (30.6%),
+  run 35 (13.1%), switch 51 (19.0%). Best-vs-second utility gap: min 0.0,
+  median 0.0128, mean 0.0285, max 0.1787 (>= 0.1: 14); 406 wrong actions
+  all at least 0.1002 below the best (median 0.1177).
+- Default-off regression: `spike/solver_catch_off_check.py` passes, with
+  both switches unset scenario JSON, solver output and solver label
+  rows/prompts identical to base `f361dbf`; `spike/solver_catch_check.py`
+  passes 32/32 with switches on (including red controls for ignoring catch
+  value, one-shake probability, depth 1, high margin, trainer/duplicate/party/
+  reserve-rule cases and v=0).
+
 ## Open questions
 
 - What does a full-party catch do in the simulator? pret sends the mon to the

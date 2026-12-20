@@ -46,6 +46,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import functools
 import math
+import os
 import random
 import sys
 import time
@@ -83,6 +84,110 @@ FAST_CONFIGS = {
     "fast": {"draws": 10, "depth": 1, "policies": ("greedy", "heal"),
              "time_cap": 0.3, "battle_cap": 30.0, "max_turns": 150},
 }
+
+# -- catch-aware utility (step 5, docs/catching-labels-design.md) -------------
+#
+# Behind POKELLMON_SOLVER_CATCH=1 (off by default, so the old solver outputs
+# and labels stay byte-identical). A wild battle with balls in the bag gets
+# the ported ball actions (sim/battle.py adds them behind POKELLMON_SIM_CATCH);
+# here they are valued by the design's utility instead of the win rank:
+#
+#   U(end) = P_badge(party, bag) - BALL_PRICE * balls_used
+#            - HP_WEIGHT * hp_lost
+#
+# and a ball action analytically:
+#
+#   Q(b) = P_catch * U(party + caught) + (1 - P_catch) * E[U(after failed ball)]
+#
+# where P_catch is the exact ported probability (sim.catch_probability, never
+# re-derived here) and the failure branch is the mean utility of the paired
+# draws in which that throw failed. P_badge is the observable team-value
+# heuristic: TEAM_VALUE (calibrated by paired rollouts,
+# spike/calibrate_catch_value.py) per unit of warm-body quality (HP fraction
+# times level factor up to CATCH_LEVEL_REF), plus a small fixed potion bonus.
+# The design forbids hidden leader data and a type-coverage term until worlds
+# expose the gym type in-game, so neither is in P_badge.
+SOLVER_CATCH_ENV = "POKELLMON_SOLVER_CATCH"
+
+
+def solver_catch_enabled() -> bool:
+    """Whether the catch-aware utility and ball labels are switched on."""
+    return os.environ.get(SOLVER_CATCH_ENV) == "1"
+
+
+CATCH_MARGIN = 0.10          # utility margin kept (badge-probability units)
+CATCH_BALL_PRICE = 0.02      # one ball's cost in badge-probability units
+CATCH_HP_WEIGHT = 0.10       # weight on the HP fraction lost this battle
+CATCH_POTION_BONUS = 0.02    # fixed bonus per usable potion, capped at two
+CATCH_LEVEL_REF = 8          # world max level: a level-8 body is full quality
+# Calibrated by spike/calibrate_catch_value.py on paired episode rollouts
+# (catch the first wild mon vs never catch, same world seed, fast solver
+# player, badge rate to the gym); see docs/catching-labels-design.md section 5.
+CATCH_TEAM_VALUE = 0.18
+HP_ITEM_IDS = frozenset(key for name, key in sim.ITEM_ID.items()
+                        if name in sim.HP_ITEMS)
+
+
+def mon_quality(mon) -> float:
+    """A party mon's warm-body quality: HP fraction times its level factor
+    (0.5 at level 0 rising to 1 at CATCH_LEVEL_REF)."""
+    if mon.hp <= 0:
+        return 0.0
+    max_hp = mon.stats["max_hp"]
+    hp_part = min(1.0, max(0.0, mon.hp / max_hp)) if max_hp else 0.0
+    level_part = 0.5 + 0.5 * min(1.0, max(0.0, mon.level / CATCH_LEVEL_REF))
+    return hp_part * level_part
+
+
+def badge_probability(party, bag, team_value: float | None = None) -> float:
+    """P_badge(party, bag): team value in badge-probability units, clipped to
+    [0, 1]. Only observable fields: alive mons' HP and level, and potions in
+    the bag (no hidden leader data, no type coverage)."""
+    value = CATCH_TEAM_VALUE if team_value is None else team_value
+    strength = sum(mon_quality(mon) for mon in party)
+    potions = sum(count for item, count in bag.items()
+                  if item in HP_ITEM_IDS and count > 0)
+    total = value * strength + CATCH_POTION_BONUS * min(2, potions)
+    return max(0.0, min(1.0, total))
+
+
+def _ball_item(choice: str) -> int | None:
+    """The item id of a ball ``item:<BALL>`` choice, else None."""
+    if not choice.startswith("item:"):
+        return None
+    name = choice[len("item:"):].partition(":")[0]
+    return sim.BALL_IDS.get(name)
+
+
+def catch_success_utility(battle, action: str,
+                          team_value: float | None = None) -> float:
+    """U of the catch-success branch: the caught wild mon joins the party at
+    its current HP/status (a full party sends it to the PC, so no party gain),
+    one ball is spent, no HP is lost (the throw ends the battle)."""
+    item = _ball_item(action)
+    enemy = battle.active[1]
+    party = list(battle.party)
+    if len([mon for mon in party if True]) < sim.PARTY_SIZE:
+        party.append(enemy.mon)
+    bag = dict(battle.bag)
+    bag[item] = bag.get(item, 0) - 1
+    if bag[item] <= 0:
+        del bag[item]
+    return (badge_probability(party, bag, team_value)
+            - CATCH_BALL_PRICE)
+
+
+def ball_catch_probability(battle, action: str) -> float:
+    """The exact P_catch of ``action`` against the battle's active foe, from
+    the ported sim formula (sim.catch_probability)."""
+    item = _ball_item(action)
+    if item is None:
+        raise ValueError(f"not a ball action: {action!r}")
+    enemy = battle.active[1]
+    return sim.catch_probability(
+        sim.SPECIES[enemy.mon.species]["catch_rate"],
+        sim.BALL_CATCH_BONUSES[item], enemy.mon.stats["max_hp"],
+        enemy.mon.hp, enemy.status1)
 # Counters of the in-episode player's last runs (a spike tool reads them to
 # report how often the deadline cut a decision).
 LIVE_STATS = {"calls": 0, "timeouts": 0, "cached": 0, "different": 0,
@@ -355,6 +460,7 @@ class _Walk:
     fought: set = field(default_factory=set)
     acts: int = 0
     items: int = 0
+    balls: int = 0
     error: str = ""
 
 
@@ -363,6 +469,7 @@ class _Ctx:
     hp_at_decision: list
     policies: tuple
     max_turns: int = MAX_TURNS
+    team_value: float | None = None
 
 
 def _is_menu(battle) -> bool:
@@ -374,6 +481,8 @@ def _is_menu(battle) -> bool:
 def _act(walk: _Walk, choice: str) -> None:
     if choice.startswith("item:"):
         walk.items += 1
+    if _ball_item(choice) is not None:
+        walk.balls += 1
     walk.fought.add(walk.battle.active_index[0])
     walk.battle.act(choice)
     walk.acts += 1
@@ -433,16 +542,26 @@ def _draw(walk: _Walk, ctx: _Ctx) -> dict:
     battle = walk.battle
     hp = sum(battle.party[index].hp for index in walk.fought)
     base = sum(ctx.hp_at_decision[index] for index in walk.fought)
-    return {"outcome": battle.outcome or "unfinished",
+    draw = {"outcome": battle.outcome or "unfinished",
             "fought_hp": min(1.0, hp / base) if base else 0.0,
             "turns": walk.acts, "items": walk.items}
+    if ctx.team_value is not None:
+        team = badge_probability(battle.party, battle.bag, ctx.team_value)
+        draw["utility"] = (team - CATCH_BALL_PRICE * walk.balls
+                           - CATCH_HP_WEIGHT * (1.0 - draw["fought_hp"]))
+        draw["balls"] = walk.balls
+    return draw
 
 
 def _draw_key(draw: dict) -> tuple:
     """The search's order over draws: win, then fought-HP, then the faster and
-    the cheaper win (an error ranks below a loss)."""
+    the cheaper win (an error ranks below a loss). In catch mode the draw's
+    utility is the primary key."""
     if draw.get("error"):
         return (-1, 0.0, 0, 0)
+    if "utility" in draw:
+        return (draw["utility"], draw["fought_hp"], -draw["turns"],
+                -draw["items"])
     return (1 if is_win(draw) else 0, draw["fought_hp"], -draw["turns"],
             -draw["items"])
 
@@ -510,6 +629,8 @@ def _heal_choice(battle) -> str | None:
         name, _, index = choice[len("item:"):].partition(":")
         if index and int(index) != battle.active_index[0]:
             continue
+        if name not in sim.HP_ITEMS:
+            continue  # a ball is not a healing item (the BAG lists both)
         amount = sim.HP_ITEMS[name]
         missing = active.stats["max_hp"] - active.hp
         healed = missing if amount == 255 else min(amount, missing)
@@ -706,6 +827,8 @@ def _playout(walk: _Walk, choose, ctx: _Ctx,
                                  f"{battle.choices()}"}
             if choice.startswith("item:"):
                 items += 1
+            if _ball_item(choice) is not None:
+                walk.balls += 1
             walk.fought.add(battle.active_index[0])
             _StepMemo.battle = None
             battle.act(choice)
@@ -814,13 +937,80 @@ def _can_stop(taken: dict[str, list[dict]], total: int, done: int,
     return leader - second > total - done
 
 
+def judge_catch(actions: list[str], taken: dict[str, list[dict]],
+                root_battle, margin: float | None = None,
+                team_value: float | None = None) -> dict:
+    """The catch-mode judgement of one state: every action's expected utility
+    under U, ball actions valued analytically from sim.catch_probability and
+    the failure draws, and a label only when the best beats the second by at
+    least ``margin`` (docs/catching-labels-design.md)."""
+    margin = CATCH_MARGIN if margin is None else margin
+    value = CATCH_TEAM_VALUE if team_value is None else team_value
+    scores, balls = {}, {}
+    for action in actions:
+        rows = taken[action]
+        stats = draw_stats(rows)
+        if _ball_item(action) is not None:
+            # A trainer blocks the ball: it can never catch there, so its
+            # value is the failure branch only (and it is not a label).
+            p_catch = (0.0 if root_battle.trainer
+                       else ball_catch_probability(root_battle, action))
+            u_success = catch_success_utility(root_battle, action, value)
+            failures = [row["utility"] for row in rows
+                        if not row.get("error")
+                        and row.get("outcome") != "caught"
+                        and "utility" in row]
+            u_fail = (sum(failures) / len(failures) if failures
+                      else u_success)
+            utility = p_catch * u_success + (1.0 - p_catch) * u_fail
+            balls[action] = {"p_catch": round(p_catch, 6),
+                             "u_success": round(u_success, 6),
+                             "u_fail": round(u_fail, 6),
+                             "utility": round(utility, 6)}
+        else:
+            values = [row["utility"] for row in rows
+                      if not row.get("error") and "utility" in row]
+            utility = (sum(values) / len(values) if values else -1.0)
+        stats["utility"] = round(utility, 6)
+        scores[action] = stats
+    position = {action: index for index, action in enumerate(actions)}
+    # The potion gate for healing items stays: a non-ball item is never the
+    # label (its utility is still scored, but it cannot decide the pick); ball
+    # actions are ranked directly by the utility U, as the design requires.
+    candidates = [action for action in actions
+                  if not (action.startswith("item:")
+                          and (_ball_item(action) is None
+                               or root_battle.trainer))]
+    if not candidates:
+        candidates = list(actions)
+    ranked = sorted(candidates, key=lambda a: (scores[a]["utility"],
+                                               -position[a]), reverse=True)
+    best = ranked[0]
+    best_utility = scores[best]["utility"]
+    gap = (best_utility - scores[ranked[1]]["utility"]
+           if len(ranked) > 1 else 0.0)
+    wrong = {}
+    for action in ranked[1:]:
+        delta = best_utility - scores[action]["utility"]
+        if delta >= margin - 1e-12:
+            wrong[action] = {"utility_gap": round(delta, 6),
+                             "utility": scores[action]["utility"],
+                             "best_utility": best_utility}
+    return {"scores": scores, "rank": ranked, "best": best, "wrong": wrong,
+            "informative": bool(wrong), "margin": margin,
+            "catch_mode": True, "catch_value": value,
+            "utility": {a: scores[a]["utility"] for a in actions},
+            "utility_gap": round(gap, 6), "balls": balls}
+
+
 def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
                  depth: int = DEPTH, policies=PORTFOLIO,
                  offsets=None, workers: int = 1,
                  deadline: float | None = None,
                  max_turns: int = MAX_TURNS,
                  adaptive: int | None = None,
-                 adaptive_min: int = 50) -> dict:
+                 adaptive_min: int = 50,
+                 team_value: float | None = None) -> dict:
     """Value every offered action of the state at ``prefix``.
 
     Returns ``unsupported`` when the prefix cannot be replayed, or when some
@@ -847,8 +1037,11 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
     raw = list(root.battle.choices())
     if not raw:
         return {"unsupported": "the battle waits on nothing"}
+    catch_mode = solver_catch_enabled()
+    tv = ((CATCH_TEAM_VALUE if team_value is None else team_value)
+          if catch_mode else None)
     ctx = _Ctx(hp_at_decision=[mon.hp for mon in root.battle.party],
-               policies=policies, max_turns=max_turns)
+               policies=policies, max_turns=max_turns, team_value=tv)
 
     def expire() -> None:
         if deadline is not None and time.monotonic() > deadline:
@@ -865,7 +1058,8 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
             expire()
             rows.append(_portfolio(battle_factory, prefix, offset, (), ctx))
         taken = {name: list(rows) for name in names}
-        judged = judge(names, taken)
+        judged = (judge_catch(names, taken, root.battle, team_value=tv)
+                  if catch_mode else judge(names, taken))
         result = {"draws": len(offsets), "depth": depth,
                   "policies": list(policies), "actions": names,
                   **judged, "draws_by_action": taken}
@@ -905,7 +1099,7 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
                 with cf.ProcessPoolExecutor(min(workers, len(pieces))) as pool:
                     jobs = [pool.submit(_offset_job, battle_factory, prefix,
                                         piece, depth, policies, ctx.hp_at_decision,
-                                        (choice,)) for piece in pieces]
+                                        (choice,), tv) for piece in pieces]
                     rows = [draw for job in jobs for draw in job.result()]
             else:
                 rows = []
@@ -917,7 +1111,8 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
             if len(errors) == len(rows):
                 return {"unsupported": f"{name}: {errors[0]['error']}"}
             taken[name] = rows
-    judged = judge(names, taken)
+    judged = (judge_catch(names, taken, root.battle, team_value=tv)
+              if catch_mode else judge(names, taken))
     result = {"draws": len(offsets), "depth": depth,
               "policies": list(policies), "actions": names,
               **judged, "draws_by_action": taken}
@@ -928,9 +1123,10 @@ def solve_battle(battle_factory, prefix=(), draws: int = DRAWS,
 
 
 def _offset_job(factory, prefix, offsets, depth, policies, hp_at_decision,
-                path) -> list[dict]:
+                path, team_value=None) -> list[dict]:
     """One worker: the draws of one action over a slice of offsets."""
-    ctx = _Ctx(hp_at_decision=hp_at_decision, policies=tuple(policies))
+    ctx = _Ctx(hp_at_decision=hp_at_decision, policies=tuple(policies),
+               team_value=team_value)
     return [_node(factory, prefix, offset, path, depth - 1, ctx)
             for offset in offsets]
 
@@ -949,14 +1145,14 @@ class _ScenarioFactory:
 def solve_state(scenario: dict, prefix=(), draws: int = DRAWS,
                 depth: int = DEPTH, policies=PORTFOLIO, offsets=None,
                 workers: int = 1, adaptive: int | None = None,
-                adaptive_min: int = 50) -> dict:
+                adaptive_min: int = 50, team_value: float | None = None) -> dict:
     """The solver on a gen_sft_battle scenario at ``prefix`` (the choices
     logged so far).  Each worker rebuilds the battle from the scenario, so
     the pool needs nothing live."""
     return solve_battle(_ScenarioFactory(scenario), tuple(prefix),
                         draws=draws, depth=depth, policies=policies,
                         offsets=offsets, workers=workers, adaptive=adaptive,
-                        adaptive_min=adaptive_min)
+                        adaptive_min=adaptive_min, team_value=team_value)
 
 
 # -- whole battles ---------------------------------------------------------

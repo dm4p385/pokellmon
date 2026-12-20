@@ -563,6 +563,8 @@ def rule_choice(battle) -> str | None:
         return targets[0] if targets else choices[0]
     if battle.prompt == "shift":
         return "keep" if "keep" in choices else choices[0]
+    if battle.prompt == "nickname":
+        return "nickname:no"
     fights = [c for c in choices if c.startswith("fight:")]
     if fights:
         view = _RuleView(battle, active_only=True)
@@ -703,6 +705,88 @@ SOLVER_MAX_DECISIONS = KEY_MAX_DECISIONS
 # cannot be interrupted mid-decision): a battle over it is stopped, written
 # and counted as skipped, so one pathological battle cannot hold a worker.
 SOLVER_TIME_CAP = float(os.environ.get("SFT_BATTLE_SOLVER_TIME_CAP") or 1800)
+
+# -- catch-aware solver labels (step 5, docs/catching-labels-design.md) ------
+#
+# Behind POKELLMON_SOLVER_CATCH=1 (and POKELLMON_SIM_CATCH=1, off by default):
+# a separate pilot folder, its own catch scenario sampler with POKé BALLs (and
+# occasionally Great Balls) in the bag, and the solver's utility labels
+# (spike/battle_solver.py: depth 2, 30 paired draws, utility margin 0.10).
+CATCH_OUT = ROOT / "states" / "sft" / "battle_catch_pilot"
+CATCH_SCENARIOS = CATCH_OUT / "scenarios"
+CATCH_TRAIN = CATCH_OUT / "train.jsonl"
+CATCH_TRAIN_META = CATCH_OUT / "train_meta.jsonl"
+CATCH_TRAIN_ALL = CATCH_OUT / "train_all.jsonl"
+CATCH_TRAIN_ALL_META = CATCH_OUT / "train_all_meta.jsonl"
+CATCH_TRAIN_STRATEGIC = CATCH_OUT / "train_strategic.jsonl"
+CATCH_REPORT = CATCH_OUT / "report.json"
+CATCH_REPORT_TXT = CATCH_OUT / "report.txt"
+CATCH_DRAWS = 30
+CATCH_DEPTH = 2
+CATCH_TIME_CAP = float(os.environ.get("SFT_BATTLE_CATCH_TIME_CAP") or 1800)
+CATCH_BUCKETS = ("throw", "weaken", "attack", "run", "switch")
+
+
+def solver_catch_mode() -> bool:
+    """Whether the catch-aware solver label mode is on (both switches)."""
+    return (os.environ.get("POKELLMON_SOLVER_CATCH") == "1"
+            and os.environ.get("POKELLMON_SIM_CATCH") == "1")
+
+
+def make_catch_scenario(seed: int) -> dict:
+    """One catch-pilot battle scenario: a wild battle (85%, the catch
+    decision) or a trainer battle (15%, balls are blocked and must not be
+    labelled), 1-3 party mons, a wild foe at mixed HP, and Poké Balls in the
+    bag (1-5, sometimes a Great Ball) plus maybe a potion."""
+    rng = random.Random(f"battle-catch-sft:{seed}")
+    create = Rng((seed * 2654435761 + 1) & 0xFFFFFFFF)
+    battle_seed = (seed * 1103515245 + 24691) & 0xFFFFFFFF
+    trainer = rng.random() < 0.15
+    player = _v5_player(rng, create, count=rng.choice((1, 2, 2, 3)),
+                        level_range=(3, 8))
+    enemy = _v5_enemy(rng, create, trainer, full_hp=rng.random() < 0.35,
+                      level_range=(2, 8) if not trainer else
+                      (max(3, player[0]["level"]), 8))
+    bag = {}
+    poke = next(k for k, name in ITEMS.items() if name == "POKé BALL")
+    great = next(k for k, name in ITEMS.items() if name == "GREAT BALL")
+    bag[poke] = rng.choice((1, 2, 3, 3, 5))
+    if rng.random() < 0.15:
+        bag[great] = 1
+    if rng.random() < 0.6:
+        potion = next(k for k, name in ITEMS.items() if name == "POTION")
+        bag[potion] = rng.randint(1, 2)
+    scenario = {"seed": seed, "trainer": trainer, "player": player,
+                "enemy": enemy, "bag": bag, "battle_seed": battle_seed,
+                "trainer_name": rng.choice(TRAINER_NAMES)}
+    switches = dict(_switches())
+    switches["solver_catch"] = True
+    scenario["switches"] = switches
+    scenario["sampler"] = 6
+    scenario["bucket"] = "catch_trainer" if trainer else "catch_wild"
+    return scenario
+
+
+def _catch_bucket(action: str, battle) -> str:
+    """The semantic bucket of a catch-mode label at the live battle: throw
+    (a ball item), weaken (a wild fight while balls remain and the foe is
+    above half HP), attack (any other fight), run, or switch."""
+    if action.startswith("item:"):
+        name = action[len("item:"):].partition(":")[0]
+        return "throw" if name in sim.BALL_IDS else "other_item"
+    if action == "run":
+        return "run"
+    if action.startswith("switch"):
+        return "switch"
+    if action.startswith("fight"):
+        if battle is not None and not battle.trainer:
+            balls = sum(battle.bag.get(item, 0)
+                        for item in sim.BALL_IDS.values())
+            foe = battle.active[1].mon
+            if balls > 0 and foe.hp * 2 > foe.stats["max_hp"]:
+                return "weaken"
+        return "attack"
+    return "other"
 
 
 def key_offsets(draws: int = KEY_DRAWS) -> tuple[int, ...]:
@@ -908,29 +992,39 @@ def solver_verdict(actions: list[str], draws: dict[str, list[dict]],
 
 def solver_record(scenario: dict, index: int, prompt: str, situation: str,
                   replies: list[str], choices: list[str], result: dict,
-                  verdict: dict, label: str, seconds: float) -> dict:
+                  verdict: dict, label: str, seconds: float,
+                  bucket: str | None = None) -> dict:
     """One keyed solver decision as it is written: the prompt, the label and
     everything the label can be audited from (every action's score and win
     rate, the rank, the wrong actions, the draws and the solver settings)."""
     scores = {action: dict(stats, win_rate=round(
                   stats["wins"] / max(1, stats["draws"]), 4))
               for action, stats in result["scores"].items()}
-    return {"kind": "decision", "seed": scenario["seed"], "index": index,
-            "trainer": scenario["trainer"], "situation": situation,
-            "prompt": prompt, "replies_before": list(replies),
-            "choices_before": list(choices),
-            "actions": list(result["actions"]),
-            "solver": {"draws": result["draws"], "depth": result["depth"],
-                       "policies": result["policies"], "scores": scores,
-                       "rank": result["rank"], "best": result["best"],
-                       "label_best": verdict["best"],
-                       "wrong": verdict["wrong"],
-                       "run": verdict.get("run"),
-                       "informative": verdict["informative"],
-                       "margin": result["margin"]},
-            "action": verdict["best"], "label": label, "raw": label,
-            "informative": verdict["informative"], "kept": True,
-            "seconds": round(seconds, 3)}
+    record = {"kind": "decision", "seed": scenario["seed"], "index": index,
+              "trainer": scenario["trainer"], "situation": situation,
+              "prompt": prompt, "replies_before": list(replies),
+              "choices_before": list(choices),
+              "actions": list(result["actions"]),
+              "solver": {"draws": result["draws"], "depth": result["depth"],
+                         "policies": result["policies"], "scores": scores,
+                         "rank": result["rank"], "best": result["best"],
+                         "label_best": verdict["best"],
+                         "wrong": verdict["wrong"],
+                         "run": verdict.get("run"),
+                         "informative": verdict["informative"],
+                         "margin": result["margin"]},
+              "action": verdict["best"], "label": label, "raw": label,
+              "informative": verdict["informative"], "kept": True,
+              "seconds": round(seconds, 3)}
+    if result.get("catch_mode"):
+        record["solver"].update({
+            "catch_mode": True, "catch_value": result.get("catch_value"),
+            "utility": result.get("utility"),
+            "utility_gap": result.get("utility_gap"),
+            "ball_odds": result.get("balls"),
+            "bucket": bucket,
+        })
+    return record
 
 
 def render_action(action: str) -> str:
@@ -1026,9 +1120,11 @@ def new_game(scenario: dict, world) -> SimGame:
     game.mons = [mon_from(spec) for spec in scenario["player"]]
     game._sync_party()
     game.bag = {pocket: [] for pocket in POCKETS}
-    game.bag["items"] = [{"item": int(item), "name": ITEMS[int(item)],
-                         "quantity": count}
-                        for item, count in scenario["bag"].items()]
+    for item, count in scenario["bag"].items():
+        pocket = ("poke_balls" if int(item) in sim.BALL_IDS.values()
+                  else "items")
+        game.bag[pocket].append({"item": int(item), "name": ITEMS[int(item)],
+                                 "quantity": count})
     bag = {int(item): count for item, count in scenario["bag"].items()}
     rng = Rng(scenario["battle_seed"])
     if scenario["trainer"]:
@@ -1696,6 +1792,354 @@ def play_solver(seeds: list[int], workers: int, draws: int = SOLVER_DRAWS,
                   f"{result.get('seconds')} s", flush=True)
 
 
+# -- catch-aware solver play (step 5, POKELLMON_SOLVER_CATCH=1) -------------
+
+def play_solver_catch_seed(seed: int, draws: int = CATCH_DRAWS,
+                           depth: int = CATCH_DEPTH,
+                           max_decisions: int = SOLVER_MAX_DECISIONS,
+                           time_cap: float = CATCH_TIME_CAP,
+                           out_dir: Path = CATCH_SCENARIOS,
+                           log=print) -> dict:
+    """One catch-pilot battle played by the catch-aware solver; informative
+    decisions (utility gap >= the solver margin) are written in the same row
+    format as the ordinary solver set."""
+    if not solver_catch_mode():
+        raise RuntimeError("catch labels need POKELLMON_SOLVER_CATCH=1 and "
+                           "POKELLMON_SIM_CATCH=1")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"{seed}.jsonl"
+    if final.exists():
+        return {"seed": seed, "stop": "already played", "decisions": 0}
+    partial = out_dir / f"{seed}.jsonl.tmp"
+    scenario = make_catch_scenario(seed)
+    world = generate_world(seed, catch_enabled=True,
+                           battle_gates=seed % 2)
+    register(world)
+    started = time.monotonic()
+    counts = Counter()
+    skipped = False
+    handle = partial.open("w")
+    sim_runner = None
+    try:
+        sim_runner, game = open_runner(scenario, world, max_turns=600)
+        with ChoiceLog(game.battle) as log_choices:
+            replies: list[str] = []
+            stop = ""
+            stuck = 0
+            while True:
+                turn = sim_runner.next_turn()
+                if turn["kind"] != "executor":
+                    stop = f"runner {turn['kind']}"
+                    break
+                if stuck > 4:
+                    stop = "stuck (no battle choice for 5 turns)"
+                    break
+                situation = game.state()["situation"]
+                consumed = len(log_choices.choices)
+                label = None
+                if normal_decision(game, situation) and \
+                        counts["decisions"] < max_decisions:
+                    if time.monotonic() - started > time_cap:
+                        stop = f"time cap ({time_cap:.0f} s)"
+                        skipped = True
+                        break
+                    index = counts["decisions"]
+                    counts["decisions"] += 1
+                    began = time.monotonic()
+                    result = solve_decision(scenario, log_choices.choices,
+                                            draws, depth)
+                    seconds = time.monotonic() - began
+                    counts["solver_seconds"] += seconds
+                    live = [action_id(choice)
+                            for choice in game.battle.choices()]
+                    if "best" in result and \
+                            set(result["actions"]) != set(live):
+                        raise RuntimeError(
+                            f"solver replay actions "
+                            f"{sorted(result['actions'])} != live "
+                            f"{sorted(live)}")
+                    if "best" in result:
+                        errors = sum(
+                            draw["outcome"] == "error"
+                            for rows in result["draws_by_action"].values()
+                            for draw in rows)
+                        verdict = result
+                        counts["keyed"] += 1
+                        if errors:
+                            counts["draw_errors"] += 1
+                            log(f"seed {seed} decision {index}: unsupported "
+                                f"({errors} error draws)")
+                        else:
+                            label = checked_label(verdict["best"], situation)
+                            informative = verdict["informative"]
+                            if informative:
+                                counts["informative"] += 1
+                                bucket = _catch_bucket(verdict["best"],
+                                                       game.battle)
+                                record = solver_record(
+                                    scenario, index, turn["prompt"], situation,
+                                    replies, log_choices.choices, result,
+                                    verdict, label, seconds, bucket=bucket)
+                                handle.write(json.dumps(record) + "\n")
+                                handle.flush()
+                                counts["written"] += 1
+                                log(f"seed {seed} decision {index}: "
+                                    f"{verdict['best']} ({label}) informative "
+                                    f"gap {verdict.get('utility_gap')} "
+                                    f"bucket {bucket} {seconds:.2f} s")
+                            else:
+                                counts["below_margin"] += 1
+                                log(f"seed {seed} decision {index}: "
+                                    f"{verdict['best']} ({label}) below margin "
+                                    f"gap {verdict.get('utility_gap')} "
+                                    f"{seconds:.2f} s")
+                    else:
+                        counts["unsupported"] += 1
+                        log(f"seed {seed} decision {index}: unsupported "
+                            f"{(result.get('unsupported') or '')[:80]}")
+                ball_label = (label is not None and label.startswith(
+                    'use_item("') and any(
+                    f'"{name}"' in label for name in sim.BALL_IDS))
+                if label is not None and (ball_label or label.split("(")[0]
+                                          in ("fight", "run", "switch")):
+                    feed = label
+                else:
+                    feed = scripted_reply(game, situation)
+                if len(log_choices.choices) != consumed:
+                    raise RuntimeError("the label ran a turn before it was fed")
+                sim_runner.apply_executor_reply(feed)
+                replies.append(feed)
+                stuck = stuck + 1 if len(log_choices.choices) == consumed \
+                    else 0
+                if game.battle is None:
+                    stop = f"battle over ({game.battle_outcome})"
+                    break
+                if counts["decisions"] >= max_decisions:
+                    stop = "decision cap"
+                    break
+        seconds = time.monotonic() - started
+        summary = {"kind": "battle", "seed": seed, "scenario": scenario,
+                   "stop": stop, "decisions": counts["decisions"],
+                   "keyed": counts["keyed"],
+                   "informative": counts["informative"],
+                   "written": counts["written"],
+                   "below_margin": counts["below_margin"],
+                   "unsupported": counts["unsupported"],
+                   "draw_errors": counts["draw_errors"],
+                   "skipped": skipped,
+                   "outcome": game.battle_outcome,
+                   "draws": draws, "depth": depth,
+                   "catch_mode": True,
+                   "seconds": round(seconds, 1),
+                   "solver_seconds": round(counts["solver_seconds"], 1)}
+        handle.write(json.dumps(summary) + "\n")
+        handle.close()
+        handle = None
+        partial.rename(final)
+        return summary
+    except (SimUnsupported, SimEpisodeEnd, sim.Refused) as exc:
+        handle.write(json.dumps({"kind": "battle", "seed": seed,
+                                 "scenario": scenario,
+                                 "stop": f"refused: {exc}",
+                                 "decisions": counts["decisions"],
+                                 "keyed": counts["keyed"],
+                                 "informative": counts["informative"],
+                                 "written": counts["written"],
+                                 "below_margin": counts["below_margin"],
+                                 "unsupported": counts["unsupported"],
+                                 "draw_errors": counts["draw_errors"],
+                                 "skipped": skipped,
+                                 "draws": draws, "depth": depth,
+                                 "catch_mode": True,
+                                 "seconds": round(time.monotonic() - started,
+                                                  1),
+                                 "solver_seconds": round(
+                                     counts["solver_seconds"], 1)}) + "\n")
+        handle.close()
+        handle = None
+        partial.rename(final)
+        return {"seed": seed, "stop": f"refused: {exc}",
+                "decisions": counts["decisions"]}
+    finally:
+        if sim_runner is not None:
+            sim_runner.close()
+        if handle is not None:
+            handle.close()
+            partial.rename(out_dir / f"{seed}.abandoned.jsonl")
+        unregister(world)
+
+
+def _play_solver_catch_job(seed: int, draws: int, depth: int,
+                           max_decisions: int, time_cap: float) -> dict:
+    log_path = CATCH_OUT / "logs" / f"{seed}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w") as log_file:
+        def log(line: str) -> None:
+            log_file.write(line + "\n")
+            log_file.flush()
+        try:
+            return play_solver_catch_seed(seed, draws, depth, max_decisions,
+                                          time_cap, log=log)
+        except Exception:  # noqa: BLE001 - one battle's bug, recorded
+            log(traceback.format_exc())
+            return {"seed": seed, "stop": "error (see log)"}
+
+
+def play_solver_catch(seeds: list[int], workers: int,
+                      draws: int = CATCH_DRAWS, depth: int = CATCH_DEPTH,
+                      max_decisions: int = SOLVER_MAX_DECISIONS,
+                      time_cap: float = CATCH_TIME_CAP) -> None:
+    if not solver_catch_mode():
+        raise RuntimeError("catch labels need POKELLMON_SOLVER_CATCH=1 and "
+                           "POKELLMON_SIM_CATCH=1")
+    CATCH_SCENARIOS.mkdir(parents=True, exist_ok=True)
+    todo = [seed for seed in seeds
+            if not (CATCH_SCENARIOS / f"{seed}.jsonl").exists()]
+    print(f"{len(seeds) - len(todo)} done, {len(todo)} to play, "
+          f"{workers} workers, {draws} draws, depth {depth}", flush=True)
+    with cf.ProcessPoolExecutor(workers) as pool:
+        futures = {pool.submit(_play_solver_catch_job, seed, draws, depth,
+                               max_decisions, time_cap): seed
+                   for seed in todo}
+        for future in cf.as_completed(futures):
+            result = future.result()
+            print(f"seed {futures[future]}: {result.get('stop')} "
+                  f"decisions {result.get('decisions')} "
+                  f"informative {result.get('informative')} "
+                  f"{result.get('seconds')} s", flush=True)
+
+
+def load_catch(folder: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """The catch pilot's decision rows and battle summaries."""
+    folder = CATCH_SCENARIOS if folder is None else folder
+    decisions, battles = [], []
+    for path in sorted(folder.glob("*.jsonl")):
+        if ".abandoned." in path.name or ".provider_failed." in path.name:
+            continue
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            (decisions if row["kind"] == "decision" else battles).append(row)
+    return decisions, battles
+
+
+def catch_report(folder: Path | None = None,
+                 write: bool = False) -> dict:
+    """Action shares (throw / weaken / attack / run / switch) and utility
+    margins of the catch pilot; writes report.json and report.txt beside the
+    scenarios when ``write``."""
+    decisions, battles = load_catch(folder)
+    buckets = Counter(d["solver"].get("bucket") or "other"
+                      for d in decisions)
+    total = len(decisions)
+    action_kinds = Counter(d["action"].split(":")[0] for d in decisions)
+    gaps = sorted(float((d.get("solver") or {}).get("utility_gap") or 0.0)
+                  for d in decisions)
+    wrong_gaps = sorted(
+        float(entry.get("utility_gap") or 0.0)
+        for d in decisions
+        for entry in ((d.get("solver") or {}).get("wrong") or {}).values())
+    margins_used = sorted({float((d.get("solver") or {}).get("margin") or 0.0)
+                           for d in decisions})
+    items = sorted(d["action"] for d in decisions if d["action"].startswith("item:"))
+    report = {
+        "decisions": total,
+        "battles": len(battles),
+        "keyed": sum(b.get("keyed") or 0 for b in battles),
+        "informative": sum(b.get("informative") or 0 for b in battles),
+        "below_margin": sum(b.get("below_margin") or 0 for b in battles),
+        "unsupported": sum(b.get("unsupported") or 0 for b in battles),
+        "draw_errors": sum(b.get("draw_errors") or 0 for b in battles),
+        "buckets": {name: buckets.get(name, 0) for name in CATCH_BUCKETS},
+        "bucket_shares": {name: round(buckets.get(name, 0) / max(1, total), 4)
+                          for name in CATCH_BUCKETS},
+        "action_kinds": dict(action_kinds),
+        "item_labels": dict(Counter(items)),
+        "margins": {
+            "min": round(gaps[0], 4) if gaps else 0.0,
+            "median": round(statistics.median(gaps), 4) if gaps else 0.0,
+            "mean": round(statistics.mean(gaps), 4) if gaps else 0.0,
+            "max": round(gaps[-1], 4) if gaps else 0.0,
+            "gap_ge_0.1": sum(g >= 0.1 - 1e-12 for g in gaps),
+            "gap_ge_0.2": sum(g >= 0.2 - 1e-12 for g in gaps),
+            "gap_ge_0.5": sum(g >= 0.5 - 1e-12 for g in gaps),
+            "margin_threshold": margins_used,
+            "wrong_actions": len(wrong_gaps),
+            "wrong_gap_min": round(wrong_gaps[0], 4) if wrong_gaps else 0.0,
+            "wrong_gap_median": (round(statistics.median(wrong_gaps), 4)
+                                 if wrong_gaps else 0.0),
+        },
+        "draws": sorted({b.get("draws") for b in battles if b.get("draws")}),
+        "depth": sorted({b.get("depth") for b in battles
+                         if b.get("depth") is not None}),
+        "stops": dict(Counter(b["stop"].split(" [")[0][:60]
+                              for b in battles).most_common()),
+        "catch_value": sorted({
+            (d.get("solver") or {}).get("catch_value") for d in decisions
+            if (d.get("solver") or {}).get("catch_value") is not None}),
+    }
+    if write:
+        folder = CATCH_OUT if folder is None else folder
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "report.json").write_text(
+            json.dumps(report, indent=1) + "\n")
+        lines = [
+            f"catch pilot: {report['decisions']} decisions from "
+            f"{report['battles']} battles",
+            f"keyed {report['keyed']}, informative {report['informative']}, "
+            f"below margin {report['below_margin']}, "
+            f"unsupported {report['unsupported']}, "
+            f"draw errors {report['draw_errors']}",
+            "action shares: " + ", ".join(
+                f"{name} {report['buckets'][name]} "
+                f"({report['bucket_shares'][name]:.1%})"
+                for name in CATCH_BUCKETS),
+            f"action kinds: {report['action_kinds']}",
+            f"item labels: {report['item_labels']}",
+            f"margins (utility gap): min {report['margins']['min']}, "
+            f"median {report['margins']['median']}, "
+            f"mean {report['margins']['mean']}, max {report['margins']['max']}; "
+            f">=0.1 {report['margins']['gap_ge_0.1']}, "
+            f">=0.2 {report['margins']['gap_ge_0.2']}, "
+            f">=0.5 {report['margins']['gap_ge_0.5']}; "
+            f"margin threshold {report['margins']['margin_threshold']}, "
+            f"{report['margins']['wrong_actions']} wrong actions with gap "
+            f"min {report['margins']['wrong_gap_min']} / median "
+            f"{report['margins']['wrong_gap_median']}",
+            f"catch value {report['catch_value']}, draws {report['draws']}, "
+            f"depth {report['depth']}",
+            f"stops: {report['stops']}",
+        ]
+        (folder / "report.txt").write_text("\n".join(lines) + "\n")
+    return report
+
+
+def _catch_meta(record: dict) -> dict:
+    solver = record["solver"]
+    meta = _solver_meta(record)
+    meta.update({"catch_mode": True,
+                 "catch_value": solver.get("catch_value"),
+                 "utility": solver.get("utility"),
+                 "utility_gap": solver.get("utility_gap"),
+                 "bucket": solver.get("bucket")})
+    return meta
+
+
+def export_solver_catch(folder: Path | None = None) -> None:
+    """Export the catch pilot in the same chat/meta format as the solver
+    set; train.jsonl is the informative set (all rows kept are informative,
+    every one above the utility margin)."""
+    folder = CATCH_OUT if folder is None else folder
+    decisions, _ = load_catch(folder / "scenarios")
+    chosen = select(decisions)
+    write_chat(chosen, folder / "train.jsonl", folder / "train_meta.jsonl",
+               _catch_meta)
+    write_chat(chosen, folder / "train_all.jsonl",
+               folder / "train_all_meta.jsonl", _catch_meta)
+    write_chat(chosen, folder / "train_strategic.jsonl",
+               folder / "train_strategic_meta.jsonl", _catch_meta)
+    print(f"wrote {len(chosen)} catch examples to {folder / 'train.jsonl'}")
+
+
 # -- report and export -----------------------------------------------------
 
 def load(folder: Path | None = None) -> tuple[list[dict], list[dict]]:
@@ -2123,13 +2567,19 @@ def report_solver() -> None:
 
 def _solver_meta(record: dict) -> dict:
     solver = record["solver"]
-    return {"seed": record["seed"], "index": record["index"],
+    meta = {"seed": record["seed"], "index": record["index"],
             "trainer": record["trainer"], "situation": record["situation"],
             "action": record["action"], "label": record["label"],
             "solver_best": solver["best"], "label_best": solver["label_best"],
             "draws": solver["draws"], "depth": solver["depth"],
             "policies": solver["policies"], "scores": solver["scores"],
             "wrong": solver["wrong"], "informative": record["informative"]}
+    if solver.get("catch_mode"):
+        meta.update({"catch_mode": True, "catch_value": solver.get("catch_value"),
+                     "utility": solver.get("utility"),
+                     "utility_gap": solver.get("utility_gap"),
+                     "bucket": solver.get("bucket")})
+    return meta
 
 
 def export_solver() -> None:
@@ -2166,6 +2616,14 @@ if __name__ == "__main__":
         report_key(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
     elif command == "report-solver":
         report_solver()
+    elif command == "play-solver-catch":
+        play_solver_catch(parse_seeds(sys.argv[2]),
+                          int(sys.argv[3]) if len(sys.argv) > 3 else 2)
+    elif command == "report-solver-catch":
+        report = catch_report(write=True)
+        print((CATCH_OUT / "report.txt").read_text(), end="")
+    elif command == "export-solver-catch":
+        export_solver_catch()
     elif command == "export":
         export()
     elif command == "export-solver":
