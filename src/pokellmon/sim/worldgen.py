@@ -34,8 +34,9 @@ import re
 from dataclasses import dataclass, field
 
 from ..world import WINDOW_DOWN, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_UP
-from ..data import EVOLUTIONS, SPECIES_BATTLE, type_multiplier
-from .battle import catch_enabled as sim_catch_enabled, species_allowed
+from ..data import EVOLUTIONS, MOVES, SPECIES_BATTLE, type_multiplier
+from .battle import (catch_enabled as sim_catch_enabled, level_up_moves,
+                     species_allowed)
 from .quest import BADGE, Person, Quest
 
 SIM_GROUPS = range(100, 128)  # map groups no real game uses
@@ -906,11 +907,36 @@ def training_seeds(seeds: list[int]) -> list[int]:
     return seeds
 
 
+_CATCH_COUNTER_SPECIES: dict[tuple[int, str], tuple[int, ...]] = {}
+
+
+def _catch_counter_species(leaders: tuple[int, ...], counter: str) -> tuple[int, ...]:
+    """Catchable wild species of ``counter`` type that know a damaging move of
+    that type by WORLD_MAX_LEVEL, so the hinted counter type actually attacks
+    the gym leader super-effectively instead of only sharing its label."""
+    key = (leaders, counter)
+    if key not in _CATCH_COUNTER_SPECIES:
+        from ..data import SPECIES
+        found = []
+        for species in CATCH_WILD_SPECIES:
+            if counter not in SPECIES[species]["types"]:
+                continue
+            moves = level_up_moves(species, WORLD_MAX_LEVEL)
+            if any(MOVES[move]["power"] > 0
+                   and MOVES[move]["type"] == counter for move in moves):
+                found.append(species)
+        _CATCH_COUNTER_SPECIES[key] = tuple(found)
+    return _CATCH_COUNTER_SPECIES[key]
+
+
 def _catch_plan(rng: random.Random) -> dict:
     """Pick a gym type (a type a ported wild species has as primary type),
     the starter it beats, a counter type that hits every leader species for
-    at least 2x and wild species of that counter type. Uses its own RNG so
-    the rest of a catch-enabled world keeps the base generator's draws."""
+    at least 2x and wild species of that counter type that have a damaging
+    move of the counter type by WORLD_MAX_LEVEL. The starter must not share a
+    type with them (the catch rule will not catch a duplicate type). Uses its
+    own RNG so the rest of a catch-enabled world keeps the base generator's
+    draws."""
     from ..data import SPECIES
     types = sorted({kind for species in ENEMY_SPECIES
                     for kind in SPECIES[species]["types"]})
@@ -930,18 +956,24 @@ def _catch_plan(rng: random.Random) -> dict:
             if not all(type_multiplier(counter, SPECIES[species]["types"]) >= 2
                        for species in leaders):
                 continue
-            wild = tuple(species for species in CATCH_WILD_SPECIES
-                         if counter in SPECIES[species]["types"])
-            if wild:
-                counters.append((counter, wild))
+            wild = _catch_counter_species(leaders, counter)
+            if not wild:
+                continue
+            wild_types = {kind for species in wild
+                          for kind in SPECIES[species]["types"]}
+            ok_starters = tuple(
+                species for species in starters
+                if not (set(SPECIES[species]["types"]) & wild_types))
+            if ok_starters:
+                counters.append((counter, wild, ok_starters))
         if counters:
             candidates.append((gym_type, leaders, starters, counters))
     if not candidates:
         raise ValueError("no catch-enabled gym/starter/counter combination")
     gym_type, leaders, starters, counters = rng.choice(candidates)
-    counter, wild = rng.choice(counters)
+    counter, wild, ok_starters = rng.choice(counters)
     return {"gym_type": gym_type, "leaders": leaders,
-            "starter": rng.choice(starters), "counter": counter,
+            "starter": rng.choice(ok_starters), "counter": counter,
             "wild": wild}
 
 
@@ -1069,6 +1101,12 @@ def generate_world(seed: int, battle_gates: bool = False,
     gym_town = towns[-1]
     sites = [("route", route) for route in routes] + [("gym", gym_town)]
     gate_count = min(len(sites), rng.choice((1, 2, 2, 3, 3)))
+    if catch:
+        # Keep (or restore) the v2 second-mon gift: gate 0 hands over the
+        # balls, gate 1 is a required partner mon gift, so the quest path
+        # guarantees two party mons at the gym and the leader has a team of
+        # two (the guaranteed party).
+        gate_count = max(2, gate_count)
     gate_sites = sorted(rng.sample(sites, gate_count), key=lambda item: item[1].index)
     if v2:
         # The first gate is on the first route, so the required gift below is
@@ -1084,6 +1122,8 @@ def generate_world(seed: int, battle_gates: bool = False,
                    if town.index < where.index or (kind == "gym" and town is where)]
         if v2 and number == 0:
             key_kind = ("balls" if catch and catch_balls > 0 else "mon")
+        elif catch and number == 1 and catch_balls > 0:
+            key_kind = "mon"
         else:
             key_kind = rng.choice(("item", "mon", "fetch", "fetch3"))
         giver_town = rng.choice(holders)
@@ -1114,7 +1154,7 @@ def generate_world(seed: int, battle_gates: bool = False,
             giver.after = say(f"Use that {item} well!")
             need = f"the {item} from {giver.name}"
         elif key_kind == "mon":
-            if v2 and number == 0:
+            if v2 and (number == 0 or (catch and number == 1)):
                 # The required partner gift: a first-stage species that is
                 # not the starter's, at a plausible early level.
                 pool = [candidate for candidate in STARTER_SPECIES
@@ -1341,6 +1381,8 @@ def generate_world(seed: int, battle_gates: bool = False,
     rates: dict = {}
     heal = []
     respawns: dict = {}
+    top = max(route.level for route in routes)
+    leader_base_level = top + 2
 
     def raw_of(name: str) -> str:
         return f"Sim{seed}_" + re.sub(r"[^A-Za-z0-9]", "", name.title())
@@ -1400,16 +1442,26 @@ def generate_world(seed: int, battle_gates: bool = False,
                 area.sign_tiles, doors, area.kind)
         if area.grass:
             pool = CATCH_WILD_SPECIES if catch else ENEMY_SPECIES
-            chosen = rng.sample(pool, rng.randint(3, 5))
-            if catch and not any(species in catch_plan["wild"]
-                                 for species in chosen):
-                chosen = list(chosen)
-                chosen[-1] = catch_rng.choice(catch_plan["wild"])
+            if catch:
+                # Early grass leads with a catchable counter species of the
+                # hinted type at a level that can fight the gym leader; the
+                # other 2-4 species are the usual varied wild pool.
+                counter_species = catch_rng.choice(catch_plan["wild"])
+                others = [species for species in pool
+                          if species != counter_species]
+                chosen = [counter_species] + rng.sample(
+                    others, rng.randint(2, 4))
+            else:
+                chosen = rng.sample(pool, rng.randint(3, 5))
             table = []
             for slot, rate in enumerate(LAND_SLOT_RATES):
                 species = chosen[slot % len(chosen)]
                 low = area.level + rng.randint(0, 1)
-                table.append((species, low, low + rng.randint(0, 2), rate))
+                high = low + rng.randint(0, 2)
+                if catch and species == counter_species:
+                    low = max(2, min(WORLD_MAX_LEVEL, leader_base_level - 1))
+                    high = min(WORLD_MAX_LEVEL, low + 1)
+                table.append((species, low, high, rate))
             encounters[area.key] = table
             rates[area.key] = ENCOUNTER_RATE
         for site in area.sites:
@@ -1474,7 +1526,6 @@ def generate_world(seed: int, battle_gates: bool = False,
                      gym_type=(catch_plan["gym_type"] if catch else ""),
                      gym_hint_type=(catch_plan["counter"] if catch else ""))
     quest.world = world
-    top = max(route.level for route in routes)
     trainers = [(trainer, route.level + 1) for route in routes
                 for trainer in route.trainers]
     if gym_trainer is not None:
