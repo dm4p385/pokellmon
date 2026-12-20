@@ -802,3 +802,15 @@ decodes of the full planner prompt (the standing obligation), not of the
 newest line. The training data must teach `deliver` after a `receive` that
 came with a request. Vast credit fell $0.37 over this probe (two boxes rented, the slower
 destroyed while loading; may include late charges from the decode-eval boxes).
+
+## SubQ batching pilot (2026-12-20)
+
+`spike/subq_batch_pilot.py`: 100 decode-eval items (30 template, 70
+reworded) labelled by free SubQ at 1, 10 and 25 items per call; instruction
+and examples sent once per call. Action-correct: B1 99/100, B10 100/100,
+B25 100/100 (no decay by batch position, no parse failures). Estimated tokens
+(chars/4; the client returns no usage) per correct label: 510 / 106 / 79,
+so B25 uses about 6.4x fewer tokens. Caveat: B25 is only 4 calls and these
+items are near SubQ's ceiling; re-check on a larger, harder sample before
+locking it in. Batching applies to short text-in/decode-out rows; planner
+replies need a full ~4k-token prompt each and are not batched.
