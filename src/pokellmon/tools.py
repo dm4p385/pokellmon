@@ -12,13 +12,17 @@ from .emu import Emu
 from .items import heal as item_heal, supported as item_supported
 from .progress import OUTCOME_WORDS
 from .sim.battle import catch_enabled
-from .state import (BATTLE_TYPE_FLAGS, CB2_NAMING_SCREEN, CB2_PARTY_MENU,
-                    GMAIN_CALLBACK2, intro_menu, read_naming, read_state)
+from .state import (BATTLE_TYPE_FLAGS, BATTLE_TYPE_TRAINER, CB2_NAMING_SCREEN,
+                    CB2_PARTY_MENU, GMAIN_CALLBACK2, intro_menu, read_naming,
+                    read_state)
 
-BATTLE_TYPE_TRAINER = 1 << 3
 # Poke Ball item ids (pret include/constants/items.h: ULTRA 2, GREAT 3,
 # POKE 4): using one in battle throws it at the foe, no party target screen.
 BALL_ITEMS = frozenset({2, 3, 4})
+# battle_message.c gBallEscapeStringIds, as read past the typewriter: the
+# number of shakes before a failed throw is the escape text's index.
+BALL_ESCAPE_PREFIXES = (("Oh, no!", 0), ("Aww!", 1), ("Aargh!", 2),
+                        ("Shoot!", 3))
 # Naming keyboard letter pages (pret naming_screen.c sKeyboardChars): rows of
 # columns; the cursor starts on the upper page at (0, 0).
 KEYBOARD_PAGES = {
@@ -42,8 +46,18 @@ PARTY_CLOSE_WAIT = 200
 
 
 class Tools:
-    def __init__(self, emu: Emu) -> None:
+    def __init__(self, emu: Emu, battle_balls: bool | None = None) -> None:
         self.emu = emu
+        # The live harness passes RunConfig.battle_balls explicitly; None
+        # keeps the simulator's POKELLMON_SIM_CATCH default for callers such
+        # as spike/sim_catch_check.py.
+        self._battle_balls = battle_balls
+
+    @property
+    def battle_balls(self) -> bool:
+        if self._battle_balls is None:
+            return catch_enabled()
+        return bool(self._battle_balls)
 
     # -- helpers ----------------------------------------------------------
 
@@ -322,7 +336,7 @@ class Tools:
         state = self._state()
         if state["situation"] != "battle_menu":
             return "error: use_item is only legal in the battle action menu"
-        use_balls = catch_enabled()
+        use_balls = self.battle_balls
         item_id = item
         if isinstance(item, str):
             if use_balls:
@@ -356,6 +370,12 @@ class Tools:
                 return f"error: item {item_id} is not in the bag"
         if target not in ("active", "enemy") and not (isinstance(target, int) and 1 <= target <= 6):
             return f"error: invalid target {target!r}"
+        is_ball = use_balls and item_id in BALL_ITEMS
+        if is_ball and isinstance(target, int):
+            return "error: a ball has no party target"
+        if is_ball and state.get("battle", {}).get("trainer"):
+            return ("error: cannot use a ball in a trainer battle; "
+                    "the trainer blocks the ball")
         slots = state["bag"][self.BAG_POCKETS[pocket_index] if use_balls else "items"]
         before_quantity = slots[index]["quantity"]
         target_mon = None
@@ -383,9 +403,18 @@ class Tools:
         self._tap("a", 100)
         self._tap("up")  # USE is the first entry in the item submenu
         self._tap("a", 120)
-        if use_balls and ITEMS.get(item_id) in BALL_ITEMS:
-            pass  # a ball goes straight to the throw (no party target)
-        elif target_mon is None:
+        if is_ball:  # a ball goes straight to the throw (no party target)
+            settled, texts = self._settle_ball()
+            after = settled
+            after_slots = after["bag"][self.BAG_POCKETS[pocket_index]]
+            after_quantity = next((slot["quantity"] for slot in after_slots
+                                   if slot["item"] == item_id), 0)
+            if after_quantity >= before_quantity:
+                return "error: item was not consumed"
+            return self._ball_result(
+                state, after, texts, ITEMS.get(item_id, item_id),
+                before_quantity, after_quantity)
+        if target_mon is None:
             self._tap("a", 120)  # the active Pokémon is the default target
         else:
             screen = self._state()
@@ -410,6 +439,79 @@ class Tools:
         if after_quantity < before_quantity:
             return f"ok: used {ITEMS.get(item_id, item_id)}; quantity {before_quantity}->{after_quantity}; situation {settled['situation']}"
         return "error: item was not consumed"
+
+    def _settle_ball(self) -> tuple[dict, list[str]]:
+        """Advance a ball throw to the next battle menu or the end of battle.
+
+        Handles the post-catch screens: the Pokedex registration screen (the
+        DEX screen while gBattleCommunication[0] is 2..5 and no battle text
+        is shown; classify sees the action-menu byte 2 as battle_moves with
+        text_state 0), the nickname yes/no box (answered NO: the captured mon
+        keeps its species name), and the full-party PC transfer message.
+        Returns the state and the full battle text pages seen.
+        """
+        texts: list[str] = []
+        for _ in range(1200):
+            state = self._state()
+            situation = state["situation"]
+            text = state.get("text") or ""
+            if text and state.get("text_ready") and text not in texts:
+                texts.append(text)
+            if situation in ("free", "battle_menu", "party_menu"):
+                return state, texts
+            if situation == "choice":
+                # The battle yes/no box in a ball's post-catch flow is the
+                # nickname prompt ("Give a nickname to the captured ...?");
+                # answer NO. (With a new species it can open right after the
+                # dex screen before the question reaches the text buffer.)
+                self._tap("down")
+                self._tap("a", 90)
+                self.emu.step(30)
+                continue
+            if situation == "battle_moves":
+                if not state.get("text_state"):
+                    self._tap("a", 60)  # Pokedex entry registration screen
+                    continue
+                return state, texts
+            if situation in ("battle", "dialogue"):
+                if state.get("text") and not state.get("text_ready"):
+                    self.emu.step(20)
+                else:
+                    self._tap("a", 50)
+                continue
+            self.emu.step(30)
+        return self._state(), texts
+
+    def _ball_result(self, before: dict, after: dict, texts: list[str],
+                     name: str, before_quantity: int,
+                     after_quantity: int) -> str:
+        enemy = (before.get("battle") or {}).get("enemy") or {}
+        enemy_name = enemy.get("name", "the foe")
+        ended = self._ended(before, after)
+        caught = (not after.get("in_battle")
+                  and after.get("battle_outcome") == 7)
+        if caught:
+            before_party = len(before.get("party", []))
+            after_party = len(after.get("party", []))
+            if after_party <= before_party:
+                where = "; sent to PC (party full)"
+            else:
+                where = f"; party {before_party}->{after_party}"
+            return (f"ok: used {name}; caught {enemy_name}{where}; "
+                    f"quantity {before_quantity}->{after_quantity}; "
+                    f"situation {after['situation']}{ended}")
+        shakes = None
+        for page in texts:
+            stripped = page.strip()
+            for prefix, count in BALL_ESCAPE_PREFIXES:
+                if stripped.startswith(prefix):
+                    shakes = count
+        detail = f"{enemy_name} broke free"
+        if shakes is not None:
+            detail += f" after {shakes} shake" + ("s" if shakes != 1 else "")
+        return (f"ok: used {name}; {detail}{ended}; "
+                f"quantity {before_quantity}->{after_quantity}; "
+                f"situation {after['situation']}")
 
     # -- field items ------------------------------------------------------
 

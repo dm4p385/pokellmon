@@ -196,6 +196,13 @@ class RunConfig:
     # The general goal (GAME_GOAL) and the HOW THE GAME WORKS block in the
     # planner prompt. Off: the old prompts byte for byte.
     game_primer: bool = False
+    # On: Tools.use_item throws Poke/Great/Ultra Balls in wild battles
+    # (pocket-aware bag, post-catch nickname/dex/PC screens, trainer refusal).
+    # Off: the old item path and refusals byte for byte.
+    battle_balls: bool = False
+    # Add wild/trainer, enemy HP/status, balls, party size and dex caught
+    # lines to the battle prompt, plus the catch tool note. Off: old prompts.
+    show_catch_info: bool = False
     # On: stale out-of-battle text gets B instead of A (STALE_TEXT_LIMIT).
     # Off: the old behaviour, so recorded runs replay unchanged.
     loop_guard: bool = False
@@ -308,7 +315,7 @@ class Runner:
         self.emu = emu
         self.policy = policy
         self.config = config or RunConfig(policy_name=policy.name)
-        self.tools = Tools(emu)
+        self.tools = Tools(emu, battle_balls=self.config.battle_balls)
         self.world = WorldMemory()
         self.nav = Navigator(emu, self.world,
                              enforce_seen=policy.is_model,
@@ -1998,7 +2005,8 @@ class Runner:
             show_status=self.config.show_status,
             field_items=self.config.field_items,
             show_move_types=self.config.show_move_types,
-            game_primer=self.config.game_primer)
+            game_primer=self.config.game_primer,
+            show_catch_info=self.config.show_catch_info)
         if self.config.harness_walks and obs.situation == "free":
             obs.tools = []
         if obs.situation == "intro_menu":
@@ -2286,7 +2294,8 @@ class Runner:
             "target_fixes": self.config.target_fixes,
             "switches": {name: getattr(self.config, name) for name in (
                 "facts_not_verdicts", "show_status", "field_items",
-                "show_move_types", "game_primer", "loop_guard")},
+                "show_move_types", "game_primer", "loop_guard",
+                "battle_balls", "show_catch_info")},
             "tools": {label: ([] if label == "free"
                               and self.config.harness_walks else list(names))
                       for label, names in TOOL_SETS.items()},

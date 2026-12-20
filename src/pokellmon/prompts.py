@@ -169,6 +169,12 @@ PLANNER_TRIGGERS = ("start", "no target", "target done",
 STATUS_HELP = ("Status tokens after HP: PSN poisoned, PAR paralysed, SLP "
                "asleep, BRN burned, FRZ frozen, TOX badly poisoned, FNT "
                "fainted.")
+# Appended to the system block only with RunConfig.show_catch_info.
+CATCH_HELP = ("In a wild battle use_item(\"POKé BALL\") (or GREAT BALL / "
+              "ULTRA BALL) throws the ball at the foe; trainer battles block "
+              "balls. CATCH lines show wild or trainer, enemy HP and status, "
+              "balls left, party size (6 means catches go to the PC) and "
+              "whether the species is already caught.")
 
 
 def signature(name: str) -> str:
@@ -184,10 +190,13 @@ def tool_schema(tools: list[str]) -> list[str]:
 
 
 def executor_system(tools: list[str],
-                    show_status: bool = False) -> list[str]:
+                    show_status: bool = False,
+                    show_catch_info: bool = False) -> list[str]:
     lines = list(EXECUTOR_SYSTEM)
     if show_status:
         lines.append(STATUS_HELP)
+    if show_catch_info:
+        lines.append(CATCH_HELP)
     return [f"prompt_version {PROMPT_VERSION}", "", *lines, "",
             "== TOOLS NOW ==", *tool_schema(tools)]
 

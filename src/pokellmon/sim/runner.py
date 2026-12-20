@@ -230,7 +230,11 @@ def sim_config(max_steps: int | None = 0) -> RunConfig:
                      show_move_types=os.environ.get(
                          "POKELLMON_SHOW_MOVE_TYPES") == "1",
                      field_items=os.environ.get(
-                         "POKELLMON_FIELD_ITEMS") == "1")
+                         "POKELLMON_FIELD_ITEMS") == "1",
+                     battle_balls=os.environ.get(
+                         "POKELLMON_BATTLE_BALLS") == "1",
+                     show_catch_info=os.environ.get(
+                         "POKELLMON_SHOW_CATCH_INFO") == "1")
 
 
 class ScriptedExecutor(LLMPolicy):

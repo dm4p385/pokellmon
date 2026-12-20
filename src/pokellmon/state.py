@@ -30,12 +30,22 @@ SB1_RIVAL_NAME = 0x3A4C
 SB2_PLAYER_NAME = 0x00
 SB2_GENDER = 0x08
 SB2_ENCRYPTION_KEY = 0xF20
+# SaveBlock2.pokedex (pret include/global.h): struct Pokedex starts at 0x18,
+# `owned[DEX_FLAGS_NO]` at +0x10 => SaveBlock2 + 0x28, `seen[DEX_FLAGS_NO]`
+# at +0x44 => SaveBlock2 + 0x5C. SaveBlock1 mirrors seen at +0x5F8 (seen1)
+# and +0x3A18 (seen2). DexScreen_GetSetPokedexFlag indexes byte
+# (dexNo - 1) / 8, bit (dexNo - 1) % 8, with FLAG_GET_CAUGHT reading owned
+# and FLAG_GET_SEEN reading seen (verified on states/wild_balls.state: caught
+# BULBASAUR bit set in 0x28, battle-seen RATTATA bit set in 0x5C).
+SB2_DEX_CAUGHT = 0x28
+SB2_DEX_SEEN = 0x5C
 
 PARTY_SIZE = 6
 POKEMON_SIZE = 0x64
 BATTLE_MONS = 0x02023BE4
 BATTLE_MON_SIZE = 0x58
 BATTLE_TYPE_FLAGS = 0x02022B4C
+BATTLE_TYPE_TRAINER = 1 << 3  # pret include/constants/battle.h
 MON_STATUS = 0x50
 BATTLE_MON_MOVES = 0x0C
 BATTLE_MON_PP = 0x24
@@ -375,6 +385,32 @@ def read_live_party(emu: Emu) -> list[dict]:
     return party
 
 
+def national_dex_no(species: int) -> int:
+    """Species id -> National Dex number (pret pokemon.c
+    SpeciesToNationalPokedexNum / sSpeciesToNationalPokedexNum). Kanto and
+    Johto species ids equal their dex numbers; Hoenn species ids start at 277
+    (after 25 unused old-Unown slots) and map to dex 252 onward."""
+    if not species:
+        return 0
+    return species - 25 if species >= 277 else species
+
+
+def dex_owned(save2: bytes, species: int) -> bool:
+    dex_no = national_dex_no(species)
+    if not dex_no:
+        return False
+    index = dex_no - 1
+    return bool(save2[SB2_DEX_CAUGHT + index // 8] & (1 << (index % 8)))
+
+
+def dex_seen(save2: bytes, species: int) -> bool:
+    dex_no = national_dex_no(species)
+    if not dex_no:
+        return False
+    index = dex_no - 1
+    return bool(save2[SB2_DEX_SEEN + index // 8] & (1 << (index % 8)))
+
+
 def read_flag(save1: bytes, flag_id: int) -> bool:
     return bool(save1[SB1_FLAGS + (flag_id >> 3)] & (1 << (flag_id & 7)))
 
@@ -586,6 +622,13 @@ def read_state(emu: Emu) -> dict:
             if (player["x"] + dx, player["y"] + dy) in signs:
                 text_source = "sign"
     party = read_live_party(emu)
+    battle = read_battle(emu, party)
+    if battle is not None:
+        battle["trainer"] = bool(emu.read_u32(BATTLE_TYPE_FLAGS)
+                                 & BATTLE_TYPE_TRAINER)
+        enemy = battle.get("enemy")
+        if enemy:
+            battle["enemy_caught"] = dex_owned(save2, enemy["species"])
     return {
         "map_group": group,
         "map_num": number,
@@ -600,7 +643,7 @@ def read_state(emu: Emu) -> dict:
         "gender": u8(save2, SB2_GENDER),
         "rival_name": decode_text(save1[SB1_RIVAL_NAME:SB1_RIVAL_NAME + 8]),
         "party": party,
-        "battle": read_battle(emu, party),
+        "battle": battle,
         "bag": read_bag(save1, save2),
         "object_events": objects,
         "in_battle": in_battle,

@@ -19,9 +19,9 @@ from .journal import Journal
 from .maps import MAPS
 from .plan import Plan, named_places
 from .state import NEW_GAME, status_label
-from .prompts import (GAME_GOAL, GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS, PLANNER_TRIGGERS,
-                      PROMPT_VERSION, STATUS_HELP, TOOL_SETS, executor_system,
-                      planner_system, signature)
+from .prompts import (CATCH_HELP, GAME_GOAL, GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS,
+                      PLANNER_TRIGGERS, PROMPT_VERSION, STATUS_HELP, TOOL_SETS,
+                      executor_system, planner_system, signature)
 from .target import KIND_WORDS, checklist_lines, unchecked_labels
 from .world import WorldMemory
 
@@ -75,7 +75,8 @@ def status_token(mon: dict) -> str:
     return STATUS_TOKENS.get(label, "")
 
 
-def _caps(show_status: bool, field_items: bool = False) -> dict[str, int]:
+def _caps(show_status: bool, field_items: bool = False,
+          show_catch_info: bool = False) -> dict[str, int]:
     """The block caps; the status key and the use_item line need room in the
     system block."""
     caps = dict(CAPS)
@@ -83,6 +84,9 @@ def _caps(show_status: bool, field_items: bool = False) -> dict[str, int]:
         caps["system"] += estimate_tokens(STATUS_HELP)
     if field_items:
         caps["system"] += 80
+    if show_catch_info:
+        caps["system"] += estimate_tokens(CATCH_HELP)
+        caps["situation"] += 80
     return caps
 
 
@@ -169,6 +173,8 @@ class Observation:
     field_items: bool = False  # RunConfig.field_items
     show_move_types: bool = False  # RunConfig.show_move_types
     game_primer: bool = False  # RunConfig.game_primer
+    show_catch_info: bool = False  # RunConfig.show_catch_info
+    catch_info: list[str] = field(default_factory=list)
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -189,7 +195,8 @@ class Observation:
                    show_status: bool = False,
                    field_items: bool = False,
                    show_move_types: bool = False,
-                   game_primer: bool = False) -> "Observation":
+                   game_primer: bool = False,
+                   show_catch_info: bool = False) -> "Observation":
         situation = state["situation"]
         # The party screen's tools are for the in-battle screen; the field
         # party menu (opened from the start menu) keeps none.
@@ -231,14 +238,41 @@ class Observation:
                     if key in world.visited or state["map_name"] == NEW_GAME
                     else "unknown")
         enemy = ""
+        catch_info = []
         if battle and battle.get("enemy"):
             foe = battle["enemy"]
             percent = 100 * foe["hp"] // max(1, foe["max_hp"])
             enemy = f"Enemy: {foe['name']} Lv{foe['level']} HP {percent}%"
-            if show_status:
+            if show_catch_info:
+                label = foe.get("status_label") or status_label(
+                    foe.get("status", 0))
+                enemy += f" {STATUS_TOKENS.get(label, 'OK')}"
+            elif show_status:
                 token = status_token(foe)
                 if token:
                     enemy += f" {token}"
+        if show_catch_info and battle:
+            trainer = bool(battle.get("trainer"))
+            catch_info.append(
+                "CATCH: " + ("trainer battle (balls are blocked)"
+                             if trainer else "wild battle"))
+            balls = state["bag"].get("poke_balls", [])
+            catch_info.append(
+                "CATCH balls: " + (", ".join(
+                    f"{slot['name']} x{slot['quantity']}" for slot in balls)
+                    if balls else "none"))
+            size = len(state["party"])
+            catch_info.append(
+                f"CATCH party: {size}/6"
+                + (" (full; catches go to the PC)" if size >= 6
+                   else " (catches join the party)"))
+            foe = battle.get("enemy")
+            if foe:
+                caught = battle.get("enemy_caught")
+                if caught is not None:
+                    catch_info.append(
+                        f"CATCH enemy: {foe['name']} "
+                        + ("already caught" if caught else "not yet caught"))
         visited = [MAPS[key]["name"] for key in sorted(world.visited) if key in MAPS]
         tried = (failures or {}).get(state["map_name"], [])
         text_read = []
@@ -317,12 +351,14 @@ class Observation:
             recent=(recent or [])[-6:],
             strategy=(plan_obj.strategy if plan_obj is not None else ""),
             enemy=enemy,
-            caps=_caps(show_status, field_items),
+            caps=_caps(show_status, field_items, show_catch_info),
             plan_obj=plan_obj,
             facts=world.facts,
             show_status=show_status,
             field_items=field_items,
             game_primer=game_primer,
+            show_catch_info=show_catch_info,
+            catch_info=catch_info,
         )
 
     def _goal_lines(self) -> list[str]:
@@ -353,9 +389,20 @@ class Observation:
         lines = ["== SITUATION =="]
         if trigger is not None:
             lines.append(f"Trigger: {trigger}")
+        lines = ["== SITUATION =="]
+        if trigger is not None:
+            lines.append(f"Trigger: {trigger}")
         lines += [
             f"Situation: {self.situation}",
             f"Location: {self.location} ({self.position[0]}, {self.position[1]})",
+        ]
+        if self.catch_info:
+            # Keep battle/catch facts ahead of the (possibly capped) party
+            # and bag lines so a full party or 30-item bag cannot hide them.
+            if self.enemy:
+                lines.append(self.enemy)
+            lines.extend(self.catch_info)
+        lines += [
             "Party: " + ("; ".join(self.party) if self.party else "none"),
             "Bag: " + (", ".join(self.bag) if self.bag else "empty"),
             f"Badges: {self.badges}",
@@ -368,7 +415,7 @@ class Observation:
             lines.append(self.progress)
         if self.trail:
             lines.append(self.trail)
-        if self.enemy:
+        if self.enemy and not self.catch_info:
             lines.append(self.enemy)
         if self.screen:
             lines.append(self.screen)
@@ -436,7 +483,8 @@ class Observation:
 
     def render(self) -> "Rendered":
         return self._render([
-            ("system", executor_system(self.tools, self.show_status)),
+            ("system", executor_system(self.tools, self.show_status,
+                                       self.show_catch_info)),
             ("goal", self._goal_lines()),
             ("situation", self._situation_lines()),
             ("local_map", self.local_map.splitlines()),
