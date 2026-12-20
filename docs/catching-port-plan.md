@@ -109,3 +109,87 @@ Total: **~12-15 person-days** (about 2.5-3 working weeks), of which the rebased 
 - **Calibration** (`spike/calibrate_catch_value.py`, `POKELLMON_SIM_CATCH=1`, seeds 0-2999, 3,000 paired catch-enabled v3 worlds, 10 workers, 783.6 s): never fast solver vs realistic catch arm (catch-aware rule oracle `catch_rule.catch_rule_label` deciding weaken/status/throw across all wild encounters until one mon is caught, then the same fast solver); plus ordinary v2 world same seed/gates for the same player. Catch success 2245/3000 = 74.83% (Wilson [73.25%, 76.35%]); badge rate never 191/3000 = 6.37% (Wilson [5.55%, 7.30%]) vs catch 228/3000 = 7.60% (Wilson [6.71%, 8.60%]); paired difference +0.0123, bootstrap 95% CI [+0.0037, +0.0210] (107 better, 2823 tie, 70 worse); fitted team value 0.0835, bootstrap CI [0.0370, 0.1311]; chosen `CATCH_TEAM_VALUE = 0.08`. Ordinary v2 badge rate 1058/3000 = 35.27% (Wilson [33.58%, 36.99%]); v2 minus catch-world never +0.2890 [+0.2713, +0.3077]: catch worlds are much harder for this player (72.8% whiteout in never vs 29.3% in v2), so the effect is real but small and measured only in catch worlds; the player is the bottleneck.
 - **Pilot regenerated** at 0.08 (`POKELLMON_SIM_CATCH=1 POKELLMON_SOLVER_CATCH=1 POKELLMON_BATTLE_BALLS=1 spike/gen_sft_battle.py play-solver-catch 600000-600399 10`): 399 battles, 1404 keyed, 31 informative (vs 268 at 0.18), 1373 below margin; shares throw 1 (3.2%), weaken 6 (19.4%), attack 6 (19.4%), run 12 (38.7%), switch 6 (19.4%); gap < 0.02: 14/31 (45.2%), median 0.0398. Existing battle labels keep near-ties (v5 median best-second win-rate gap 0, 64.3% < 0.02; only honest-audit rows dropped via `battle_label_drops.json`); recommendation: keep and mark the 14 near-tie rows multi-acceptable, do not drop; scale the pilot before SFT.
 - **Checks:** `spike/solver_catch_check.py` 32/32 with switches on (section 3 depth-2 weaken fixture uses explicit team_value=0.18 where weaken-then-throw pays; section 2 low-HP fixture uses a level-8 foe so throw is right at the calibrated 0.08); `spike/solver_catch_off_check.py` PASS against `f361dbf` and `spike/sim_catch_off_check.py` PASS against `9d95395` with switches off.
+
+### Step 5c — Rebalance catch worlds around real counters (2026-12-21)
+- **Status:** landed on branch `t3/catching-step3b`, switches still
+  default-off (`POKELLMON_SIM_CATCH`, `POKELLMON_SOLVER_CATCH`,
+  `POKELLMON_BATTLE_BALLS`). Worldgen v1/v2 output stays byte-identical
+  (`spike/sim_catch_off_check.py`, `spike/worldgen_version_check.py`).
+- **Diagnosis of the existing v3 worlds** (seeds 0-2999, 3,000 worlds, old
+  `generate_world(seed, catch_enabled=True, battle_gates=seed % 2)`):
+  - The hinted counter type is in the first route's encounter table in
+    3000/3000 worlds, but its share of land encounters is low: mean 21.79%,
+    median 16.0%, minimum 14% (the 20/20/10/10/... slot table gave the forced
+    last species only 14-25% of encounters).
+  - Counter levels are low: first-route counter minimum is 2 in 2615/3000
+    worlds (3 in 385); its maximum is 2/3/4/5 in 24/363/1284/1329 worlds. The
+    gym leader's highest level is 4/5/6/7 in 605/1249/925/221 worlds, so the
+    first-route counter can even reach the leader's level in only 1073/3000
+    worlds (35.8%).
+  - Type label != working counter: only 244/3000 worlds (8.13%) have any
+    first-route counter species that knows a damaging move of the hinted
+    type by level 8. Most counter species had Normal/status moves only
+    (Cubone Growl/Tail Whip, Shuckle Constrict, Geodude Tackle/Defense Curl,
+    Mareep Tackle, Swinub Tackle, etc.), so they did not actually threaten
+    the leader.
+  - The catch giver replaced the v2 required second-mon gift: 2243/3000
+    worlds (74.8%) had no mon gift at all and the same 2243 worlds had a
+    one-mon leader team; 757 had two mons.
+  - Episode diagnosis on seeds 0-299 (old v3 worlds, catch arm = catch rule
+    until one catch then fast solver; never arm = fast solver): never-catch
+    gym entry 99/300 (33.0%), badge 27/300 (9.0%; 191/3000 = 6.37% in the
+    full run); catch arm caught 240/300 (80.0%), gym entry 86/300 (28.7%),
+    badge 24/300 (8.0%; 228/3000 = 7.60% full). Gym win rate among entries
+    was 27.3% never vs 27.9% catch. The caught mon was in the party at the
+    gym fight in 82/86 catch-arm gym entries (95.3%), but the fast solver
+    explicitly chose switch in only 4/82 gym battles (4.9%); the caught mon
+    became active in 26/82 (31.7%), mostly on the forced send-out after the
+    starter fainted.
+- **Changes:**
+  - `_catch_plan` now requires the counter species to know a damaging move of
+    the hinted type by `WORLD_MAX_LEVEL` (so the hint names a working counter:
+    Flying vs Grass gym, Grass vs Rock/Ground/Water/Ice gyms), keeps starters
+    from sharing a type with or being weak to the counter species, and keeps
+    the partner gift off those types too.
+  - Catch-world grass puts the counter species in the top three slots (rates
+    20, 20 and 10: 50% of wild encounters) at leader level; other slots stay
+    varied; species of the hinted type without a useful move of that type are
+    kept out of the catch-world wild pool. Only the catch RNG stream is used,
+    so the base v2 layout/draws (and solvability) are unchanged.
+  - The catch giver hands over the v2 partner mon as an extra gift on the
+    same NPC (part of the same talk, through the catch RNG stream), restoring
+    a guaranteed two-mon party on the quest path at the gym; catch-world
+    leader levels are one lower (`top + 1`) to keep the weak-starter gym
+    plausible without being hopeless.
+  - `game.begin_battle` records `battle_order` with the active mon first even
+    when the lead is not party slot 0, so the forced party screen works after
+    the starter fainted and the caught counter is the lead.
+  - `spike/calibrate_catch_value.py`'s catch arm now follows the in-game hint:
+    only catches a wild mon of the hinted type (recording `hint_skips`), and
+    lets the fast solver play other wild battles.
+- **Final calibration** (`spike/calibrate_catch_value.py`,
+  `POKELLMON_SIM_CATCH=1`, seeds 0-2999, 3,000 paired worlds, 10 workers,
+  1386.3 s wall; catch arm follows the hint and uses the catch rule until
+  one hinted-type mon is caught, then the fast solver; solver catch value
+  off inside the rollouts):
+
+  | arm / world | badges / n | rate (95% Wilson CI) |
+  |---|---:|---:|
+  | never-catch, rebalanced catch v3 | 583 / 3000 | 19.43% [18.06%, 20.89%] |
+  | catch-hinted rule, rebalanced catch v3 | 804 / 3000 | 26.80% [25.25%, 28.41%] |
+  | never-catch, ordinary v2 | 1071 / 3000 | 35.70% [34.00%, 37.43%] |
+
+  Catch success 2032 / 3000 = 67.73% (Wilson [66.04%, 69.38%]); mean throws
+  per pair 0.833 (1.205 among caught pairs); mean caught-mon quality 0.2837.
+  Paired badge difference (catch minus never, all pairs): mean +0.0737,
+  bootstrap 95% CI [+0.0607, +0.0867] (10,000 resamples, seed 0); 315 pairs
+  catch better, 2591 tie, 94 catch worse. Among caught pairs: +0.1152
+  [+0.0969, +0.1339]. Fitted pooled ratio team value = **0.406**, bootstrap
+  95% CI [0.3407, 0.4720]; `CATCH_TEAM_VALUE = 0.406` in
+  `spike/battle_solver.py`. Stop causes: never whiteout 1648 (54.9%),
+  stuck 709, quest done 583; catch whiteout 1405 (46.8%), quest done 804,
+  stuck 709 (the previous v3 never rate was 6.37% with 72.8% whiteout).
+- **Label pilot** regenerated with the new value and worlds
+  (`POKELLMON_SIM_CATCH=1 POKELLMON_SOLVER_CATCH=1 POKELLMON_BATTLE_BALLS=1
+  spike/gen_sft_battle.py play-solver-catch 600000-600399 10`): see
+  `docs/catching-labels-design.md` section 5c for the report.
