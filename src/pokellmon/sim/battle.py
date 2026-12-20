@@ -14,6 +14,8 @@ is Python `//`.
 from __future__ import annotations
 
 import functools
+import math
+import os
 from dataclasses import dataclass, field
 
 from ..data import (ABILITY_NAMES, EVOLUTIONS, EXPERIENCE_TABLES,
@@ -615,6 +617,72 @@ HP_ITEMS = {"POTION": 20, "SUPER POTION": 50, "HYPER POTION": 200, "MAX POTION":
 ITEM_ID = {name: key for key, name in ITEMS.items()}
 ITEM_NONE = 0
 
+
+def catch_enabled() -> bool:
+    """Whether the ported catching behaviour is switched on. Off by default:
+    with POKELLMON_SIM_CATCH unset the simulator, worldgen and tools behave
+    exactly as before the catching port (existing data stays valid)."""
+    return os.environ.get("POKELLMON_SIM_CATCH") == "1"
+
+# Poke Balls the simulator can throw (pret include/constants/items.h ids;
+# battle_script_commands.c sBallCatchBonuses, the multiplier x10). Only the
+# balls whose multiplier is a constant of the table are here: the Master
+# Ball reads sBallCatchBonuses[-1] (out of bounds) and the other balls'
+# multipliers depend on context (map type, dex flags, turn count), so they
+# are refused. The names are the game's, with the ASCII E for é so a tool
+# call's upper-cased argument matches.
+BALL_CATCH_BONUSES = {4: 10, 3: 15, 2: 20}  # POKE, GREAT, ULTRA
+BALL_NAMES = {4: "POKE BALL", 3: "GREAT BALL", 2: "ULTRA BALL"}
+BALL_IDS = {name: item for item, name in BALL_NAMES.items()}
+BALL_3_SHAKES_SUCCESS = 4
+# battle_message.c gBallEscapeStringIds -> the four escape texts.
+BALL_ESCAPE_TEXTS = ("Oh, no!\nThe POKéMON broke free!",
+                     "Aww!\nIt appeared to be caught!",
+                     "Aargh!\nAlmost had it!",
+                     "Shoot!\nIt was so close, too!")
+# sText_GotchaPkmnCaught's control codes after "was caught!"
+# ({WAIT_SE}{PLAY_BGM MUS_CAUGHT}) as read_state decodes them (measured).
+CAUGHT_TEXT_CODES = "\nこ\nÎぢÀ"
+
+
+def sqrt32(value: int) -> int:
+    """The GBA BIOS Sqrt (SWI 0x08, integer square root): floor(sqrt(value))."""
+    return math.isqrt(value)
+
+
+def catch_odds(catch_rate: int, ball_multiplier: int, max_hp: int, hp: int,
+               status1: int) -> int:
+    """battle_script_commands.c Cmd_handleballthrow's `odds` (u32, truncating
+    at each step): (catchRate * ballMultiplier / 10) * (maxHP * 3 - hp * 2)
+    / (3 * maxHP), x2 for sleep or freeze, x15/10 for poison, burn, paralysis
+    or toxic."""
+    odds = ((catch_rate * ball_multiplier // 10)
+            * (max_hp * 3 - hp * 2) // (3 * max_hp))
+    if status1 & (STATUS1_SLEEP | STATUS1_FREEZE):
+        odds *= 2
+    if status1 & (STATUS1_POISON | STATUS1_BURN | STATUS1_PARALYSIS
+                  | STATUS1_TOXIC_POISON):
+        odds = odds * 15 // 10
+    return odds
+
+
+def shake_threshold(odds: int) -> int:
+    """The per-shake threshold: 1048560 / Sqrt(Sqrt(16711680 / odds))."""
+    return 1048560 // sqrt32(sqrt32(16711680 // odds))
+
+
+def ball_shakes(odds: int, rng) -> int:
+    """Cmd_handleballthrow's shake loop: 4 (caught) at once when odds > 254;
+    else up to four Random() draws, each under the threshold counting a
+    shake."""
+    if odds > 254:
+        return BALL_3_SHAKES_SUCCESS
+    threshold = shake_threshold(odds)
+    shakes = 0
+    while shakes < BALL_3_SHAKES_SUCCESS and rng.next() < threshold:
+        shakes += 1
+    return shakes
+
 # Held-item battle effects. pret src/data/items.h gItems holdEffect/holdEffectParam
 # for every item a battle here can see: the wild held items of worldgen's
 # LAND_SPECIES (SetWildMonHeldItem). An item not listed is refused when a
@@ -921,7 +989,8 @@ class Battle:
                  *, badges: frozenset[int] = frozenset(), player_name: str = "RED",
                  resume: bool = False, run_tries: int = 0,
                  enemy_choice: int | str | None = None,
-                 allow_unported_moves: bool = False) -> None:
+                 allow_unported_moves: bool = False,
+                 dex_caught: frozenset[int] = frozenset()) -> None:
         if resume and enemy_choice is None:
             raise ValueError("resume needs enemy_choice: the move slot the opponent already "
                              "chose (gBattleStruct->chosenMovePositions[1]) or 'struggle'")
@@ -940,6 +1009,10 @@ class Battle:
         self.rng = rng
         self.badges = frozenset(badges)
         self.player_name = player_name
+        # Species the Pokedex already has caught (SaveBlock2's dex flags).
+        # A catch of any other species runs the dex registration screen,
+        # which is refused; the game layer owns the real flags.
+        self.dex_caught = frozenset(dex_caught)
         self.outcome: str | None = None
         self.run_tries = run_tries
         # On resume: the opponent's move slot already chosen (None: Struggle).
@@ -1196,6 +1269,10 @@ class Battle:
                     if 0 < target.hp < target.stats["max_hp"]:
                         choices.append(f"item:{name}" if index == self.active_index[0]
                                        else f"item:{name}:{index}")
+        if catch_enabled():
+            for name, item in BALL_IDS.items():
+                if self.bag.get(item, 0) > 0:
+                    choices.append(f"item:{name}")
         choices += [f"switch:{index}" for index in self._switch_targets()]
         if not self.trainer:
             choices.append("run")
@@ -1229,7 +1306,7 @@ class Battle:
         kind, _, arg = choice.partition(":")
         if choice == "fight:struggle":
             self.say(f"{self.name_with_prefix(0)} has no moves left!")  # selection script
-        if kind == "item":
+        if kind == "item" and arg not in BALL_IDS:
             self._use_item(arg)   # applied in the bag/party menu, before the turn
         if isinstance(enemy_slot, tuple):  # a trainer's AI chose to switch
             actions = {0: (kind, arg), 1: enemy_slot}
@@ -1255,7 +1332,11 @@ class Battle:
             elif action == "switch":
                 self._handle_switch(int(arg))
             elif action == "item":
-                pass  # BattleScript_PlayerUseItem: nothing more in battle
+                if arg in BALL_IDS:
+                    ended = yield from self._throw_ball(arg)
+                    if ended:
+                        return  # finishturn: the ball's script ends the turn
+                # else BattleScript_PlayerUseItem: nothing more in battle
             else:
                 self._use_move(battler, arg)
             if self.outcome is None:
@@ -1343,11 +1424,60 @@ class Battle:
         missing = target.stats["max_hp"] - target.hp
         healed = missing if amount == 255 else min(amount, missing)
         target.hp += healed
-        item = ITEM_ID[name]
+        self._take_bag_item(ITEM_ID[name])
+        self.say(f"{target.name}'s HP was restored by {healed} point(s).")
+
+    def _take_bag_item(self, item: int) -> None:
+        """RemoveBagItem(item, 1): the bag loses one, its slot goes at 0."""
         self.bag[item] -= 1
         if self.bag[item] == 0:
             del self.bag[item]
-        self.say(f"{target.name}'s HP was restored by {healed} point(s).")
+
+    def _throw_ball(self, name: str):
+        """data/battle_scripts_2.s BattleScript_ThrowBall and the ball scripts;
+        battle_script_commands.c Cmd_handleballthrow. Returns True when the
+        turn is over (finishturn: caught in a wild battle), False when the foe
+        still acts (finishaction: a failed throw, or the trainer's block)."""
+        if not catch_enabled():
+            raise Refused("catching (POKELLMON_SIM_CATCH) is switched off")
+        item = BALL_IDS[name]
+        self._take_bag_item(item)
+        self.say(f"{self.player_name} used\n{ITEMS[item]}!")
+        if self.trainer:
+            self.say("The TRAINER blocked the BALL!")
+            self.say("Don't be a thief!\\p")
+            return False
+        enemy = self.active[1]
+        odds = catch_odds(SPECIES[enemy.mon.species]["catch_rate"],
+                          BALL_CATCH_BONUSES[item], enemy.mon.stats["max_hp"],
+                          enemy.mon.hp, enemy.status1)
+        if odds == 0:
+            # The shake formula divides by odds; what the GBA's division by
+            # zero returns there is not measured.
+            raise Refused("a catch odds of 0 (a division by zero in the "
+                          "shake formula) is not ported")
+        shakes = ball_shakes(odds, self.rng)
+        if shakes != BALL_3_SHAKES_SUCCESS:
+            self.say(BALL_ESCAPE_TEXTS[shakes])
+            return False
+        self.say(f"Gotcha!\n{enemy.mon.name} was caught!{CAUGHT_TEXT_CODES}\\p")
+        if enemy.mon.species not in self.dex_caught:
+            self.say(f"{enemy.mon.name}'s data was\nadded to the POKéDEX.\\p")
+            raise Refused("the Pokedex registration screen is not ported")
+        self.say(f"Give a nickname to the\ncaptured {enemy.mon.name}?")
+        self.prompt = "nickname"
+        answer = yield ["nickname:yes", "nickname:no"]
+        self.prompt = None
+        if answer == "nickname:yes":
+            raise Refused("the naming screen (YES to a nickname) is not ported")
+        if len(self.party) >= PARTY_SIZE:
+            raise Refused("a caught mon with a full party (sent to the PC) "
+                          "is not ported")
+        caught = self.enemy_party[0]
+        caught.is_player_ot = True  # GiveMonToPlayer sets the OT to the player's
+        self.party.append(caught)
+        self.outcome = "caught"
+        return True
 
     # -- switching (BattleScript_ActionSwitch) -----------------------------------
 

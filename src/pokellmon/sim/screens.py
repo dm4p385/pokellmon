@@ -336,3 +336,217 @@ class PartyScreen:
                 return None
             page.presses.append((now, frames))
         return None
+
+
+# ---------------------------------------------------------------------------
+# The battle bag (pret src/item_menu.c, src/item_use.c; Task I6)
+# ---------------------------------------------------------------------------
+
+BAG_CALLBACK2 = 0x08107EE1        # gMain.callback2 while the bag is open
+BAG_OPEN_VISIBLE = (28, 31)       # A on BAG -> situation bag_menu (refuse before)
+BAG_OPEN_ACCEPT = (52, 57)        # input ignored before, refused inside
+BAG_SWITCH_FRAMES = 13            # the pocket changes this many frames after a press
+BAG_CONTEXT_ACCEPT = 6           # A on an item -> the context menu takes input
+BAG_CLOSE_FRAMES = 67            # B/CANCEL -> the battle action menu
+BAG_USE_FRAMES = 72              # USE on a ball -> the battle's used-item script
+# gBagPockets 0..2 in battle (POCKET_ITEMS, KEY_ITEMS, POKE_BALLS); the TM
+# case and berry pouch switch to their own screens.
+BAG_POCKETS = ("items", "key_items", "poke_balls")
+BAG_MAX_SHOWED = 6
+
+
+@dataclass
+class BagFields:
+    situation: str
+    comm: int
+    callback2: int
+
+
+class BagScreen:
+    """The battle bag menu, from the A press on BAG until USE or CANCEL.
+
+    Ported from pret src/item_menu.c: Task_BagMenu_HandleInput (list input,
+    the context menu, closing), Task_AnimateSwitchPockets (a pocket switch
+    restarts on another left/right press), ListMenu_ProcessInput with
+    ListMenuUpdateSelectedRowIndexAndScrollOffset (no wrap, scrolling once
+    the cursor is at the window's edge), and src/item_use.c
+    BattleUseFunc_PokeBallEtc. ``bag`` is the game's bag (pocket -> slots of
+    {"item", "name", "quantity"}). Not modelled: TOSS, REGISTER, GIVE, the
+    item description and icons (they change no state the harness reads), the
+    HP item's party target screen (refused), and the frames of the opening
+    fade before the bag takes input (a press inside the band is refused).
+    """
+
+    def __init__(self, opened: int, bag: dict) -> None:
+        self.opened = opened
+        self.bag = bag
+        # gBagMenuState.pocket (an array index) and cursorPos / itemsAbove
+        # per pocket, kept across a close and reopen by the game.
+        self.pocket = 0
+        self.cursor = [0, 0, 0]
+        self.items_above = [0, 0, 0]
+        self.mode = "opening"  # opening | list | switching | submenu
+        self.switch_started = 0
+        self.switch_dir = 0
+        self.switch_pending = 0
+        self.submenu: list[str] = []
+        self.sub_cursor = 0
+        self.sub_opened = 0
+        self.slot = 0  # the list position the context menu opened on
+
+    # -- the pocket's list (Bag_BuildListMenuTemplate) ----------------------
+
+    def slots(self, pocket: int | None = None) -> list[dict]:
+        return list(self.bag.get(BAG_POCKETS[self.pocket if pocket is None
+                                            else pocket], []))
+
+    def total(self) -> int:
+        """The list's entries: the items, then CANCEL."""
+        return len(self.slots()) + 1
+
+    def max_showed(self) -> int:
+        return min(self.total(), BAG_MAX_SHOWED)
+
+    # -- time ---------------------------------------------------------------
+
+    def _settle(self, now: int) -> None:
+        """Apply a finished pocket switch (Task_AnimateSwitchPockets state 1:
+        the pocket changes and the list is rebuilt)."""
+        if self.mode == "switching" and \
+                now - self.switch_started >= BAG_SWITCH_FRAMES:
+            self.pocket += self.switch_pending
+            self.switch_pending = 0
+            self.mode = "list"
+
+    # -- what read_state shows ---------------------------------------------
+
+    def fields(self, now: int) -> BagFields:
+        elapsed = now - self.opened
+        if elapsed < BAG_OPEN_VISIBLE[1]:
+            raise SimUnsupported(
+                f"a read {elapsed} frames after BAG was pressed is not "
+                "modelled (the battle screen still shows)")
+        self._settle(now)
+        return BagFields("bag_menu", 2, BAG_CALLBACK2)
+
+    # -- keys ---------------------------------------------------------------
+
+    def press(self, key: str, now: int, frames: int):
+        """A key tap at frame ``now``. Returns None, ("use", slot) or
+        ("cancel",)."""
+        elapsed = now - self.opened
+        if self.mode == "opening":
+            if elapsed < BAG_OPEN_ACCEPT[0]:
+                return None
+            if elapsed < BAG_OPEN_ACCEPT[1]:
+                raise SimUnsupported(
+                    f"a {key} press {elapsed} frames after BAG is inside the "
+                    "frames the bag's opening varies by")
+            self.mode = "list"
+        self._settle(now)
+        if self.mode == "switching":
+            # Task_AnimateSwitchPockets reads only the pocket-switch input;
+            # another left/right press moves the pocket and restarts it.
+            if key in ("left", "right"):
+                direction = -1 if key == "left" else 1
+                if 0 <= self.pocket + direction <= len(BAG_POCKETS) - 1:
+                    self.switch_pending = direction
+                    self.switch_started = now
+            return None
+        if self.mode == "submenu":
+            return self._press_submenu(key, now)
+        return self._press_list(key, now)
+
+    def _press_list(self, key: str, now: int):
+        if key in ("left", "right"):
+            direction = -1 if key == "left" else 1
+            if 0 <= self.pocket + direction <= len(BAG_POCKETS) - 1:
+                self.mode = "switching"
+                self.switch_started = now
+                self.switch_pending = direction
+            return None
+        if key in ("up", "down"):
+            self._move(moving_down=key == "down")
+            return None
+        if key == "a" and self.cursor[self.pocket] + self.items_above[self.pocket] \
+                != len(self.slots()):
+            self.slot = self.cursor[self.pocket] + self.items_above[self.pocket]
+            self._open_submenu(now)
+            return None
+        if key in ("a", "b"):
+            return ("cancel",)
+        return None
+
+    def _move(self, moving_down: bool) -> None:
+        """ListMenuUpdateSelectedRowIndexAndScrollOffset, then the
+        ChangeSelection loop for one step (no headers in the bag list, so
+        every entered while loop returns on its first step)."""
+        pocket = self.pocket
+        cursor, above = self.cursor[pocket], self.items_above[pocket]
+        total, max_showed = self.total(), self.max_showed()
+        if not moving_down:
+            new_row = (0 if max_showed == 1 else
+                       max_showed - (max_showed // 2 + max_showed % 2) - 1)
+            if cursor == 0:
+                if above != 0:
+                    above -= 1  # return 1
+            elif above > new_row:
+                above -= 1  # return 1
+            else:
+                cursor -= 1
+                above = new_row  # return 2
+        else:
+            new_row = (0 if max_showed == 1
+                       else max_showed // 2 + max_showed % 2)
+            if cursor == total - max_showed:
+                if above < max_showed - 1:
+                    above += 1  # return 1
+            elif above < new_row:
+                above += 1  # return 1
+            else:
+                cursor += 1
+                above = new_row  # return 2
+        self.cursor[pocket], self.items_above[pocket] = cursor, above
+
+    def _open_submenu(self, now: int) -> None:
+        """OpenContextMenu for ITEMMENULOCATION_BATTLE: USE/CANCEL when the
+        item has a battle function, CANCEL alone otherwise. Only the items
+        this simulator can use are ported."""
+        slot = self.slots()[self.slot]
+        name = slot["name"].upper().replace("É", "E")
+        if name in ("POKE BALL", "GREAT BALL", "ULTRA BALL") or name in (
+                "POTION", "SUPER POTION", "HYPER POTION", "MAX POTION",
+                "FRESH WATER", "SODA POP", "LEMONADE", "MOOMOO MILK"):
+            self.submenu = ["USE", "CANCEL"]
+        else:
+            raise SimUnsupported(
+                f"the bag's context menu for {slot['name']} is not ported")
+        self.sub_cursor = 0
+        self.sub_opened = now
+        self.mode = "submenu"
+
+    def _press_submenu(self, key: str, now: int):
+        if now - self.sub_opened < BAG_CONTEXT_ACCEPT:
+            return None
+        if key == "up":
+            self.sub_cursor = max(0, self.sub_cursor - 1)
+            return None
+        if key == "down":
+            self.sub_cursor = min(len(self.submenu) - 1, self.sub_cursor + 1)
+            return None
+        if key == "b":
+            choice = "CANCEL"
+        elif key == "a":
+            choice = self.submenu[self.sub_cursor]
+        else:
+            return None
+        if choice == "CANCEL":
+            self.mode = "list"
+            return None
+        slot = self.slots()[self.slot]
+        name = slot["name"].upper().replace("É", "E")
+        if name not in ("POKE BALL", "GREAT BALL", "ULTRA BALL"):
+            raise SimUnsupported(
+                f"the bag's USE for {slot['name']} (its party target screen) "
+                "is not ported")
+        return ("use", dict(slot))

@@ -11,10 +11,14 @@ from .data import ITEMS
 from .emu import Emu
 from .items import heal as item_heal, supported as item_supported
 from .progress import OUTCOME_WORDS
+from .sim.battle import catch_enabled
 from .state import (BATTLE_TYPE_FLAGS, CB2_NAMING_SCREEN, CB2_PARTY_MENU,
                     GMAIN_CALLBACK2, intro_menu, read_naming, read_state)
 
 BATTLE_TYPE_TRAINER = 1 << 3
+# Poke Ball item ids (pret include/constants/items.h: ULTRA 2, GREAT 3,
+# POKE 4): using one in battle throws it at the foe, no party target screen.
+BALL_ITEMS = frozenset({2, 3, 4})
 # Naming keyboard letter pages (pret naming_screen.c sKeyboardChars): rows of
 # columns; the cursor starts on the upper page at (0, 0).
 KEYBOARD_PAGES = {
@@ -309,23 +313,50 @@ class Tools:
         self._tap("a", 120)
         return self._choose_party_slot(target)
 
+    # Bag pockets in the battle bag menu's order (state.BAG_POCKETS): the
+    # battle bag shows the first three; the TM case and berry pouch are
+    # separate screens.
+    BAG_POCKETS = ("items", "key_items", "poke_balls")
+
     def use_item(self, item: int | str, target: str | int = "active") -> str:
         state = self._state()
         if state["situation"] != "battle_menu":
             return "error: use_item is only legal in the battle action menu"
+        use_balls = catch_enabled()
         item_id = item
         if isinstance(item, str):
-            wanted = item.upper()
-            matches = [key for key, name in ITEMS.items() if name.upper() == wanted]
+            if use_balls:
+                # The game's item names keep an accent (POKé BALL): match either.
+                wanted = item.upper().replace("É", "E")
+                matches = [key for key, name in ITEMS.items()
+                           if name.upper().replace("É", "E") == wanted]
+            else:
+                wanted = item.upper()
+                matches = [key for key, name in ITEMS.items() if name.upper() == wanted]
             if not matches:
                 return f"error: unknown item {item!r}"
             item_id = matches[0]
-        slots = state["bag"]["items"]
-        index = next((i for i, slot in enumerate(slots) if slot["item"] == item_id), None)
-        if index is None or slots[index]["quantity"] <= 0:
-            return f"error: item {item_id} is not in the bag"
+        if use_balls:
+            pocket_index = None
+            index = None
+            for number, pocket in enumerate(self.BAG_POCKETS):
+                slots = state["bag"][pocket]
+                found = next((i for i, slot in enumerate(slots)
+                              if slot["item"] == item_id), None)
+                if found is not None and slots[found]["quantity"] > 0:
+                    pocket_index, index = number, found
+                    break
+            if pocket_index is None:
+                return f"error: item {item_id} is not in the bag"
+        else:
+            pocket_index = 0
+            slots = state["bag"]["items"]
+            index = next((i for i, slot in enumerate(slots) if slot["item"] == item_id), None)
+            if index is None or slots[index]["quantity"] <= 0:
+                return f"error: item {item_id} is not in the bag"
         if target not in ("active", "enemy") and not (isinstance(target, int) and 1 <= target <= 6):
             return f"error: invalid target {target!r}"
+        slots = state["bag"][self.BAG_POCKETS[pocket_index] if use_balls else "items"]
         before_quantity = slots[index]["quantity"]
         target_mon = None
         if isinstance(target, int):
@@ -335,13 +366,26 @@ class Tools:
         self._reset_action_cursor()
         self._tap("right")  # BAG is top-right
         self._tap("a", 120)
-        self._tap("up")
+        if use_balls:
+            # The bag opens on the pocket it last showed: left to the first
+            # pocket (left does nothing there), then right to the wanted one.
+            for _ in range(len(self.BAG_POCKETS) - 1):
+                self._tap("left", 40)
+            for _ in range(pocket_index):
+                self._tap("right", 40)
+            # The cursor is remembered per pocket: up to its top, then down.
+            for _ in range(len(slots) + 1):
+                self._tap("up", 6)
+        else:
+            self._tap("up")
         for _ in range(index):
             self._tap("down")
         self._tap("a", 100)
         self._tap("up")  # USE is the first entry in the item submenu
         self._tap("a", 120)
-        if target_mon is None:
+        if use_balls and ITEMS.get(item_id) in BALL_ITEMS:
+            pass  # a ball goes straight to the throw (no party target)
+        elif target_mon is None:
             self._tap("a", 120)  # the active Pokémon is the default target
         else:
             screen = self._state()
@@ -359,8 +403,10 @@ class Tools:
             self._tap("a", 120)
         settled = self._settle_battle()
         after = self._state()
-        after_slots = after["bag"]["items"]
-        after_quantity = next((slot["quantity"] for slot in after_slots if slot["item"] == item_id), 0)
+        after_slots = after["bag"][
+            self.BAG_POCKETS[pocket_index] if use_balls else "items"]
+        after_quantity = next((slot["quantity"] for slot in after_slots
+                               if slot["item"] == item_id), 0)
         if after_quantity < before_quantity:
             return f"ok: used {ITEMS.get(item_id, item_id)}; quantity {before_quantity}->{after_quantity}; situation {settled['situation']}"
         return "error: item was not consumed"
