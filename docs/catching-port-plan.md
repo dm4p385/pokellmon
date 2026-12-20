@@ -162,7 +162,9 @@ Total: **~12-15 person-days** (about 2.5-3 working weeks), of which the rebased 
     leader levels are one lower (`top + 1`) to keep the weak-starter gym
     plausible without being hopeless.
   - `game.begin_battle` records `battle_order` with the active mon first even
-    when the lead is not party slot 0, so the forced party screen works after
+    when the lead is not party slot 0, **only behind `POKELLMON_SIM_CATCH=1`**;
+    ordinary v1/v2 worlds keep the old `None` order so old replays stay
+    identical. In the catch arm this lets forced party screens work after
     the starter fainted and the caught counter is the lead.
   - `spike/calibrate_catch_value.py`'s catch arm now follows the in-game hint:
     only catches a wild mon of the hinted type (recording `hint_skips`), and
@@ -193,6 +195,20 @@ Total: **~12-15 person-days** (about 2.5-3 working weeks), of which the rebased 
   (`POKELLMON_SIM_CATCH=1 POKELLMON_SOLVER_CATCH=1 POKELLMON_BATTLE_BALLS=1
   spike/gen_sft_battle.py play-solver-catch 600000-600399 10`): see
   `docs/catching-labels-design.md` section 5c for the report.
+- **Old-data replay proof against `0cabb5d` with switches off:** planner
+  prompts `8078/8078` byte-identical in 150 worlds both sides;
+  `planner_subq_v4`; battle solver v5 `3890/3892` byte-identical prompts
+  (the same two pre-existing mismatches at seed 50186 decisions 4 and 7 on
+  both sides); E3 oracle replays 100/100 worlds identical on every
+  non-commit/timing field (stops 38 policy exhausted, 32 whiteout, 19 quest
+  done, 10 decision cap, 1 SUMMARY refusal); `sim_play_check --seeds 300`
+  identical output on 600 ordinary worlds (same stop counts and ALL PASS).
+  With the catch switch on, 10 sampled seeds of `calibrate_catch_value.py`
+  replay their stored `calibration.json` rows exactly (10/10), so the
+  3,000-pair numbers stand. Caught mon use on the new 300-seed catch arm:
+  caught mon in party in 110/134 gym entries; explicit switch to it 31/110
+  (28.2%) vs 4/82 before; active at least once 56/110 (50.9%) vs 26/82
+  before.
 - **Checks:** `spike/sim_catch_off_check.py`, `spike/solver_catch_off_check.py`,
   `spike/worldgen_version_check.py` pass; with the switches on
   `spike/sim_catch_world_check.py` (200 seeds, 178/200 scripted catches),
