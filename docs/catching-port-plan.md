@@ -193,3 +193,13 @@ Total: **~12-15 person-days** (about 2.5-3 working weeks), of which the rebased 
   (`POKELLMON_SIM_CATCH=1 POKELLMON_SOLVER_CATCH=1 POKELLMON_BATTLE_BALLS=1
   spike/gen_sft_battle.py play-solver-catch 600000-600399 10`): see
   `docs/catching-labels-design.md` section 5c for the report.
+- **Checks:** `spike/sim_catch_off_check.py`, `spike/solver_catch_off_check.py`,
+  `spike/worldgen_version_check.py` pass; with the switches on
+  `spike/sim_catch_world_check.py` (200 seeds, 178/200 scripted catches),
+  `spike/solver_catch_check.py` (32/32; section 4.1 pins `team_value=0.08`
+  because the `LOW_FOE` gap at 0.406 is 0.108, just above the 0.10 margin),
+  `spike/sim_catch_check.py` and `spike/sim_catch_party_check.py` pass.
+  The remaining `spike/*_check.py` scripts pass except the known base
+  failures/timeouts and `sim_battle_screen_check.py`, whose
+  `battle_state_match` (0/97) also fails on HEAD `0cabb5d` (its prompt and
+  forced-action sections pass).
