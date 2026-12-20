@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 
 from ..world import WINDOW_DOWN, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_UP
 from ..data import EVOLUTIONS
-from .battle import species_allowed
+from .battle import catch_enabled, species_allowed
 from .quest import BADGE, Person, Quest
 
 SIM_GROUPS = range(100, 128)  # map groups no real game uses
@@ -70,7 +70,8 @@ WORLD_MAX_LEVEL = 8
 # the party the quest path guarantees. Version 1 is kept so recorded lines
 # replay exactly; generate_world(..., worldgen_version=1).
 WORLDGEN_VERSION = 2
-
+# A catchable world's start bag and the dex shortcut (see generate_world).
+POKE_BALL_ITEM, POKE_BALL_NAME, CATCH_BALLS = 4, "POKé BALL", 10
 # Worlds generate only species whose every property up to WORLD_MAX_LEVEL is
 # ported (battle.species_allowed), so nothing is refused mid-episode: wild
 # and trainer mons from ENEMY_SPECIES, the start party and gifts from
@@ -337,6 +338,10 @@ class SimWorld:
     encounter_rates: dict[tuple[int, int], int] = field(default_factory=dict)
     battle_gates: bool = False
     kinds: dict[tuple[int, int], str] = field(default_factory=dict)
+    # The start bag (pocket -> item slots) and the species the Pokedex
+    # already has caught; both empty unless the world is generated catchable.
+    bag: dict = field(default_factory=dict)
+    caught_species: set = field(default_factory=set)
     # Whiteout respawn: the home's at the start; entering a Pokemon Center
     # sets its own (the centre map's ON_TRANSITION ``setrespawn``).
     respawn: tuple[tuple[int, int], int, int] | None = None
@@ -866,7 +871,8 @@ def training_seeds(seeds: list[int]) -> list[int]:
 
 def generate_world(seed: int, battle_gates: bool = False,
                    first_stage_starter: bool = True,
-                   worldgen_version: int = WORLDGEN_VERSION) -> SimWorld:
+                   worldgen_version: int = WORLDGEN_VERSION,
+                   catchable: bool = False) -> SimWorld:
     """One world. ``battle_gates`` adds trainer battle gates (needs Track A's
     battles); without it the only battle is the gym leader's, the goal.
     ``first_stage_starter=False`` draws the start party from all of
@@ -874,7 +880,10 @@ def generate_world(seed: int, battle_gates: bool = False,
     without the flag replays exactly. ``worldgen_version=1`` generates as the
     code did before version 2 (no required second-mon gift, the leader always
     has two mons), so recorded lines replay exactly; the default is the
-    current version."""
+    current version. ``catchable=True`` (only with POKELLMON_SIM_CATCH=1)
+    puts Poke Balls in the start bag and marks the world's wild species
+    caught in the Pokedex (its registration screen is not ported); off, the
+    world is unchanged."""
     rng = random.Random(seed)
     names = Names(rng)
     chain = _Chain(rng, names)
@@ -1309,11 +1318,20 @@ def generate_world(seed: int, battle_gates: bool = False,
     species = (starter if v2 else
                rng.choice(STARTER_SPECIES if first_stage_starter
                           else PLAYER_SPECIES))
+    bag, caught = {}, set()
+    if catchable and catch_enabled():
+        # A world that can catch: balls in the start bag (as the start party
+        # is given) and its wild species already in the Pokedex, so a catch
+        # does not run the dex registration screen (not ported).
+        bag = {"poke_balls": [{"item": POKE_BALL_ITEM, "name": POKE_BALL_NAME,
+                               "quantity": CATCH_BALLS}]}
+        caught = {entry[0] for table in encounters.values() for entry in table}
     world = SimWorld(seed=seed, maps=maps, start=start, people=people,
                      signs=signs, encounters=encounters, heal=heal,
                      quest=quest, arrivals=arrivals,
                      start_party=[(species, 5)], encounter_rates=rates,
                      battle_gates=battle_gates, kinds=kinds,
+                     bag=bag, caught_species=caught,
                      respawn=(home_key,) + HOME_RESPAWN, respawns=respawns,
                      worldgen_version=worldgen_version)
     quest.world = world

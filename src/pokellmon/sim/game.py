@@ -32,9 +32,11 @@ from dataclasses import dataclass, field
 from .. import state as _state
 from ..data import ITEMS, MOVES, SPECIES
 from ..maps import MAPS
+from .battle import catch_enabled
 from .field_menu import FieldMenu
 from .quest import BADGE
-from .screens import SLOT_CANCEL, PartyScreen  # noqa: F401
+from .screens import (BAG_CLOSE_FRAMES, BAG_USE_FRAMES, SLOT_CANCEL,  # noqa: F401
+                      BagScreen, PartyScreen)
 
 DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 # Facing as the object event stores it (pret DIR_SOUTH..DIR_EAST).
@@ -233,7 +235,7 @@ PARTY_SHIFT_CANCEL_FRAMES = 167  # CANCEL on the SHIFT party screen
 ANSWER_COMM = 1
 SHIFT_CANCEL_COMM = 6
 # pret include/constants/battle.h B_OUTCOME_*.
-OUTCOME_CODES = {"won": 1, "lost": 2, "ran": 4}
+OUTCOME_CODES = {"won": 1, "lost": 2, "ran": 4, "caught": 7}
 # The action menu (battle_controller_player.c HandleInputChooseAction): FIGHT
 # top-left, BAG top-right, POKéMON bottom-left, RUN bottom-right.
 ACTION_MENU = (("fight", "bag"), ("pokemon", "run"))
@@ -719,6 +721,10 @@ class SimGame:
             "starter": False, "pokedex": False, "rival_completed": False,
             "defeated_brock": False, "brock_beaten": False})
         self.badges = list(getattr(world, "badges", None) or [False] * 8)
+        # Species the Pokedex already has caught (a world property: the dex
+        # registration screen for a new one is not ported). Empty by default.
+        self.caught_species = (set(getattr(world, "caught_species", ()))
+                               if catch_enabled() else set())
         self.quest_flags: set[str] = set(getattr(world, "quest_flags", ()))
         objects = getattr(world, "objects", None)
         self.objects: list[SimObject] = (copy.deepcopy(objects)
@@ -803,6 +809,7 @@ class SimGame:
         # communication byte of the others.
         self.yesno_cursor = 0
         self.screen: PartyScreen | None = None
+        self.bag_screen: BagScreen | None = None
         self.battle_order: list[int] | None = None
         self.closing_until = 0
         self.closing_next = "action"
@@ -1067,7 +1074,9 @@ class SimGame:
             answered = len(self.battle_lines) <= self.menu_tail
             # The prompt's own message is the last line; before it prints,
             # the battle text still shows as battle (the generator has
-            # already set `prompt`, but its box is not up yet).
+            # already set `prompt`, but its box is not up yet). The nickname
+            # question keeps reading as battle while it types (comm 4): its
+            # box opens only after the text is done (_battle_text_progress).
             prompt = (self.battle.prompt in ("next", "shift")
                       and len(self.battle_lines) == 1)
             situation = "battle_menu" if answered or prompt else "battle"
@@ -1090,6 +1099,11 @@ class SimGame:
             page = shown.page
             if shown.order == "battle":
                 party = [self.party[index] for index in self.screen.order]
+        elif ui == "bag":
+            shown = self.bag_screen.fields(self.frames)
+            situation, comm, callback2 = (shown.situation, shown.comm,
+                                          shown.callback2)
+            text, page, ready = None, None, False
         else:
             text = None  # the move window's text (unverified, Task I2)
         screen = {
@@ -1984,10 +1998,13 @@ class SimGame:
 
     def battle_kwargs(self) -> dict:
         """What every battle takes from the game: the badges (Thunder Badge
-        speed) and the player's name."""
-        return {"badges": frozenset(index + 1 for index, got
-                                    in enumerate(self.badges) if got),
-                "player_name": self.player_name}
+        speed), the player's name and the species the Pokedex has caught."""
+        result = {"badges": frozenset(index + 1 for index, got
+                                      in enumerate(self.badges) if got),
+                  "player_name": self.player_name}
+        if catch_enabled():
+            result["dex_caught"] = frozenset(self.caught_species)
+        return result
 
     def begin_battle(self, make) -> None:
         """Start a battle: ``make(bag)`` builds it (the bag as {item id:
@@ -1997,7 +2014,12 @@ class SimGame:
         refusal ends the episode."""
         from .battle import Refused
         from .battle_start import BattleStart
-        bag = {slot["item"]: slot["quantity"] for slot in self.bag["items"]}
+        if catch_enabled():
+            bag = {slot["item"]: slot["quantity"]
+                   for pocket in self.bag.values() for slot in pocket}
+        else:
+            bag = {slot["item"]: slot["quantity"]
+                   for slot in self.bag["items"]}
         start = BattleStart.capture(self, bag)
         self.battles += 1
         self.poison_steps = 0
@@ -2127,7 +2149,7 @@ class SimGame:
             self.battle_lines.pop(0)
             self.battle_page = None
             if not self.battle_lines:
-                if self.battle.prompt in ("next", "shift"):
+                if self.battle.prompt in ("next", "shift", "nickname"):
                     # yesnobox runs once the message has finished.
                     self.battle_ui, self.yesno_cursor = "yesno", 0
                     return
@@ -2198,16 +2220,24 @@ class SimGame:
                 yes = key == "a" and self.yesno_cursor == 0
                 prompt = self.battle.prompt
                 if yes:
+                    if prompt == "nickname":
+                        raise SimUnsupported(
+                            "the naming screen (YES to a nickname) is not ported")
                     self._open_party(
                         "yes_wild" if prompt == "next" else "yes_shift",
                         "send_out" if prompt == "next" else "choose", now,
                         self.battle_pages[-1])
                 else:
-                    self._battle_choose("run" if prompt == "next" else "keep",
-                                        now, answered=True)
+                    self._battle_choose(
+                        "run" if prompt == "next"
+                        else "keep" if prompt == "shift" else "nickname:no",
+                        now, answered=True)
             return
         if self.battle_ui == "party":
             self._press_party(key, now, frames)
+            return
+        if self.battle_ui == "bag":
+            self._press_bag(key, now, frames)
             return
         if self.battle_ui == "action":
             row, col = self.action_cursor
@@ -2231,6 +2261,9 @@ class SimGame:
                             "not measured")
                     self._open_party("menu", "choose", now,
                                      self._battle_screen()["text"])
+                elif option == "bag" and catch_enabled():
+                    self.bag_screen = BagScreen(now, self.bag)
+                    self.battle_ui = "bag"
                 else:
                     raise SimUnsupported(
                         f"the battle {option.upper()} choice "
@@ -2252,6 +2285,37 @@ class SimGame:
                 raise SimUnsupported("choosing a move with no PP (its "
                                      "message) is not ported")
             self._battle_choose(f"fight:{slot}")
+
+    def _press_bag(self, key: str, now: int, frames: int) -> None:
+        """A key on the battle bag; USE on a ball starts the battle's item
+        action once the bag has closed, CANCEL returns to the action menu."""
+        if not catch_enabled():
+            raise SimUnsupported("the battle BAG choice is not ported")
+        outcome = self.bag_screen.press(key, now, frames)
+        if outcome is None:
+            return
+        self.bag_screen = None
+        if outcome[0] == "cancel":
+            self.closing_until = now + BAG_CLOSE_FRAMES
+            self.closing_next = "action"
+            self.battle_ui = "closing"
+            return
+        name = outcome[1]["name"].upper().replace("É", "E")
+        # RemoveBagItem(item, 1): the bag menu takes the used item before the
+        # battle script runs (the battle's own bag copy loses one too).
+        for pocket in self.bag.values():
+            entry = next((entry for entry in pocket
+                          if entry["item"] == outcome[1]["item"]), None)
+            if entry is not None:
+                entry["quantity"] -= 1
+                if entry["quantity"] <= 0:
+                    pocket.remove(entry)
+                break
+        # The bag closes (a fade) and the battle runs the item action after it.
+        self.closing_after = (f"item:{name}", now + BAG_USE_FRAMES, 4)
+        self.closing_until = now + BAG_USE_FRAMES
+        self.closing_next = "text"
+        self.battle_ui = "closing"
 
     def _battle_choose(self, choice: str, now: int | None = None, *,
                        answered: bool = False, comm: int = 4) -> None:
