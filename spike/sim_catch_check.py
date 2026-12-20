@@ -617,14 +617,25 @@ def broken_bag_pockets():
 
 
 def broken_dex():
-    """The dex screen is never skipped: the battle forgets the caught flags."""
-    original = sim.Battle.__init__
+    """The dex screen is never skipped: the battle forgets the caught flags
+    and refuses to register a new species (the pre-step-2 refusal)."""
+    original_init = sim.Battle.__init__
+    original_register = sim.register_caught_species
 
     def init(self, *args, **kwargs):
         kwargs["dex_caught"] = frozenset()
-        original(self, *args, **kwargs)
+        original_init(self, *args, **kwargs)
+
+    def register(species, dex_caught, dex_seen):
+        raise sim.Refused("the Pokedex registration screen is not ported")
+
     sim.Battle.__init__ = init
-    return lambda: setattr(sim.Battle, "__init__", original)
+    sim.register_caught_species = register
+
+    def restore():
+        sim.Battle.__init__ = original_init
+        sim.register_caught_species = original_register
+    return restore
 
 
 CONTROLS = {
