@@ -8,7 +8,9 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
-from pokellmon.sim.leak_filter import check, THRESHOLD  # noqa: E402
+from pokellmon.sim.leak_filter import (  # noqa: E402
+    check, THRESHOLD, parse_judge_reply, judge_batch,
+)
 
 CORPUS = os.path.join(ROOT, "states", "corpus", "game_text.jsonl")
 NAMES = os.path.join(ROOT, "states", "corpus", "real_names.json")
@@ -135,6 +137,43 @@ def main():
                 print("  synthetic rejected:", row.get("id"), check(text)["reasons"])
     print(f"synthetic eval scenarios accepted: {passed}/{total} ({passed / total:.1%})")
     expect(passed / total >= 0.95, "synthetic pass rate below 95%")
+
+    # 6b. Offline batch parser and missing-line re-ask (no network)
+    valid = {"fr_brock_badge", "em_rustboro_gym"}
+    parsed = parse_judge_reply(
+        "3. fr_brock_badge\n1. NONE\n", [1, 2, 3], valid)
+    print("parser out-of-order/missing:", parsed)
+    expect(parsed == {3: "fr_brock_badge", 1: None},
+           f"parser failed on out-of-order/missing lines: {parsed}")
+    expect(2 not in parsed, "missing line should stay absent for unknown/re-ask")
+
+    class FakeClient:
+        def __init__(self):
+            self.prompts = []
+
+        def reply(self, prompt):
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                # Out of order and missing scenario 3's answer.
+                return {"text": "2. NONE\n1. NONE\n"}
+            # Re-ask for the single missing scenario.
+            return {"text": "1. em_rustboro_gym\n"}
+
+    fake = FakeClient()
+    judged = judge_batch(["scenario one", "scenario two", "scenario three"],
+                         client=fake)
+    print("judge_batch offline replay:",
+          [(r["judge"], r["catalogue_id"], r["ok"]) for r in judged])
+    expect(len(fake.prompts) == 2, "missing item was not re-asked once")
+    expect("scenario three" in fake.prompts[1]
+           and "scenario one" not in fake.prompts[1],
+           "re-ask prompt did not contain only the missing scenario")
+    expect(judged[0]["ok"] and judged[1]["ok"], "NONE answers should pass")
+    expect(not judged[2]["ok"]
+           and judged[2]["catalogue_id"] == "em_rustboro_gym",
+           f"re-asked scenario not caught: {judged[2]}")
+    expect(judged[2]["reasons"] == ["semantic_match:em_rustboro_gym"],
+           f"unexpected reason: {judged[2]['reasons']}")
 
     # 7. Speed: 10,000 checks under 10 s
     texts = originals + [mech, mech2, renamed]
