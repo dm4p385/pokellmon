@@ -569,7 +569,8 @@ def person_pages(person, flags: set[str], player: str) -> list[Page]:
         _attach(pages[-1], effects)
         return pages
     if person.gives and person.gives.startswith("item:"):
-        effects.gives = (person.gives.split(":", 1)[1], 1)
+        parts = person.gives.split(":")
+        effects.gives = (parts[1], int(parts[2]) if len(parts) > 2 else 1)
     if person.takes and person.takes.startswith("item:"):
         effects.takes = (person.takes.split(":", 1)[1], 1)
     effects.sets_flag = person.sets_flag

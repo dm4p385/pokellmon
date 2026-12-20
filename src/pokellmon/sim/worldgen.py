@@ -34,8 +34,8 @@ import re
 from dataclasses import dataclass, field
 
 from ..world import WINDOW_DOWN, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_UP
-from ..data import EVOLUTIONS
-from .battle import catch_enabled, species_allowed
+from ..data import EVOLUTIONS, SPECIES_BATTLE, type_multiplier
+from .battle import catch_enabled as sim_catch_enabled, species_allowed
 from .quest import BADGE, Person, Quest
 
 SIM_GROUPS = range(100, 128)  # map groups no real game uses
@@ -70,8 +70,13 @@ WORLD_MAX_LEVEL = 8
 # the party the quest path guarantees. Version 1 is kept so recorded lines
 # replay exactly; generate_world(..., worldgen_version=1).
 WORLDGEN_VERSION = 2
+# Catch-enabled worlds (worldgen_version=3, behind POKELLMON_SIM_CATCH=1):
+# guaranteed POKé BALLs handed over by a gift, a gym-type hint and a starter
+# weak to the gym type, with wild tables biased to answer that type.
+CATCH_WORLDGEN_VERSION = 3
+CATCH_BALLS = 5
 # A catchable world's start bag and the dex shortcut (see generate_world).
-POKE_BALL_ITEM, POKE_BALL_NAME, CATCH_BALLS = 4, "POKé BALL", 10
+POKE_BALL_ITEM, POKE_BALL_NAME, CATCH_BALLS_START = 4, "POKé BALL", 10
 # Worlds generate only species whose every property up to WORLD_MAX_LEVEL is
 # ported (battle.species_allowed), so nothing is refused mid-episode: wild
 # and trainer mons from ENEMY_SPECIES, the start party and gifts from
@@ -86,11 +91,21 @@ PLAYER_SPECIES = tuple(species for species in LAND_SPECIES
 EVOLVED = {target for steps in EVOLUTIONS.values() for *_, target in steps}
 STARTER_SPECIES = tuple(species for species in PLAYER_SPECIES
                         if species not in EVOLVED)
+# Catch-enabled worlds draw wild species from first-stage species on a
+# caught mon's side of the port with a common catch rate (>= 190), so a
+# caught mon can join the party and fight without a refusal and balls can
+# realistically catch it.
+CATCH_WILD_SPECIES = tuple(species for species in PLAYER_SPECIES
+                           if species not in EVOLVED
+                           and SPECIES_BATTLE[species]["catch_rate"] >= 190)
 # Fetch items cannot be used up (no shops in the worlds), so a delivery can
 # never be lost; gifts are ordinary items.
 FETCH_ITEMS = ("NUGGET", "PEARL", "STARDUST", "BIG PEARL", "STAR PIECE")
 GIFT_ITEMS = ("POTION", "POKé BALL", "ANTIDOTE", "PARLYZ HEAL", "AWAKENING",
               "REPEL", "ESCAPE ROPE")
+# Catch-enabled worlds keep POKé BALLs to the guaranteed gift (no accidental
+# extra balls from a random item gift).
+CATCH_GIFT_ITEMS = tuple(item for item in GIFT_ITEMS if item != "POKé BALL")
 MAX_LINE = 32  # the real early-game text runs to 35 characters a line
 OPPOSITE = {"up": "down", "down": "up", "left": "right", "right": "left"}
 SIDE_WORDS = {"up": "north", "down": "south", "left": "west", "right": "east"}
@@ -349,6 +364,13 @@ class SimWorld:
         default_factory=dict)
     # The generator version this world was made with (1 before 2026-12-09).
     worldgen_version: int = 1
+    # Catch-enabled worlds (worldgen_version=3): whether the world set out to
+    # make catching matter, the POKé BALL gift size, the gym leader's type and
+    # the type the hint says does well against it. Off: False/0/"".
+    catch_enabled: bool = False
+    catch_balls: int = 0
+    gym_type: str = ""
+    gym_hint_type: str = ""
 
     def arrival(self, key, tile) -> tuple[tuple[int, int], tuple[int, int]]:
         """Map and standing tile after taking the warp at ``tile``: the
@@ -397,6 +419,7 @@ class Area:
     gate: Person | None = None
     trainers: list[Person] = field(default_factory=list)
     grass: bool = False
+    catch_grass: bool = False  # catch-enabled worlds: grass beside band gaps
     level: int = 2
     key: tuple[int, int] | None = None
     # Layout results.
@@ -480,6 +503,7 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
     tiles: dict[int, tuple[int, int]] = {}
     sign_tiles: dict[tuple[int, int], str] = {}
     gaps: dict[str, int] = {}
+    catch_grass: set[tuple[int, int]] = set()
     entry_tiles: list[tuple[int, int]] = []
     exit_tiles: list[tuple[int, int]] = []
     for side in ("up", "down", "left", "right"):
@@ -537,6 +561,11 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
                 grid[y][x] = "."
                 for d in (depth - 1, depth + 1):
                     reserved.add(_edge(side, c, d, width, height))
+            if area.catch_grass and area.grass:
+                for c in opening:
+                    for d in (depth - 1, depth + 1):
+                        if 0 <= d < along:
+                            catch_grass.add(_edge(side, c, d, width, height))
             open_tile = _edge(side, opening[0], depth, width, height)
             if kind == "gate":
                 person.blocks = open_tile
@@ -634,6 +663,14 @@ def _try_outdoor(rng, area: Area, width: int, height: int,
                     if grid[y][x] == "." and (x, y) not in reserved \
                             and (x, y) not in tiles.values():
                         grid[y][x] = "G"
+
+    if area.catch_grass and area.grass:
+        # Dense grass across the whole route: any scripted walk through it
+        # meets wild POKéMON, so catching is reachable in ordinary play.
+        for y in range(height):
+            for x in range(width):
+                if grid[y][x] == "." and (x, y) not in tiles.values():
+                    grid[y][x] = "G"
 
     # Checks: everything reachable with every blocker open, and each band
     # closed until it is opened, in order.
@@ -869,10 +906,51 @@ def training_seeds(seeds: list[int]) -> list[int]:
     return seeds
 
 
+def _catch_plan(rng: random.Random) -> dict:
+    """Pick a gym type (a type a ported wild species has as primary type),
+    the starter it beats, a counter type that hits every leader species for
+    at least 2x and wild species of that counter type. Uses its own RNG so
+    the rest of a catch-enabled world keeps the base generator's draws."""
+    from ..data import SPECIES
+    types = sorted({kind for species in ENEMY_SPECIES
+                    for kind in SPECIES[species]["types"]})
+    candidates = []
+    for gym_type in types:
+        leaders = tuple(species for species in ENEMY_SPECIES
+                        if SPECIES[species]["types"][0] == gym_type)
+        if not leaders:
+            continue
+        starters = tuple(
+            species for species in STARTER_SPECIES
+            if type_multiplier(gym_type, SPECIES[species]["types"]) >= 2)
+        if not starters:
+            continue
+        counters = []
+        for counter in types:
+            if not all(type_multiplier(counter, SPECIES[species]["types"]) >= 2
+                       for species in leaders):
+                continue
+            wild = tuple(species for species in CATCH_WILD_SPECIES
+                         if counter in SPECIES[species]["types"])
+            if wild:
+                counters.append((counter, wild))
+        if counters:
+            candidates.append((gym_type, leaders, starters, counters))
+    if not candidates:
+        raise ValueError("no catch-enabled gym/starter/counter combination")
+    gym_type, leaders, starters, counters = rng.choice(candidates)
+    counter, wild = rng.choice(counters)
+    return {"gym_type": gym_type, "leaders": leaders,
+            "starter": rng.choice(starters), "counter": counter,
+            "wild": wild}
+
+
 def generate_world(seed: int, battle_gates: bool = False,
                    first_stage_starter: bool = True,
                    worldgen_version: int = WORLDGEN_VERSION,
-                   catchable: bool = False) -> SimWorld:
+                   catchable: bool = False,
+                   catch_enabled: bool = False,
+                   catch_balls: int | None = None) -> SimWorld:
     """One world. ``battle_gates`` adds trainer battle gates (needs Track A's
     battles); without it the only battle is the gym leader's, the goal.
     ``first_stage_starter=False`` draws the start party from all of
@@ -883,7 +961,23 @@ def generate_world(seed: int, battle_gates: bool = False,
     current version. ``catchable=True`` (only with POKELLMON_SIM_CATCH=1)
     puts Poke Balls in the start bag and marks the world's wild species
     caught in the Pokedex (its registration screen is not ported); off, the
-    world is unchanged."""
+    world is unchanged. ``catch_enabled=True`` (or ``worldgen_version=3``)
+    makes a catch-enabled world (needs POKELLMON_SIM_CATCH=1): a starter weak
+    to the gym type, a gym-type hint NPC, a guaranteed POKé BALL gift of
+    ``catch_balls`` (default 5) before the first gym, and wild tables with a
+    counter-type species. Off, nothing about a world changes."""
+    if (catch_enabled or worldgen_version >= CATCH_WORLDGEN_VERSION) \
+            and not sim_catch_enabled():
+        raise ValueError("catch-enabled worlds need POKELLMON_SIM_CATCH=1")
+    catch = catch_enabled or worldgen_version >= CATCH_WORLDGEN_VERSION
+    if catch:
+        worldgen_version = CATCH_WORLDGEN_VERSION
+        if catch_balls is None:
+            catch_balls = CATCH_BALLS
+        if catch_balls < 0:
+            raise ValueError(f"catch_balls must be >= 0, got {catch_balls}")
+    catch_rng = random.Random(f"catch:{seed}") if catch else None
+    catch_plan = _catch_plan(catch_rng) if catch else None
     rng = random.Random(seed)
     names = Names(rng)
     chain = _Chain(rng, names)
@@ -893,6 +987,8 @@ def generate_world(seed: int, battle_gates: bool = False,
         # Drawn before the chain so the required gift can avoid its species.
         starter = rng.choice(STARTER_SPECIES if first_stage_starter
                              else PLAYER_SPECIES)
+    if catch:
+        starter = catch_plan["starter"]
     n_towns = rng.choice((2, 3, 3, 4))
 
     towns: list[Area] = []
@@ -906,7 +1002,8 @@ def generate_world(seed: int, battle_gates: bool = False,
     for index in range(n_towns - 1):
         town, nxt = towns[index], towns[index + 1]
         route = Area("route", 2 * index + 1, f"Route {numbers.pop()}",
-                     entry=OPPOSITE[exit_side], grass=True, level=2 + index)
+                     entry=OPPOSITE[exit_side], grass=True, level=2 + index,
+                     catch_grass=catch)
         gap = rng.choice((2, 2, 3, 4))
         town.sides[exit_side] = gap
         route.sides[OPPOSITE[exit_side]] = gap
@@ -931,7 +1028,7 @@ def generate_world(seed: int, battle_gates: bool = False,
         side = rng.choice(free)
         area = Area("branch", town.index, f"Route {numbers.pop()}",
                     entry=OPPOSITE[side], grass=rng.random() < 0.6,
-                    level=2 + town.index // 2)
+                    level=2 + town.index // 2, catch_grass=catch)
         gap = rng.choice((2, 3))
         town.sides[side] = gap
         area.sides[OPPOSITE[side]] = gap
@@ -986,7 +1083,7 @@ def generate_world(seed: int, battle_gates: bool = False,
         holders = [town for town in towns
                    if town.index < where.index or (kind == "gym" and town is where)]
         if v2 and number == 0:
-            key_kind = "mon"
+            key_kind = ("balls" if catch and catch_balls > 0 else "mon")
         else:
             key_kind = rng.choice(("item", "mon", "fetch", "fetch3"))
         giver_town = rng.choice(holders)
@@ -995,8 +1092,22 @@ def generate_world(seed: int, battle_gates: bool = False,
         voice = chain.speaker(giver.name)
         got = f"got:{gid}"
         giver.sets_flag = got
-        if key_kind == "item":
-            item = rng.choice(GIFT_ITEMS)
+        if key_kind == "balls":
+            # Keep the base world's RNG draws for the replaced mon gift (the
+            # species and level choice) so the surrounding world stays the
+            # v2 layout and stays solvable by the same planner.
+            pool = [candidate for candidate in STARTER_SPECIES
+                    if candidate != starter] or list(STARTER_SPECIES)
+            rng.choice(pool)
+            rng.randint(4, 6)
+            giver.role = "catch_giver"
+            giver.gives = f"item:{POKE_BALL_NAME}:{catch_balls}"
+            giver.lines = say("Oh, a TRAINER! Take these POKé BALLS for the wild POKéMON ahead.",
+                              speaker=voice)
+            giver.after = say("Throw a POKé BALL at a wild POKéMON to catch it!")
+            need = f"the POKé BALLS from {giver.name}"
+        elif key_kind == "item":
+            item = rng.choice(CATCH_GIFT_ITEMS if catch else GIFT_ITEMS)
             giver.gives = f"item:{item}"
             giver.lines = say("Oh, a TRAINER! You look like you could use this.",
                               speaker=voice)
@@ -1031,7 +1142,7 @@ def generate_world(seed: int, battle_gates: bool = False,
             mon_gifts += 1
         where_giver = place(giver, giver_town, rng.random() < 0.4)
         chain.block(giver_town.index,
-                    "receive" if key_kind in ("item", "mon") else "fetch")
+                    "receive" if key_kind in ("item", "mon", "balls") else "fetch")
         chain.steps.append(got)
         gate.needs_flag = got
         if key_kind == "fetch3":
@@ -1186,6 +1297,20 @@ def generate_world(seed: int, battle_gates: bool = False,
     chain.block(gym_town.index, "gym")
     chain.steps.append(BADGE)
 
+    if catch:
+        # A new name drawn from the catch stream and a seat in the home, so
+        # no outdoor layout draw moves from the v2 world's.
+        hint_name = Names(catch_rng).person()
+        while hint_name in names.used:
+            hint_name = Names(catch_rng).person()
+        names.used.add(hint_name)
+        hint = chain.person("catch_hint", name=hint_name)
+        kind = catch_plan["counter"]
+        hint.lines = say(
+            f"A {kind} type would do well against this gym!",
+            "Catch wild POKéMON to build a stronger team.")
+        home.people.append(hint)
+
     # Layout, keys, names.
     group = SIM_GROUPS[seed % len(SIM_GROUPS)]
     areas = towns + routes + branches
@@ -1274,7 +1399,12 @@ def generate_world(seed: int, battle_gates: bool = False,
         add_map(area.key, area.name, rows, warps, connections, persons,
                 area.sign_tiles, doors, area.kind)
         if area.grass:
-            chosen = rng.sample(ENEMY_SPECIES, rng.randint(3, 5))
+            pool = CATCH_WILD_SPECIES if catch else ENEMY_SPECIES
+            chosen = rng.sample(pool, rng.randint(3, 5))
+            if catch and not any(species in catch_plan["wild"]
+                                 for species in chosen):
+                chosen = list(chosen)
+                chosen[-1] = catch_rng.choice(catch_plan["wild"])
             table = []
             for slot, rate in enumerate(LAND_SLOT_RATES):
                 species = chosen[slot % len(chosen)]
@@ -1319,12 +1449,17 @@ def generate_world(seed: int, battle_gates: bool = False,
                rng.choice(STARTER_SPECIES if first_stage_starter
                           else PLAYER_SPECIES))
     bag, caught = {}, set()
-    if catchable and catch_enabled():
+    if catch:
+        # Catch-enabled worlds hand the balls over as a gift (no shops or
+        # money exist); the starter is the only species already in the dex.
+        bag = {}
+        caught = {starter}
+    elif catchable and sim_catch_enabled():
         # A world that can catch: balls in the start bag (as the start party
         # is given) and its wild species already in the Pokedex, so a catch
         # does not run the dex registration screen (not ported).
         bag = {"poke_balls": [{"item": POKE_BALL_ITEM, "name": POKE_BALL_NAME,
-                               "quantity": CATCH_BALLS}]}
+                               "quantity": CATCH_BALLS_START}]}
         caught = {entry[0] for table in encounters.values() for entry in table}
     world = SimWorld(seed=seed, maps=maps, start=start, people=people,
                      signs=signs, encounters=encounters, heal=heal,
@@ -1333,7 +1468,11 @@ def generate_world(seed: int, battle_gates: bool = False,
                      battle_gates=battle_gates, kinds=kinds,
                      bag=bag, caught_species=caught,
                      respawn=(home_key,) + HOME_RESPAWN, respawns=respawns,
-                     worldgen_version=worldgen_version)
+                     worldgen_version=worldgen_version,
+                     catch_enabled=catch,
+                     catch_balls=(catch_balls if catch else 0),
+                     gym_type=(catch_plan["gym_type"] if catch else ""),
+                     gym_hint_type=(catch_plan["counter"] if catch else ""))
     quest.world = world
     top = max(route.level for route in routes)
     trainers = [(trainer, route.level + 1) for route in routes
@@ -1346,6 +1485,10 @@ def generate_world(seed: int, battle_gates: bool = False,
     guaranteed = len(world.start_party) + mon_gifts
     _give_parties(random.Random(f"trainers:{seed}"), trainers, leader, top + 2,
                   leader_count=min(2, guaranteed) if v2 else 2)
+    if catch:
+        leader.party = tuple(
+            (catch_rng.choice(catch_plan["leaders"]), level, iv)
+            for _species, level, iv in leader.party)
     levels = ([high for table in encounters.values() for _, _, high, _ in table]
               + [level for _, level in world.start_party]
               + [level for person in world.people.values()
