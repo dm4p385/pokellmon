@@ -24,6 +24,10 @@ A scenario is a dict:
 
 "-" means empty in truth and in decode lines. A scenario with nothing to do
 has verb "none" and object "-".
+
+FIELD_RULES (below) is the one definition of the fields; every prompt that
+asks a model for a decode line (generator, blind check, eval, training rows)
+includes it verbatim. validate() enforces the parts code can check.
 """
 from __future__ import annotations
 
@@ -33,6 +37,15 @@ import unicodedata
 VERBS = ("go", "talk", "interact", "use", "heal", "fight", "catch", "switch",
          "run", "answer", "pick", "name", "buy", "store", "withdraw", "none")
 FIELDS = ("goal", "need", "step", "from", "closes")
+FIELD_RULES = """\
+The decode line: decode: goal=<...>; need=<...>; step=<verb> <object>; from=<...>; closes=<...>
+- goal: what the game wants you to do now, in a few words. "-" if nothing asks for anything.
+- need: ONE precondition that is NOT met yet in this context and blocks the goal: an item not in the Bag, a move no party member knows, a badge not owned, a party too hurt, money too low. Name the missing thing ("SURF", "GREAT BALL", "healthy party"). "-" when nothing is missing. Never restate the step; never name something already in the Bag or party.
+- step: the next action, one verb from: go, talk, interact, use, heal, fight, catch, switch, run, answer, pick, name, buy, store, withdraw, none. Then its object, written as it appears in the context (a CHECKLIST label like N2 or D1, a person, place, item, move or option). "none -" when nothing asks for anything.
+- Verb conventions: healing at a POKéMON CENTER is "heal" with the nurse's label or name; going to a person you then talk to is "talk"; reading a sign is "interact"; walking to a place, door or exit is "go"; using an item or a field move (CUT, SURF) is "use".
+- from: the CLUES id (C3) the goal comes from, or "-". Only a clue id.
+- closes: an id listed under OPEN QUESTS that this step finishes, or "-". Never invent an id."""
+CHECKLIST_KINDS = ("person", "door", "sign", "area", "exit", "edge", "item")
 DECODE_RE = re.compile(r"^\s*decode:\s*(.*)$", re.I | re.M)
 STOP = {"the", "a", "an", "to", "of", "in", "on", "at", "for", "and", "or",
         "with", "from", "my", "your", "his", "her", "their", "it", "is", "be",
@@ -132,6 +145,38 @@ def need_match(pred: str, accepted: list[str]) -> bool:
     return any(object_match(pred, [a]) or
                (words(a) and len(words(a) & got) / len(words(a)) >= 0.5)
                for a in accepted if not _empty(a))
+
+
+def validate(scenario: dict) -> list[str]:
+    """Rule violations in a scenario's truth and context (empty = valid)."""
+    problems = []
+    c, t = scenario["context"], scenario["truth"]
+    if t.get("verb") not in VERBS:
+        problems.append("verb_not_in_set")
+    clue_ids = {x["id"] for x in c.get("clues") or []}
+    quest_ids = {q["id"] for q in c.get("open_quests") or []}
+    if not _empty(t.get("from") or "-") and t["from"] not in clue_ids:
+        problems.append("from_not_a_clue_id")
+    if not _empty(t.get("closes") or "-") and t["closes"] not in quest_ids:
+        problems.append("closes_not_an_open_quest")
+    need, step_object = t.get("need") or "-", t.get("object") or "-"
+    if not _empty(need):
+        if norm(need) == norm(step_object) or norm(need) == norm(f"{t.get('verb')} {step_object}"):
+            problems.append("need_restates_step")
+        if re.match(r"^(talk|go|use|heal|interact|buy|catch|fight)\b", norm(need)):
+            problems.append("need_is_an_action")
+        held = [norm(re.sub(r"\s*x\d+$", "", b)) for b in c.get("bag") or []]
+        if norm(need) in held:
+            problems.append("need_already_in_bag")
+    for point in c.get("checklist") or []:
+        if point.get("kind") not in CHECKLIST_KINDS:
+            problems.append(f"checklist_kind_{point.get('kind')}")
+            break
+    if t.get("verb") != "none" and not object_match(t.get("object") or "-", [t.get("object") or "-"]):
+        problems.append("empty_object")
+    elif t.get("verb") != "none" and norm(t.get("object") or "") not in norm(render(scenario)):
+        problems.append("object_not_in_context")
+    return problems
 
 
 def score(scenario: dict, reply: str) -> dict:
