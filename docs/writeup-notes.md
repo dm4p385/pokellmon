@@ -656,3 +656,104 @@ solver label is not provably ahead on wins, so the HP tie-break or a later key
 picked it. The hard set, by contrast, keeps only honest-best labels. If the
 battle probe is still weak after v4, filter or relabel the generated rows
 before adding more.
+
+## Live runs with the game primer (2026-12-17)
+
+Box: Vast RTX 3090 on-demand (Quebec), $0.217/h, vLLM 0.34, base
+`Qwen/Qwen3.5-9B` plus LoRAs `v3e2` and `v2e2` pulled from the private HF
+repo on the box (`boot.sh --hf-lora`, 6 s; nothing big uploaded from the dev machine).
+All runs: bedroom start, temperature 0.7, all prompt switches on, plus
+`game_primer` (general goal "beat the game" and a HOW THE GAME WORKS block)
+and `fast_actions` (frames outside thinking unpaced; thinking frames keep the
+60 fps clock).
+
+| Run | Best checkpoint | How it ended |
+|---|---|---|
+| v3e2 primer1 | C3 lab | stopped by hand at step 233 (stale "nothing new" on the balls) |
+| v3e2 primer2 | C5 rival beaten | ball at 172; D2 refused after a script block; "no targets left" |
+| v3e2 primer3 | C3 | no ball; looped on D2 with a false "ok"; stopped by hand |
+| v3e2 primer4 | C7 Route 1 | ball at 233; blacked out on Route 1, potion never used; "no targets left" |
+| v2e2 primer1 | C8 Viridian | ball at 210; Viridian at 513; 900-step cap, in the school blackboard loop |
+| v3e2 primer5 (seed 2) | C8 Viridian | ball at 106; potion at 5/23 HP (step 227); Viridian at 290; blackboard loop 364-899 |
+
+**Harness bugs found by these runs and fixed (facts mode only):**
+- "nothing new since" stayed on a person after a new scene played.
+- A transient script block counted toward the two-failure ban on a door.
+- A walk stopped by a script's text was reported as `ok`.
+- A map's only exit could be marked exhausted, leaving no target.
+- Auto A on the Viridian school blackboard's topic list re-read the same
+  topics forever (536 steps, no model call). `loop_guard` presses B after 20
+  out-of-battle pages with nothing new (`spike/loop_guard_check.py`, on the
+  real state).
+- New `max_stale_steps` stop (300): no checkpoint, text, map or tile.
+
+**Resume replay fixed:** `save_resume_point.py` stepped the recorded think
+frames but reported 0, so the runner skipped its post-think re-read (Oak's
+scene started while the planner thought, step 168 of v2e2) and drifted.
+The runner now takes a replayed policy's `think_frames`. Both runs replay
+exactly: v2e2 to step 890, v3e2 primer5 to step 360, each verified 9 steps
+past the save. Resumed runs: `sft_v2e2_primer1_r890`, `sft_v3e2_primer5_r360`.
+
+**Low-HP probe, v3e2:** 84% overall (potion 100% [92.9, 100], no potion 68%
+[54.2, 79.2]), above the pre-registered 70%. Teacher (subq) 58%, random 34%.
+
+**Counter fix (same day):** `talk_to` stood only on tiles next to a person,
+so nobody behind a counter (pret behaviour `MB_COUNTER` 0x80) was reachable:
+the Viridian nurse at (7, 2), the Mart clerk, the 2F clerks. v3e2 picked the
+nurse twice and got "no way to stand next to N1"; no Qwen run under harness
+walks could heal at a Centre. DeepSeek had worked around it with
+`walk_to(7, 4)`, `face("up")`, `interact()`; the SFT data has 585 `talk_to`
+executor calls and no such fallback, and the synthetic worlds have no
+counters. `gen_maps.py` now records counter tiles in `maps.py` (additions
+only) and `_approach` also stands across a counter from a person, as the game
+allows. `spike/counter_talk_check.py`: the nurse heals 6/25 -> 25/25 (old
+code: the live error). Live, `sft_v3e2_primer5_r300c` healed at step 328.
+Data to-do: counter buildings in worldgen (off by default) and tool-failure
+recovery rows for the next top-up.
+
+Both earlier resumed runs got OAK'S PARCEL from the Mart clerk, then looped on
+the Viridian old man's blockade instead of returning to Oak; v2e2 ended by
+the no-progress stop at step 1573 (C8).
+
+**Blockade fix (same day):** a `go_to` or `talk_to` stopped by a scene on
+the same map is now `error: did not reach <label>` for every target kind
+(before: doors and exits only), except a sign whose text opens one tile
+away. From the step-482 resume point (`sft_v3e2_r482b`), each target behind
+the Viridian old man was refused after two tries, v3e2 explored south, found
+the Mart and got OAK'S PARCEL at step 571 (earlier run: never in 400 steps).
+It then walked to Pallet Town (step 616) and turned back to the gym door: the
+clerk's "Can I get you to take it to him?" was in every planner prompt and
+the bag showed the parcel, but the objective stayed "Find the first gym in
+Viridian City" and was never updated. The loop is fixed; objective revision
+from a request is the remaining model weakness. Next: a prompt-replay probe
+at step 617 (v3e2, v2e2, base) to see if base 9B shares it.
+
+Fresh `sft_v2e2_primer2` (bedroom, all fixes): C3 only, no-progress stop at
+step 522. Box 66263472 destroyed; credit $1.45 -> $0.95 for the session.
+
+## Teacher on the student's stuck states (2026-12-20)
+
+Question: is a stuck state the harness's fault or the student's? The exact
+recorded planner prompts (prompt 0.30) from six places where v3e2/v2e2 got
+stuck went to DeepSeek v4.1 flash and SubQ (the planner data's labeller),
+10 samples each, thinking off (`spike/teacher_stuck_probe.py`, rows in
+`states/pilot/teacher_stuck_probe{,_subq}.jsonl`).
+
+| Case (student's choice) | DeepSeek | SubQ |
+|---|---|---|
+| Mart, parcel just received (v3e2 kept "find the gym") | 10/10 deliver | 9/10 |
+| Pallet with the parcel (v3e2 said "fully checked", went north) | 10/10 | 10/10 |
+| v2e2, parcel just received ("find Indigo Plateau") | 10/10 | 9/10 |
+| Old-man blockade, no parcel (v3e2 retried EE/D4/S4 ~50 times) | 10/10 leave | 10/10 |
+| Parcel in bag, Bulbasaur 6/25, nurse unreachable (pre counter fix) | 4/10 deliver, rest heal first | 4/10 |
+| Same run at the blockade, 6/25 HP | 4/10 deliver, 6 heal first | 3/10, 7 heal |
+
+Both teachers get every clean case right on the identical prompt; the two
+low cells are healing first at 6/25 HP, a sensible choice. The prompt
+carries what is needed, so these failures are the student's, not the
+harness's or the labeller's. Training data explains it: of 2,093 planner
+rows in mix v5, 14 show a delivery request (4 with the item in the
+objective), 127 follow a received item (19 name it), and only 127 of 937
+objectives cite a clue; 88% of rows teach sweeping (unseen, door, person,
+sign, edge). The SFT runs reached Viridian on that sweep habit, valid
+replies and the heal batch, not on quest decoding.
