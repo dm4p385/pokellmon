@@ -296,6 +296,11 @@ def main() -> None:
     parser.add_argument("--game-primer", action="store_true",
                         help="RunConfig.game_primer (general goal and game "
                              "knowledge block)")
+    parser.add_argument("--battle-balls", action="store_true",
+                        help="RunConfig.battle_balls (throw balls in wild "
+                             "battles)")
+    parser.add_argument("--show-catch-info", action="store_true",
+                        help="RunConfig.show_catch_info (catch info lines)")
     parser.add_argument("--opencode", action="store_true",
                         help="--model is an opencode model, e.g. "
                              "opencode-go/deepseek-v4.1-flash")
@@ -358,6 +363,8 @@ def main() -> None:
         field_items=args.field_items,
         show_move_types=args.show_move_types,
         game_primer=args.game_primer,
+        battle_balls=args.battle_balls,
+        show_catch_info=args.show_catch_info,
         fast_actions=args.fast_actions,
         loop_guard=args.loop_guard, max_stale_steps=args.max_stale_steps)
     runner = Runner(emu, policy, config, log_path=log_path,
