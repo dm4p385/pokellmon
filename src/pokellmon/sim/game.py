@@ -668,6 +668,10 @@ def party_record(mon) -> dict:
 def start_wild_battle(game: "SimGame", mon, slot: int) -> None:
     """The battle hook of a game with a ``battle.Mon`` party: a WildBattle."""
     from .battle import WildBattle
+    if catch_enabled():
+        # battle_main.c BattleIntroPrintOpponentSendsOut: the wild opponent's
+        # species is marked seen in the Pokedex when the battle starts.
+        game.seen_species.add(mon.species)
     game.begin_battle(lambda bag: WildBattle(
         game.mons, mon, bag, game.rng, **game.battle_kwargs()))
 
@@ -721,10 +725,19 @@ class SimGame:
             "starter": False, "pokedex": False, "rival_completed": False,
             "defeated_brock": False, "brock_beaten": False})
         self.badges = list(getattr(world, "badges", None) or [False] * 8)
-        # Species the Pokedex already has caught (a world property: the dex
-        # registration screen for a new one is not ported). Empty by default.
-        self.caught_species = (set(getattr(world, "caught_species", ()))
-                               if catch_enabled() else set())
+        # Species the Pokedex has caught and seen (a world property, like the
+        # start party). Empty by default. The PC boxes are a flat world-level
+        # list of boxed mons (pret SendMonToPC): box 1 first, 30 slots each.
+        # Both are only populated by catches (behind POKELLMON_SIM_CATCH).
+        if catch_enabled():
+            self.caught_species = set(getattr(world, "caught_species", ()))
+            self.seen_species = (set(getattr(world, "seen_species", ()))
+                                 | self.caught_species)
+            self.pc = copy.deepcopy(list(getattr(world, "pc", [])))
+        else:
+            self.caught_species = set()
+            self.seen_species = set()
+            self.pc = []
         self.quest_flags: set[str] = set(getattr(world, "quest_flags", ()))
         objects = getattr(world, "objects", None)
         self.objects: list[SimObject] = (copy.deepcopy(objects)
@@ -1977,6 +1990,16 @@ class SimGame:
     def _sync_party(self) -> None:
         """The party read_state shows, from the Mon records."""
         self.party = [party_record(mon) for mon in self.mons]
+        self._sync_dex()
+
+    def _sync_dex(self) -> None:
+        """Copy the battle's Pokedex flags back to the save's flags (the
+        battle only holds its own sets; caught_species/seen_species are the
+        game state)."""
+        battle = getattr(self, "battle", None)
+        if battle is not None and catch_enabled():
+            self.caught_species.update(battle.dex_caught)
+            self.seen_species.update(battle.dex_seen)
 
     def _heal_party(self) -> None:
         """script_pokemon_util.c HealPlayerParty: full HP, every move's PP
@@ -2004,6 +2027,10 @@ class SimGame:
                   "player_name": self.player_name}
         if catch_enabled():
             result["dex_caught"] = frozenset(self.caught_species)
+            result["dex_seen"] = frozenset(self.seen_species)
+            result["pc"] = self.pc
+            result["not_someones_pc"] = bool(
+                self.flags.get("not_someones_pc", False))
         return result
 
     def begin_battle(self, make) -> None:
@@ -2413,6 +2440,9 @@ class SimGame:
                     raise SimUnsupported(
                         f"evolution of {self.mons[index].name} into "
                         f"{SPECIES[target]['name']} is not ported")
+        if catch_enabled():
+            self.caught_species.update(battle.dex_caught)
+            self.seen_species.update(battle.dex_seen)
         self.battle_outcome = OUTCOME_CODES[battle.outcome]
         person, self.battle_person = self.battle_person, None
         self.battle, self.battle_lines, self.wild_mon = None, [], None

@@ -643,6 +643,90 @@ BALL_ESCAPE_TEXTS = ("Oh, no!\nThe POKéMON broke free!",
 # sText_GotchaPkmnCaught's control codes after "was caught!"
 # ({WAIT_SE}{PLAY_BGM MUS_CAUGHT}) as read_state decodes them (measured).
 CAUGHT_TEXT_CODES = "\nこ\nÎぢÀ"
+# pokemon_system.h / pokemon_storage_system.h: TOTAL_BOXES_COUNT 14,
+# IN_BOX_ROWS 5 x IN_BOX_COLUMNS 6 = IN_BOX_COUNT 30.
+PC_BOX_COUNT = 14
+PC_BOX_SLOTS = 30
+
+
+def box_name(box: int) -> str:
+    """pokemon_storage_system_menu.c ResetPokemonStorageSystem: the box's name
+    is gText_Box ("BOX") followed by its 1-based decimal number."""
+    return f"BOX{box + 1}"
+
+
+def pc_transfer_message(nickname: str, box: int, *, bills: bool,
+                        old_box: int | None = None) -> str:
+    """data/text/pc_transfer.inc Text_MonSentToBoxInSomeonesPC /
+    Text_MonSentToBoxInBillsPC (and their BoxFull variants), chosen by
+    Cmd_givecaughtmon's gCaughtMonStringIds and FLAG_SYS_NOT_SOMEONES_PC."""
+    pc_name = "BILL'S PC" if bills else "Someone's PC"
+    if old_box is not None:
+        return (f"BOX “{box_name(old_box)}” on\n"
+                f"{pc_name} was full.\\p"
+                f"{nickname} was transferred to\n"
+                f"BOX “{box_name(box)}.”")
+    return (f"{nickname} was transferred to\n"
+            f"{pc_name}.\\p"
+            f"It was placed in \nBOX “{box_name(box)}.”")
+
+
+def register_caught_species(species: int, dex_caught: set,
+                            dex_seen: set) -> bool:
+    """battle_script_commands.c Cmd_trysetcaughtmondexflags: if the caught
+    flag was not set, print sText_PkmnDataAddedToDex and run displaydexinfo
+    (DexScreen_RegisterMonToPokedex sets seen and caught); both flags then
+    hold the species. Returns True when the species was newly registered
+    (the "data was added" line is printed). The dex entry screen itself is
+    skipped, as this port has always done."""
+    new_caught = species not in dex_caught
+    dex_caught.add(species)
+    dex_seen.add(species)
+    return new_caught
+
+
+def send_mon_to_pc(mon: Mon, pc: list):
+    """pokemon.c SendMonToPC: SetPCBoxToSendMon(VarGet(VAR_PC_BOX_TO_SEND_MON)),
+    scan boxes from StorageGetCurrentBox() (box 0) round for the first empty
+    slot (IN_BOX_COUNT 30 each), MonRestorePP(mon) -> BoxMonRestorePP restores
+    the box copy's PP to CalculatePPWithBonus, store the box mon. ``pc`` is
+    the world's flat list of boxed mons, slots filled in scan order. Returns
+    (box number, True if the previous box was full) or None when all
+    TOTAL_BOXES_COUNT boxes are full (MON_CANT_GIVE)."""
+    if len(pc) >= PC_BOX_COUNT * PC_BOX_SLOTS:
+        return None
+    box = len(pc) // PC_BOX_SLOTS
+    previous_full = len(pc) > 0 and len(pc) % PC_BOX_SLOTS == 0
+    for slot in range(len(mon.moves)):
+        if mon.moves[slot]:
+            mon.pp[slot] = max_pp(mon, slot)
+    pc.append(mon)
+    return box, previous_full
+
+
+def give_caught_mon(caught: Mon, party: list, pc: list, *,
+                    bills: bool = False):
+    """battle_script_commands.c Cmd_givecaughtmon -> pokemon.c
+    GiveMonToPlayer then SendMonToPC. GiveMonToPlayer writes the player's
+    OT name/gender/id and copies the enemy party mon into the first free
+    party slot when fewer than PARTY_SIZE mons are in the party; otherwise
+    SendMonToPC boxes it. The caught mon keeps its current HP, status,
+    stats, level, moves and PP (the battle's REQUEST_HP_BATTLE /
+    REQUEST_STATUS_BATTLE writes and Cmd_givecaughtmon's copy of
+    gEnemyParty). Returns the gCaughtMonStringIds line when sent to the PC
+    (BattleScript_SuccessBallThrow prints it when the party was full), else
+    None."""
+    caught.is_player_ot = True
+    if len(party) < PARTY_SIZE:
+        party.append(caught)
+        return None
+    placed = send_mon_to_pc(caught, pc)
+    if placed is None:
+        raise Refused("a caught mon with every PC box full (MON_CANT_GIVE) "
+                      "is not ported")
+    box, previous_full = placed
+    return pc_transfer_message(caught.name, box, bills=bills,
+                               old_box=box - 1 if previous_full else None)
 
 
 def sqrt32(value: int) -> int:
@@ -990,7 +1074,10 @@ class Battle:
                  resume: bool = False, run_tries: int = 0,
                  enemy_choice: int | str | None = None,
                  allow_unported_moves: bool = False,
-                 dex_caught: frozenset[int] = frozenset()) -> None:
+                 dex_caught: frozenset[int] = frozenset(),
+                 dex_seen: frozenset[int] = frozenset(),
+                 pc: list | None = None,
+                 not_someones_pc: bool = False) -> None:
         if resume and enemy_choice is None:
             raise ValueError("resume needs enemy_choice: the move slot the opponent already "
                              "chose (gBattleStruct->chosenMovePositions[1]) or 'struggle'")
@@ -1009,10 +1096,15 @@ class Battle:
         self.rng = rng
         self.badges = frozenset(badges)
         self.player_name = player_name
-        # Species the Pokedex already has caught (SaveBlock2's dex flags).
-        # A catch of any other species runs the dex registration screen,
-        # which is refused; the game layer owns the real flags.
-        self.dex_caught = frozenset(dex_caught)
+        # Species the Pokedex has caught and seen (SaveBlock2's dex flags).
+        # A catch of a new species registers both flags and skips the dex
+        # entry screen; the game layer owns the flags and syncs them back.
+        self.dex_caught = set(dex_caught)
+        self.dex_seen = set(dex_seen) | set(dex_caught)
+        # The world's PC boxes (a flat list, see send_mon_to_pc) and whether
+        # FLAG_SYS_NOT_SOMEONES_PC is set (BILL'S PC rather than Someone's PC).
+        self.pc = [] if pc is None else pc
+        self.not_someones_pc = not_someones_pc
         self.outcome: str | None = None
         self.run_tries = run_tries
         # On resume: the opponent's move slot already chosen (None: Struggle).
@@ -1461,21 +1553,30 @@ class Battle:
             self.say(BALL_ESCAPE_TEXTS[shakes])
             return False
         self.say(f"Gotcha!\n{enemy.mon.name} was caught!{CAUGHT_TEXT_CODES}\\p")
-        if enemy.mon.species not in self.dex_caught:
+        # Cmd_trysetcaughtmondexflags: a species not yet caught prints
+        # sText_PkmnDataAddedToDex and registers (Cmd_displaydexinfo's
+        # screen is skipped; DexScreen_RegisterMonToPokedex sets seen and
+        # caught).
+        if register_caught_species(enemy.mon.species, self.dex_caught,
+                                   self.dex_seen):
             self.say(f"{enemy.mon.name}'s data was\nadded to the POKéDEX.\\p")
-            raise Refused("the Pokedex registration screen is not ported")
         self.say(f"Give a nickname to the\ncaptured {enemy.mon.name}?")
         self.prompt = "nickname"
         answer = yield ["nickname:yes", "nickname:no"]
         self.prompt = None
         if answer == "nickname:yes":
             raise Refused("the naming screen (YES to a nickname) is not ported")
-        if len(self.party) >= PARTY_SIZE:
-            raise Refused("a caught mon with a full party (sent to the PC) "
-                          "is not ported")
+        # Cmd_givecaughtmon copies the enemy party mon: it keeps its current
+        # HP and status (battle_controller_opponent.c SetOpponentMonData
+        # REQUEST_HP_BATTLE / REQUEST_STATUS_BATTLE), and stats, level,
+        # moves and PP from CreateMonWithNature (GenerateWildMon). A full
+        # party sends it to the PC (GiveMonToPlayer -> SendMonToPC) and the
+        # script prints the transfer message.
         caught = self.enemy_party[0]
-        caught.is_player_ot = True  # GiveMonToPlayer sets the OT to the player's
-        self.party.append(caught)
+        message = give_caught_mon(caught, self.party, self.pc,
+                                  bills=self.not_someones_pc)
+        if message is not None:
+            self.say(message)
         self.outcome = "caught"
         return True
 
