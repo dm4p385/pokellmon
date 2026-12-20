@@ -767,3 +767,38 @@ points of reading over base. v3e2 decodes the parcel line correctly in
 isolation but did not act on it live: the gap is acting, not reading.
 Details and error classes: `docs/eval-decode.md`, "Qwen results". Cost
 $0.13 (two Vast 3090s; the first stuck loading and was destroyed).
+
+## Decode prefill probe (2026-12-20)
+
+Question: does a decode line at the start of the planner reply make the
+student act on a quest, before we spend on data and training?
+`spike/decode_prefill_probe.py`: the recorded stuck planner prompts (four
+primary: parcel_mart, parcel_pallet, parcel_v2e2, blockade; two secondary at
+6/25 HP), 20 samples each at live sampling, three conditions: base (prompt
+as recorded), prefill (we write the correct decode line, the model writes the
+rest), self (one added instruction: start with a decode line). Pre-registered
+rule: the decode line helps if prefill beats base by >= 30 points on the
+pooled primary cases. Vast 3090, vLLM 0.34, thinking off.
+
+| Model | base | prefill | self | verdict |
+|---|---|---|---|---|
+| Qwen3.5-9B base | 20/80 (25%) | 27/80 (34%) | 19/80 (24%) | no clear gain (+9) |
+| v3e2 | 4/80 (5%) | 36/80 (45%) | 18/80 (23%) | helps (+40) |
+| v2e2 | 6/80 (8%) | 49/80 (61%) | 16/80 (20%) | helps (+54) |
+
+Secondary (low HP) cases: base 0/40 for both SFT models; prefill 10/40 and
+19/40.
+
+**Reading in context is also broken.** In the self condition, on the parcel
+cases, the models decode the parcel as `receive` (got it from the clerk) or
+`heal`, almost never `deliver` (v3e2 0/120, v2e2 6/120, base 0/120). The
+same line in isolation (decode eval fr-0001) is decoded correctly. So the
+student reads "obtained OAK'S PARCEL" as the event and misses the obligation
+the clerk stated a few lines earlier. When the decode is right (prefill), the
+SFT models act on it far more often.
+
+Conclusion: the decode line is worth training, and its labels must be
+decodes of the full planner prompt (the standing obligation), not of the
+newest line. The training data must teach `deliver` after a `receive` that
+came with a request. Vast credit fell $0.37 over this probe (two boxes rented, the slower
+destroyed while loading; may include late charges from the decode-eval boxes).
