@@ -767,6 +767,22 @@ def ball_shakes(odds: int, rng) -> int:
         shakes += 1
     return shakes
 
+
+def catch_probability(catch_rate: int, ball_multiplier: int, max_hp: int,
+                      hp: int, status1: int) -> float:
+    """Exact probability that ``_throw_ball`` catches this mon with this ball:
+    the ported odds and shake threshold from Cmd_handleballthrow. One shake
+    succeeds with probability threshold / 65536 (Random() returns 16 bits),
+    four independent shakes catch; odds > 254 catches outright, odds 0 never
+    catches (the labeller refuses a throw it cannot make; _throw_ball itself
+    refuses odds 0)."""
+    odds = catch_odds(catch_rate, ball_multiplier, max_hp, hp, status1)
+    if odds <= 0:
+        return 0.0
+    if odds > 254:
+        return 1.0
+    return (shake_threshold(odds) / 65536.0) ** 4
+
 # Held-item battle effects. pret src/data/items.h gItems holdEffect/holdEffectParam
 # for every item a battle here can see: the wild held items of worldgen's
 # LAND_SPECIES (SetWildMonHeldItem). An item not listed is refused when a
