@@ -18,11 +18,26 @@ call for a prompt already answered; only non-empty replies are cached. Every
 reply says how it was made (``transport``), to be recorded on its row.
 
     .venv/bin/python spike/subq_client.py "Say OK."
+
+Paid route (SUBQ_BACKEND): ``opencode`` (default, the free route above),
+``api`` (the paid SubQ API, OpenAI-compatible chat/completions, key in
+scratch/serving/subq_api_key, base URL in scratch/serving/subq_base_url,
+model id without ``-free``) or ``both`` (each call takes a free slot if one
+is open, else a paid slot: SUBQ_FREE_SLOTS, SUBQ_API_SLOTS). Paid calls are
+never hedged, and stop at SUBQ_API_BUDGET_USD of estimated spend, summed
+across processes in scratch/serving/subq_api_spend.json (list prices,
+unverified: $0.10/M input, $0.50/M output incl. reasoning, $0.01/M cached).
+The cache key is the same for both routes (a rerun hits the cache whichever
+route answered); each record names the route and model that made it.
 """
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
+import ssl
+import urllib.error
+import urllib.request
 import http.client
 import json
 import os
@@ -49,9 +64,56 @@ BACKOFF_S = (2, 5, 15, 30, 60)
 # One more identical request when none has answered in this time (0 = off).
 HEDGE_S = float(os.environ.get("SUBQ_HEDGE_S", "45"))
 
+BACKEND = os.environ.get("SUBQ_BACKEND", "opencode").strip().lower()
+SERVING = ROOT / "scratch/serving"
+API_TRANSPORT = "subq-api chat/completions"
+API_BUDGET_USD = float(os.environ.get("SUBQ_API_BUDGET_USD", "3.0"))
+API_SPEND_FILE = SERVING / "subq_api_spend.json"
+FREE_SLOTS = int(os.environ.get("SUBQ_FREE_SLOTS", "6"))
+API_SLOTS = int(os.environ.get("SUBQ_API_SLOTS", "8"))
+USD_PER_M = {"input": 0.10, "cached": 0.01, "output": 0.50}
+
 
 class SubqError(RuntimeError):
     pass
+
+
+class BudgetSpent(SubqError):
+    pass
+
+
+def api_spend() -> dict:
+    try:
+        return json.loads(API_SPEND_FILE.read_text())
+    except (OSError, ValueError):
+        return {"usd": 0.0, "calls": 0, "input": 0, "cached": 0, "output": 0}
+
+
+def _add_api_spend(usage: dict) -> float:
+    """Add one call's usage to the shared spend file; returns the new total."""
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+    fresh = max(0, (usage.get("prompt_tokens") or 0) - cached)
+    output = usage.get("completion_tokens") or 0
+    usd = (fresh * USD_PER_M["input"] + cached * USD_PER_M["cached"]
+           + output * USD_PER_M["output"]) / 1e6
+    API_SPEND_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(API_SPEND_FILE.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        total = api_spend()
+        total["usd"] = round(total["usd"] + usd, 6)
+        total["calls"] += 1
+        total["input"] += fresh
+        total["cached"] += cached
+        total["output"] += output
+        tmp = API_SPEND_FILE.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(total))
+        os.replace(tmp, API_SPEND_FILE)
+    return total["usd"]
+
+
+def _ssl_context() -> ssl.SSLContext:
+    ca = SERVING / "ca-bundle.crt"  # the proxy CA bundle (TLS proxy)
+    return ssl.create_default_context(cafile=str(ca) if ca.is_file() else None)
 
 
 def retry_after_ms(value) -> int | None:
@@ -82,7 +144,18 @@ class SubqClient:
         self.pool: queue.LifoQueue = queue.LifoQueue()
         self.lock = threading.Lock()
         self.stats = {"calls": 0, "cached": 0, "rate_waits": 0,
-                      "retries": 0, "hedges": 0, "seconds": 0.0}
+                      "retries": 0, "hedges": 0, "seconds": 0.0,
+                      "api_calls": 0}
+        if BACKEND not in ("opencode", "api", "both"):
+            raise SubqError(f"SUBQ_BACKEND={BACKEND!r}: opencode, api or both")
+        self.free_slots = threading.Semaphore(FREE_SLOTS)
+        self.api_slots = threading.Semaphore(API_SLOTS)
+        if BACKEND != "opencode":
+            self.api_key = (SERVING / "subq_api_key").read_text().strip()
+            self.api_url = ((SERVING / "subq_base_url").read_text().strip()
+                            .rstrip("/") + "/chat/completions")
+            self.api_model = self.model["id"].removesuffix("-free")
+            self.ssl = _ssl_context()
 
     def key(self, prompt: str) -> str:
         return hashlib.sha256(
@@ -150,6 +223,56 @@ class SubqClient:
             raise value
         return value
 
+    def _post_api(self, prompt: str) -> tuple[int, dict | str]:
+        """One paid call, answered in the free route's shape
+        ({"data": {"text"}}). Not hedged: a second request is paid twice."""
+        if api_spend()["usd"] >= API_BUDGET_USD:
+            raise BudgetSpent(f"paid SubQ budget ${API_BUDGET_USD} spent")
+        body = json.dumps({"model": self.api_model, "messages": [
+            {"role": "user", "content": prompt}]}).encode()
+        request = urllib.request.Request(self.api_url, data=body, headers={
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_S,
+                                        context=self.ssl) as response:
+                status, raw = response.status, response.read()
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", "replace")
+            retry = exc.headers.get("Retry-After")
+            if exc.code == 429 and retry and retry.replace(".", "").isdigit():
+                return exc.code, {"retryAfterMs": float(retry) * 1000}
+            return exc.code, raw
+        data = json.loads(raw)
+        _add_api_spend(data.get("usage") or {})
+        with self.lock:
+            self.stats["api_calls"] += 1
+        text = ((data.get("choices") or [{}])[0].get("message") or {}) \
+            .get("content")
+        return status, {"data": {"text": text if isinstance(text, str) else ""}}
+
+    def _dispatch(self, prompt: str) -> tuple[int, dict | str, str]:
+        """(status, body, route) from the configured route; with ``both``,
+        a free slot if one is open, else a paid one, else wait for either."""
+        if BACKEND == "opencode":
+            return (*self._post(prompt), "opencode")
+        if BACKEND == "api":
+            with self.api_slots:
+                return (*self._post_api(prompt), "api")
+        while True:
+            if self.free_slots.acquire(blocking=False):
+                try:
+                    return (*self._post(prompt), "opencode")
+                finally:
+                    self.free_slots.release()
+            if (api_spend()["usd"] < API_BUDGET_USD
+                    and self.api_slots.acquire(blocking=False)):
+                try:
+                    return (*self._post_api(prompt), "api")
+                finally:
+                    self.api_slots.release()
+            time.sleep(0.2)
+
     def reply(self, prompt: str) -> dict:
         """{"text", "cached", "transport", "model", "key", "seconds",
         "attempts"}. Raises SubqError after GIVE_UP_AFTER_S of failures."""
@@ -165,10 +288,10 @@ class SubqClient:
         attempts = empties = failures = 0
         while True:
             attempts += 1
-            status, body = None, None
+            status, body, route = None, None, BACKEND
             try:
-                status, body = self._post(prompt)
-            except (http.client.HTTPException, OSError) as exc:
+                status, body, route = self._dispatch(prompt)
+            except (http.client.HTTPException, OSError, ValueError) as exc:
                 body = f"{type(exc).__name__}: {exc}"
             text = (body.get("data") or {}).get("text") \
                 if isinstance(body, dict) and status == 200 else None
@@ -193,8 +316,12 @@ class SubqClient:
                                 f"status {status} {str(body)[:200]}")
             time.sleep(pause)
         seconds = round(time.monotonic() - started, 2)
-        record = {"text": text, "transport": TRANSPORT, "model": model,
-                  "key": key, "seconds": seconds, "attempts": attempts}
+        if route == "api":
+            model = f"subq-api/{self.api_model}"
+        record = {"text": text,
+                  "transport": API_TRANSPORT if route == "api" else TRANSPORT,
+                  "model": model, "key": key, "seconds": seconds,
+                  "attempts": attempts}
         with self.lock:
             self.stats["calls"] += 1
             self.stats["seconds"] += seconds

@@ -35,7 +35,7 @@ from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.liveview import LiveView  # noqa: E402
 from pokellmon.llm import LLMPolicy, ModelRequestError  # noqa: E402
 from pokellmon.prompts import PROMPT_VERSION  # noqa: E402
-from pokellmon.runner import Runner, RunConfig  # noqa: E402
+from pokellmon.runner import Runner, RunConfig, npc_names_enabled  # noqa: E402
 
 ROM = ROOT / "scratch/rom/Pokemon - FireRed Version (USA, Europe).gba"
 STATES = ROOT / "states"
@@ -301,6 +301,9 @@ def main() -> None:
                              "battles)")
     parser.add_argument("--show-catch-info", action="store_true",
                         help="RunConfig.show_catch_info (catch info lines)")
+    parser.add_argument("--npc-names", action="store_true",
+                        default=npc_names_enabled(),
+                        help="RunConfig.npc_names (names the game has shown)")
     parser.add_argument("--opencode", action="store_true",
                         help="--model is an opencode model, e.g. "
                              "opencode-go/deepseek-v4.1-flash")
@@ -365,6 +368,7 @@ def main() -> None:
         game_primer=args.game_primer,
         battle_balls=args.battle_balls,
         show_catch_info=args.show_catch_info,
+        npc_names=args.npc_names,
         fast_actions=args.fast_actions,
         loop_guard=args.loop_guard, max_stale_steps=args.max_stale_steps)
     runner = Runner(emu, policy, config, log_path=log_path,

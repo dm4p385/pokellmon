@@ -7,6 +7,9 @@ planner reply?  Three conditions on the same recorded planner prompts:
 
     POKELLMON_LLM_URL=http://127.0.0.1:8000/v1 POKELLMON_LLM_KEY=... \\
     .venv/bin/python spike/decode_prefill_probe.py
+    .venv/bin/python spike/decode_prefill_probe.py --models v6b-e1 \\
+        --base-url http://127.0.0.1:8000/v1 --api-key-file <file> \\
+        --conditions base,prefill,self --self-format v2
 """
 from __future__ import annotations
 
@@ -22,8 +25,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "spike"))
+sys.path.insert(0, str(ROOT / "src"))
 
 from teacher_stuck_probe import CASES, parse, score  # noqa: E402
+from pokellmon import decode_v2 as dv  # noqa: E402
 
 PRIMARY = {"parcel_mart", "parcel_pallet", "parcel_v2e2", "blockade"}
 
@@ -74,6 +79,34 @@ DECODES = {
     ),
 }
 
+# Correct decode lines in the decode-v2 format (goal/need/step/from/closes).
+DECODES_V2 = {
+    "parcel_mart": (
+        "decode: goal=deliver OAK'S PARCEL to PROF. OAK in PALLET TOWN; "
+        "need=-; step=go PALLET TOWN; from=C38; closes=-"
+    ),
+    "parcel_pallet": (
+        "decode: goal=deliver OAK'S PARCEL to PROF. OAK in PALLET TOWN; "
+        "need=-; step=talk PROF. OAK; from=C38; closes=-"
+    ),
+    "parcel_healed": (
+        "decode: goal=deliver OAK'S PARCEL to PROF. OAK in PALLET TOWN; "
+        "need=-; step=go PALLET TOWN; from=C38; closes=-"
+    ),
+    "parcel_blockade": (
+        "decode: goal=deliver OAK'S PARCEL to PROF. OAK in PALLET TOWN; "
+        "need=-; step=go PALLET TOWN; from=C38; closes=-"
+    ),
+    "parcel_v2e2": (
+        "decode: goal=deliver OAK'S PARCEL to PROF. OAK in PALLET TOWN; "
+        "need=-; step=go PALLET TOWN; from=C53; closes=-"
+    ),
+    "blockade": (
+        "decode: goal=find a way past the blocker; need=-; "
+        "step=go ES; from=C33; closes=-"
+    ),
+}
+
 SELF_FROM = "Reply in this order. First one line"
 SELF_TO = (
     "Reply in this order. First a decode line, exactly `decode: "
@@ -81,6 +114,15 @@ SELF_TO = (
     "object=<item or ->; to=<person or ->; where=<place or ->; "
     "condition=<what must happen first or ->`, saying what the people and "
     "events so far ask you to do now. Then one line"
+)
+SELF_TO_V2 = (
+    "Reply in this order. First a decode line, one line starting with `decode:` "
+    "in this exact format: decode: goal=<what the game wants you to do now, in "
+    "a few words, or ->; need=<one missing item, move, badge or healthy party "
+    "that blocks the goal, or ->; step=<one verb from go, talk, interact, use, "
+    "heal, fight, catch, switch, run, answer, pick, name, buy, store, "
+    "withdraw, none> <object from the context, or ->; from=<clue id like C38, "
+    "or ->; closes=<open quest id, or ->. Then one line"
 )
 
 WANTS = {"deliver", "fetch", "receive", "go_to", "battle", "blocked", "heal",
@@ -99,10 +141,11 @@ def render_prompt(prompt: str, prefill: str = "") -> str:
             + "\n\n" + prefill)
 
 
-def self_prompt(prompt: str) -> str:
+def self_prompt(prompt: str, fmt: str = "v1") -> str:
     if SELF_FROM not in prompt:
         raise ValueError(f"missing planner instruction: {SELF_FROM!r}")
-    return prompt.replace(SELF_FROM, SELF_TO, 1)
+    replacement = SELF_TO_V2 if fmt == "v2" else SELF_TO
+    return prompt.replace(SELF_FROM, replacement, 1)
 
 
 def parse_decode(text: str) -> dict | None:
@@ -111,16 +154,19 @@ def parse_decode(text: str) -> dict | None:
         line = line[len("decode:"):].strip()
         line = "decode: " + line
     match = DECODE_RE.search(line)
-    if not match:
-        return None
-    wants = match.group(1)
-    if wants not in WANTS:
-        return None
-    return {"wants": wants,
-            "object": match.group(2).strip() or "-",
-            "to": match.group(3).strip() or "-",
-            "where": match.group(4).strip() or "-",
-            "condition": match.group(5).strip() or "-"}
+    if match:
+        wants = match.group(1)
+        if wants not in WANTS:
+            return None
+        return {"wants": wants,
+                "object": match.group(2).strip() or "-",
+                "to": match.group(3).strip() or "-",
+                "where": match.group(4).strip() or "-",
+                "condition": match.group(5).strip() or "-"}
+    parsed = dv.parse(line)
+    if parsed is not None:
+        return {**parsed, "format": "v2"}
+    return None
 
 
 def extract_decode(reply: str) -> str:
@@ -161,23 +207,28 @@ def ask(url: str, key: str, model: str, prompt: str, seed: int,
 
 
 def build_jobs(prompts: dict[str, str], models: list[str],
-               conditions: list[str], n: int) -> list[dict]:
+               conditions: list[str], n: int, self_format: str = "v2",
+               decode_format: str | None = None) -> list[dict]:
+    if decode_format is None:
+        decode_format = self_format
+    decode_lines = DECODES_V2 if decode_format == "v2" else DECODES
     jobs = []
     for name, run, step, check, good, _student in CASES:
         prompt = prompts[name]
-        if name not in DECODES:
-            raise SystemExit(f"no DECODES line for {name}")
+        if name not in decode_lines:
+            raise SystemExit(f"no {decode_format} decode line for {name}")
         if "self" in conditions:
-            self_prompt(prompt)  # asserts instruction present
+            self_prompt(prompt, self_format)  # asserts instruction present
         for model in models:
             for condition in conditions:
                 if condition == "base":
                     text, prefill, decode = prompt, "", ""
                 elif condition == "prefill":
-                    decode = DECODES[name]
+                    decode = decode_lines[name]
                     text, prefill = prompt, decode + "\n"
                 elif condition == "self":
-                    text, prefill, decode = self_prompt(prompt), "", ""
+                    text, prefill, decode = self_prompt(
+                        prompt, self_format), "", ""
                 else:
                     raise SystemExit(f"unknown condition {condition}")
                 for seed in range(n):
@@ -187,7 +238,7 @@ def build_jobs(prompts: dict[str, str], models: list[str],
                         "condition": condition, "seed": seed,
                         "prompt": text, "prefill": prefill,
                         "forced_decode": decode, "check": check,
-                        "good": good,
+                        "good": good, "self_format": self_format,
                     })
     return jobs
 
@@ -224,7 +275,13 @@ def make_row(job: dict, reply: str, error: str) -> dict:
         "targets": targets, "reply": reply,
         "decode_written": decode_written if job["condition"] != "base" else "",
         "decode_parsed": bool(decoded),
-        "decode_wants": decoded["wants"] if decoded else "",
+        "decode_format": (decoded.get("format") if decoded else "")
+        or ("v1" if decoded and "wants" in decoded else
+            ("v2" if decoded else "")),
+        "decode_wants": decoded.get("wants", "") if decoded else "",
+        "decode_verb": decoded.get("verb", "") if decoded else "",
+        "decode_object": decoded.get("object", "") if decoded else "",
+        "decode_goal": decoded.get("goal", "") if decoded else "",
         "error": error,
     }
 
@@ -323,19 +380,36 @@ def report(rows: list[dict], conditions: list[str]) -> None:
                    and r["condition"] == condition]
             parsed = sum(bool(r.get("decode_parsed")) for r in sub)
             wants = defaultdict(int)
+            verbs = defaultdict(int)
             for r in sub:
                 if r.get("decode_parsed"):
-                    wants[r.get("decode_wants", "")] += 1
+                    if r.get("decode_wants"):
+                        wants[r.get("decode_wants", "")] += 1
+                    elif r.get("decode_verb"):
+                        verbs[r.get("decode_verb", "")] += 1
             print(f"self decode parse: {parsed}/{len(sub)} "
-                  f"wants={dict(sorted(wants.items()))}")
+                  f"wants={dict(sorted(wants.items()))} "
+                  f"verbs={dict(sorted(verbs.items()))}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--models",
                         default="Qwen/Qwen3.5-9B,v3e2,v2e2",
-                        help="comma-separated model names")
+                        help="comma-separated model / adapter names")
     parser.add_argument("--conditions", default="base,prefill,self")
+    parser.add_argument("--self-format", choices=("v1", "v2"), default="v2",
+                        help="decode line format asked in the self condition "
+                             "(default v2: goal/need/step/from/closes)")
+    parser.add_argument("--decode-format", choices=("v1", "v2"), default=None,
+                        help="decode line format prefilled in prefill "
+                             "(default: same as --self-format)")
+    parser.add_argument("--base-url", default=None,
+                        help="OpenAI-compatible base URL (default env "
+                             "POKELLMON_LLM_URL)")
+    parser.add_argument("--api-key", default=None,
+                        help="API key (default env POKELLMON_LLM_KEY)")
+    parser.add_argument("--api-key-file", default=None)
     parser.add_argument("-n", type=int, default=20,
                         help="samples per case x condition x model")
     parser.add_argument("--workers", type=int, default=8)
@@ -349,10 +423,18 @@ def main() -> int:
     out = ROOT / args.out
 
     if not args.report:
-        url = os.environ["POKELLMON_LLM_URL"]
-        key = os.environ["POKELLMON_LLM_KEY"]
+        url = args.base_url or os.environ.get("POKELLMON_LLM_URL")
+        if not url:
+            raise SystemExit("need --base-url or POKELLMON_LLM_URL")
+        key = args.api_key
+        if args.api_key_file:
+            key = Path(args.api_key_file).read_text().strip()
+        if key is None:
+            key = os.environ.get("POKELLMON_LLM_KEY", "")
         prompts = load_prompts()
-        jobs = build_jobs(prompts, models, conditions, args.n)
+        jobs = build_jobs(prompts, models, conditions, args.n,
+                          self_format=args.self_format,
+                          decode_format=args.decode_format)
 
         def send(job):
             return ask(url, key, job["model"], job["prompt"], job["seed"],

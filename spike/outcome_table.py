@@ -65,6 +65,7 @@ FACTS = os.environ.get("POKELLMON_FACTS_NOT_VERDICTS") == "1"
 SHOW_STATUS = os.environ.get("POKELLMON_SHOW_STATUS") == "1"
 FIELD_ITEMS = os.environ.get("POKELLMON_FIELD_ITEMS") == "1"
 SHOW_MOVE_TYPES = os.environ.get("POKELLMON_SHOW_MOVE_TYPES") == "1"
+NPC_NAMES = os.environ.get("POKELLMON_NPC_NAMES") == "1"
 TABLES = STATES / "tables"
 ROLLOUT_STEPS = 60
 TALKED_KINDS = ("npc", "sign")
@@ -89,7 +90,8 @@ def replay_config(max_steps: int) -> RunConfig:
                      game_clock="pause", fps=60,
                      facts_not_verdicts=FACTS, show_status=SHOW_STATUS,
                      field_items=FIELD_ITEMS,
-                     show_move_types=SHOW_MOVE_TYPES)
+                     show_move_types=SHOW_MOVE_TYPES,
+                     npc_names=NPC_NAMES)
 
 
 def start(runner: Runner, manifest: dict) -> None:

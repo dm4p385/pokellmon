@@ -40,6 +40,12 @@ def switches() -> dict[str, bool]:
 
 
 SWITCHES = switches()
+NPC_NAMES_ENV = "POKELLMON_NPC_NAMES"
+
+
+def npc_names() -> bool:
+    """The POKELLMON_NPC_NAMES env gate (off by default)."""
+    return os.environ.get(NPC_NAMES_ENV) == "1"
 
 
 def apply_switches(config, **overrides):

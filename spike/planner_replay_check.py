@@ -89,20 +89,41 @@ def collect_prompts(replay, audit) -> tuple[dict[int, str], dict[int, dict]]:
 # -- check ------------------------------------------------------------------
 
 def check_world(folder: str, seed: int) -> tuple[int, int, int, list]:
-    """(seed, rows, matching, first mismatches)."""
+    """(seed, rows, matching, first mismatches).
+
+    Replays the complete decision stream: a re-rendered folder's dropped
+    decisions come from its parent (and heal seed 6010's missing first
+    decision from the SubQ cache), and low-HP injections are reproduced at
+    their recorded step boundaries. Only the folder's own stored decisions
+    are compared, byte for byte.
+    """
     import planner_key_audit as audit
-    _, decisions, entry = load_rows(Path(folder), seed)
-    replay = audit.Replay(seed, entry)
-    prompts, _ = collect_prompts(replay, audit)
+    import planner_worlds as pw
+    world_row, stored = pw.split_world(Path(folder) / f"{seed}.jsonl")
+    pw.set_world_switches(world_row)
+    config = pw.config_from_world(world_row)
+    decisions = pw.full_timeline(Path(folder), seed, world_row, stored, config)
+    hook = pw.heal_step_hook() if pw.has_heal_injection(stored) else None
+    replay = audit.Replay(seed, {"world": world_row, "decisions": decisions},
+                          run_config=config, step_pre_hook=hook)
+    prompts, _names, _states = pw.collect_capture(replay, audit)
     try:
         replay.run()
     except Exception:  # noqa: BLE001 - a diverged replay ends early
         pass
     finally:
         replay.cleanup()
-    bad = [row["step"] for index, row in enumerate(decisions)
-           if prompts.get(index) != row["prompt"]]
-    return seed, len(decisions), len(decisions) - len(bad), bad[:3]
+    index_by_step = {int(row["step"]): index
+                     for index, row in enumerate(decisions)}
+    bad = []
+    matching = 0
+    for row in stored:
+        index = index_by_step.get(int(row["step"]))
+        if index is not None and prompts.get(index) == row["prompt"]:
+            matching += 1
+        else:
+            bad.append(row["step"])
+    return seed, len(stored), matching, bad[:3]
 
 
 # -- rerender ---------------------------------------------------------------

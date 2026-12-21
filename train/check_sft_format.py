@@ -41,7 +41,7 @@ import sft_lora  # noqa: E402
 DATA = ROOT / (os.environ.get("SFT_MIX_DIR") or "states/sft/mix/v3")
 MODEL = "Qwen/Qwen3.5-9B"
 MAX_LEN = 4096
-SOURCES = ("planner", "executor", "battle")
+SOURCES = ("planner", "executor", "battle", "decode")
 TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj",
            "gate_proj", "up_proj", "down_proj"]
 PER_SOURCE = 20
@@ -189,6 +189,8 @@ def check_lengths(tokenizer, rows, sources) -> None:
             replies.append(total - prompt_len)
             if total > MAX_LEN:
                 over_rows.append((source, index, total, prompt_len))
+        if not lengths:
+            continue
         print(f"  {source:9} n={len(lengths):4}  p50={sft_lora._pct(lengths, 50):5} "
               f"p95={sft_lora._pct(lengths, 95):5} max={max(lengths):5}  "
               f"prompt p95={sft_lora._pct(prompts, 95):5}  "

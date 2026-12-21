@@ -1,9 +1,12 @@
 """Decode eval: can a model turn a quest line into wants/slots?
 
     .venv/bin/python spike/eval_decode.py --arm deepseek --limit 4 --out-dir scratch/decode_smoke
+    .venv/bin/python spike/eval_decode.py --model v6b-e1 \\
+        --base-url http://127.0.0.1:8000/v1 --api-key-file <file> \\
+        --out-dir states/eval/decode_v1_v6b_e1
     .venv/bin/python spike/eval_decode.py --report --out-dir scratch/decode_smoke
 
-Arms: subq | deepseek | vllm:<model>. See docs/eval-decode.md.
+Arms: subq | deepseek | vllm:<model> (or --model NAME). See docs/eval-decode.md.
 """
 from __future__ import annotations
 
@@ -238,7 +241,7 @@ def _vllm_reply(url, key, model, prompt):
     return text.split("</think>")[-1].strip()
 
 
-def make_arm(arm):
+def make_arm(arm, base_url: str | None = None, api_key: str | None = None):
     if arm in ("subq", "deepseek"):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from subq_client import SubqClient
@@ -252,8 +255,11 @@ def make_arm(arm):
         return reply
     if arm.startswith("vllm:"):
         model = arm.split(":", 1)[1]
-        url = os.environ["POKELLMON_LLM_URL"]
-        key = os.environ["POKELLMON_LLM_KEY"]
+        url = base_url or os.environ.get("POKELLMON_LLM_URL")
+        if not url:
+            raise SystemExit("vllm arm needs --base-url or POKELLMON_LLM_URL")
+        key = api_key if api_key is not None else os.environ.get(
+            "POKELLMON_LLM_KEY", "")
 
         def reply(prompt):
             return _vllm_reply(url, key, model, prompt)
@@ -266,7 +272,8 @@ def arm_slug(arm):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", arm)
 
 
-def run(items, arm, reply_fn=None, workers=6, out_dir=DEFAULT_DIR):
+def run(items, arm, reply_fn=None, workers=6, out_dir=DEFAULT_DIR,
+        base_url: str | None = None, api_key: str | None = None):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"results_{arm_slug(arm)}.jsonl"
@@ -282,7 +289,7 @@ def run(items, arm, reply_fn=None, workers=6, out_dir=DEFAULT_DIR):
                         pass
     todo = [item for item in items if item["id"] not in done_ids]
     if reply_fn is None:
-        reply_fn = make_arm(arm)
+        reply_fn = make_arm(arm, base_url=base_url, api_key=api_key)
 
     lock = threading.Lock()
 
@@ -412,6 +419,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--items", nargs="+", default=None)
     ap.add_argument("--arm", default="deepseek")
+    ap.add_argument("--model", default=None,
+                    help="adapter/model name served on the vLLM endpoint "
+                         "(overrides --arm as vllm:<model>)")
+    ap.add_argument("--base-url", default=None,
+                    help="OpenAI-compatible base URL, e.g. "
+                         "http://127.0.0.1:8000/v1 (default env "
+                         "POKELLMON_LLM_URL)")
+    ap.add_argument("--api-key", default=None,
+                    help="API key (default env POKELLMON_LLM_KEY)")
+    ap.add_argument("--api-key-file", default=None,
+                    help="file containing the API key")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--out-dir", default=str(DEFAULT_DIR))
     ap.add_argument("--limit", type=int, default=None)
@@ -420,10 +438,15 @@ def main(argv=None):
     if args.report:
         report(args.out_dir)
         return 0
+    key = args.api_key
+    if args.api_key_file:
+        key = Path(args.api_key_file).read_text().strip()
+    arm = f"vllm:{args.model}" if args.model else args.arm
     items = load_items(args.items)
     if args.limit is not None:
         items = items[:args.limit]
-    rows, path = run(items, args.arm, workers=args.workers, out_dir=args.out_dir)
+    rows, path = run(items, arm, workers=args.workers, out_dir=args.out_dir,
+                     base_url=args.base_url, api_key=key)
     print(f"ran {len(rows)} new rows -> {path}")
     return 0
 

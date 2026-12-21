@@ -121,7 +121,7 @@ def main():
     bad_obj = base_scenario()
     bad_obj["truth"]["object"] = "MAGIC ROCK"
     r = g.consistency_failures(bad_obj)
-    expect(r == ["object_not_in_render"],
+    expect(r == ["object_not_in_render", "object_not_in_context"],
            f"object not in render not caught alone: {r}")
 
     missing_obj = base_scenario()
@@ -182,6 +182,174 @@ def main():
            f"potion heal wrongly required center: "
            f"{g.consistency_failures(potion_heal)}")
 
+    # 2b. decode_v2.validate gate is part of consistency_failures
+    bad_need = base_scenario()
+    bad_need["truth"].update({"need": "Brindlehollow", "verb": "go",
+                              "object": "Brindlehollow"})
+    r = g.consistency_failures(bad_need)
+    expect("need_restates_step" in r, f"restated-step need not caught: {r}")
+    action_need = base_scenario()
+    action_need["truth"]["need"] = "talk to MARN"
+    expect("need_is_an_action" in g.consistency_failures(action_need),
+           "action-as-need not caught")
+    bag_need = base_scenario()
+    bag_need["truth"]["need"] = "LUMEN LENS"
+    expect("need_already_in_bag" in g.consistency_failures(bag_need),
+           "need already in bag not caught")
+    bad_from = base_scenario()
+    bad_from["truth"]["from"] = "MARN"
+    expect("from_not_a_clue_id" in g.consistency_failures(bad_from),
+           "speaker as from not caught")
+    bad_checklist = base_scenario()
+    bad_checklist["context"]["checklist"] = [
+        {"label": "Q1", "kind": "shop", "text": "(1,1)"}]
+    expect("checklist_kind_shop" in g.consistency_failures(bad_checklist),
+           "invented checklist kind not caught")
+    expect(dv.validate(bad_obj) == ["object_not_in_context", "object_not_in_render"]
+           or "object_not_in_context" in dv.validate(bad_obj),
+           "validate baseline sanity")
+
+    # 2c. worked examples obey the contract and real prompt format
+    for ex in g.EXAMPLE_SCENARIOS:
+        expect(dv.validate(ex) == [],
+               f"example {ex['id']} fails validate: {dv.validate(ex)}")
+        for p in ex["context"]["checklist"]:
+            expect(p["kind"] in dv.CHECKLIST_KINDS,
+                   f"example checklist kind not real: {p}")
+    expect(any(x["truth"].get("need") == "-" for x in g.EXAMPLE_SCENARIOS)
+           and any(x["truth"].get("need") != "-" for x in g.EXAMPLE_SCENARIOS),
+           "worked examples must show both a missing need and need=-")
+    rendered_example = dv.render(g.EXAMPLE_SCENARIOS[1])
+    expect("N1  person   (2,3)" in rendered_example,
+           f"example checklist not in real format:\n{rendered_example}")
+    expect('go_to("D2") -> ok: entered map 5,3' in rendered_example,
+           "example recent not in real format")
+    expect(dv.FIELD_RULES in g.DECODE_INSTRUCTION,
+           "FIELD_RULES missing from DECODE_INSTRUCTION")
+    gen_prompt = g.build_generation_prompt(0, g.batch_slots(0)[0])
+    expect(dv.FIELD_RULES in gen_prompt,
+           "FIELD_RULES missing from generation prompt")
+    blind_prompt = g.build_blind_prompt([g.EXAMPLE_SCENARIOS[0]])
+    expect(dv.FIELD_RULES in blind_prompt,
+           "FIELD_RULES missing from blind prompt")
+    expect("Worked example 1" in gen_prompt and "Worked example 2" in gen_prompt,
+           "worked examples missing from generation prompt")
+    expect("Worked example 1" in blind_prompt
+           and "Worked example 2" in blind_prompt,
+           "worked examples missing from blind prompt")
+
+    # 2d. fresh name pools per batch and seed offset
+    pools_a = g.name_pools(0, seed_offset=111)
+    pools_b = g.name_pools(0, seed_offset=222)
+    pools_a1 = g.name_pools(1, seed_offset=111)
+    expect(g.name_pools(0, seed_offset=111) == pools_a,
+           "name_pools not deterministic")
+    expect(set(pools_a) == {"starter_species", "wild_species", "people",
+                            "places", "key_items", "badges"},
+           f"name pools missing categories: {set(pools_a)}")
+    expect(all(len(pools_a[c]) == g.NAME_POOL_SIZES[c] for c in pools_a),
+           "name pool sizes wrong")
+    flat_a = [n for v in pools_a.values() for n in v]
+    flat_a1 = [n for v in pools_a1.values() for n in v]
+    flat_b = [n for v in pools_b.values() for n in v]
+    expect(len(flat_a) == len(set(flat_a)), "duplicate names within batch pool")
+    expect(not (set(flat_a) & set(flat_a1)),
+           "batches reuse names for same seed offset")
+    expect(flat_a != flat_b and not (set(flat_a) & set(flat_b)),
+           "seed offset does not change name pools")
+    expect(not (set(x.lower() for x in flat_a) & g._reserved_name_tokens()),
+           "fresh pool reuses reserved/pilot/real name")
+    fresh_prompt = g.build_generation_prompt(0, g.batch_slots(0)[0],
+                                             seed_offset=111)
+    for name in (pools_a["starter_species"][0], pools_a["people"][0],
+                 pools_a["places"][0], pools_a["key_items"][0]):
+        expect(name in fresh_prompt, f"pool name {name} missing from gen prompt")
+    expect("NAME POOLS FOR THIS BATCH" in fresh_prompt
+           and "KIND-SPECIFIC RULES" in fresh_prompt,
+           "name pools or kind rules missing from generation prompt")
+    for kind_token in ("14 signs/notes", "6 battle challenge",
+                       "31 PC storage", "8 gates/blockers", "18 rival/scripted",
+                       "23 party state", "28 ground item", "45 Emerald-like"):
+        expect(kind_token in fresh_prompt,
+               f"weak-kind rule missing from prompt: {kind_token}")
+
+    # 2e. validators: closes, fight objects, shut-gate go step
+    q_sc = base_scenario()
+    q_sc["context"]["open_quests"] = [
+        {"id": "Q1", "goal": "defeat ORVIN", "need": "-", "from": "ORVIN"}]
+    q_sc["context"]["clues"] = [{
+        "id": "C1", "where": "Quillby Crossing", "speaker": "ORVIN",
+        "text": "Beat me in a battle and you may pass."}]
+    q_sc["context"]["checklist"] = [
+        {"label": "N1", "kind": "person", "text": "(2,3)   ORVIN"}]
+    q_sc["truth"] = {"goal": "beat ORVIN", "need": "-", "verb": "fight",
+                     "object": "N1", "from": "C1", "closes": "-"}
+    r = g.consistency_failures(q_sc)
+    expect("closes_missing_quest" in r,
+           f"missing closes for completing step not caught: {r}")
+    q_sc["truth"]["closes"] = "Q1"
+    expect(g.consistency_failures(q_sc) == [],
+           f"valid completing closes failed: {g.consistency_failures(q_sc)}")
+    wrong_close = base_scenario()
+    wrong_close["context"]["open_quests"] = [
+        {"id": "Q1", "goal": "ring the bell at the tower", "need": "-",
+         "from": "MARN"}]
+    wrong_close["truth"] = {"goal": "go toward the tower",
+                            "need": "-", "verb": "go",
+                            "object": "Brindlehollow", "from": "C1",
+                            "closes": "Q1"}
+    r = g.consistency_failures(wrong_close)
+    expect("closes_not_completing_quest" in r,
+           f"wrong closes Q1 not caught: {r}")
+    fight_species = base_scenario()
+    fight_species["truth"].update({"verb": "fight", "object": "SPROUTLE",
+                                   "goal": "fight SPROUTLE"})
+    r = g.consistency_failures(fight_species)
+    expect("fight_object_is_species" in r,
+           f"fight with species object not caught: {r}")
+    fight_nonperson = base_scenario()
+    fight_nonperson["truth"].update({"verb": "fight", "object": "WATTLOT",
+                                     "goal": "fight WATTLOT"})
+    r = g.consistency_failures(fight_nonperson)
+    expect("fight_object_not_person" in r,
+           f"fight with non-person object not caught: {r}")
+    fight_person = base_scenario()
+    fight_person["truth"].update({"verb": "fight", "object": "MARN",
+                                  "goal": "fight MARN"})
+    expect(g.consistency_failures(fight_person) == [],
+           f"valid fight with person failed: "
+           f"{g.consistency_failures(fight_person)}")
+    shut = base_scenario()
+    shut["context"]["place"] = "Gate"
+    shut["context"]["bag"] = ["POTION x1"]
+    shut["context"]["clues"] = [{
+        "id": "C1", "where": "Gate", "speaker": "GUARD",
+        "text": "The north gate stays shut until you show me the FOG BELL."}]
+    shut["context"]["checklist"] = [
+        {"label": "D1", "kind": "door",
+         "text": "(4,7)   -> north gate · visited 0x"},
+        {"label": "N1", "kind": "person", "text": "(2,3)   GUARD"}]
+    shut["truth"] = {"goal": "cross the north gate", "need": "FOG BELL",
+                     "verb": "go", "object": "D1", "from": "C1",
+                     "closes": "-"}
+    r = g.consistency_failures(shut)
+    expect(r == ["go_to_shut_gate_before_need"],
+           f"go to shut gate with missing need not caught alone: {r}")
+    go_get_item = dict(shut)
+    go_get_item["context"] = dict(shut["context"], clues=[{
+        "id": "C1", "where": "Gate", "speaker": "GATEKEEPER",
+        "text": "The north gate stays shut until you show me the FOG BELL. "
+                "MARN at the mill keeps one."}],
+        checklist=[{"label": "N1", "kind": "person", "text": "(2,3)   MARN"},
+                   {"label": "D1", "kind": "door",
+                    "text": "(4,7)   -> north gate · visited 0x"}])
+    go_get_item["truth"] = {"goal": "get the FOG BELL from MARN",
+                            "need": "FOG BELL", "verb": "talk",
+                            "object": "N1", "from": "C1", "closes": "-"}
+    expect(g.consistency_failures(go_get_item) == [],
+           f"valid go-after-need rejected: "
+           f"{g.consistency_failures(go_get_item)}")
+
     # 3. chat row format matches truth_line and render
     row = g.build_chat_row(sc)
     msgs = row["messages"]
@@ -223,6 +391,54 @@ def main():
            f"blind item 1 not parsed: {b[0]}")
     expect(b[1] and b[1]["verb"] == "heal", f"blind item 2 not parsed: {b[1]}")
     expect(b[2] is None, "invalid blind line should be None")
+
+    # 4b. adjudication parser and decision application
+    adj = "\n".join([
+        "2. B",
+        "1. A",
+        "3. AMBIGUOUS",
+        "4. maybe",
+        "5. a",
+        "6. Both are fine",
+    ])
+    parsed_adj = g.parse_adjudication_batch(adj, 6)
+    expect(parsed_adj == ["A", "B", "AMBIGUOUS", None, "A", "AMBIGUOUS"],
+           f"adjudication parse failed: {parsed_adj}")
+    adj_prompt = g.build_adjudication_prompt([{
+        "scenario": sc, "a": dv.truth_line(sc["truth"]),
+        "b": "decode: goal=x; need=-; step=go Brindlehollow; from=C1; closes=-"}])
+    expect(dv.FIELD_RULES in adj_prompt, "FIELD_RULES missing from adjudication")
+    kept, probs = g.apply_adjudication(sc, "A", None)
+    expect(kept is not None and probs == [], "A should keep scenario")
+    parsed_b = {"goal": "reach Brindlehollow", "need": "SURF",
+                "verb": "go", "object": "Brindlehollow",
+                "from": "C1", "closes": "-"}
+    fixed, probs = g.apply_adjudication(sc, "B", parsed_b)
+    expect(fixed is not None and probs == []
+           and fixed["truth"]["need"] == "SURF"
+           and dv.validate(fixed) == [],
+           f"B replacement failed: {probs}")
+    bad_b = dict(parsed_b, need="Brindlehollow", object="Brindlehollow")
+    dropped, probs = g.apply_adjudication(sc, "B", bad_b)
+    expect(dropped is None and any("need_restates_step" in x for x in probs),
+           f"invalid B not dropped by validate gate: {probs}")
+    dropped, probs = g.apply_adjudication(sc, "AMBIGUOUS", parsed_b)
+    expect(dropped is None and probs == ["adjudication_ambiguous"],
+           f"AMBIGUOUS not dropped: {probs}")
+
+    # 4c. semantic leak judge prompt is compact (id + abstract only)
+    import gen_decode_bank as _g
+    from pokellmon.sim import leak_filter as lf
+    cat = lf.load_catalogue()
+    sem_prompt = _g.build_semantic_judge_prompt(["a short clue"], cat)
+    expect(f"{cat[0][0]}: {cat[0][2]}" in sem_prompt,
+           "catalogue id + abstract missing from semantic prompt")
+    expect(cat[0][0] in sem_prompt and cat[-1][0] in sem_prompt,
+           "catalogue incomplete in semantic prompt")
+    expect("labels" not in sem_prompt and '"game"' not in sem_prompt,
+           "semantic prompt includes extra catalogue prose")
+    expect(_g.LEAK_JUDGE_BATCH_SIZE == 50,
+           "leak judge batch size not 50")
 
     # 5. kinds / batch slots / audit sample
     expect(not (set(g.ALLOWED_KINDS) & g.HELDOUT_KINDS),
@@ -271,6 +487,44 @@ def main():
                "audit sample does not include every kind")
         expect(max(counts.values()) - min(counts.values()) <= 1,
                f"audit sample uneven: {counts}")
+
+    # 6. name frequency report helper
+    pools0 = g.name_pools(0, seed_offset=999)
+    freq_rows = []
+    for i in range(20):
+        freq_rows.append({
+            "id": f"db-0000-0{i + 1}", "kind": 1, "split": "seen",
+            "context": {
+                "place": pools0["places"][i],
+                "party": [f"{pools0['starter_species'][i]} Lv9 HP 20/20"],
+                "bag": ([f"{pools0['key_items'][i]} x1"]
+                        if i < len(pools0["key_items"]) else []),
+                "money": 0, "badges": 0, "open_quests": [],
+                "clues": [{
+                    "id": "C1", "where": pools0["places"][i],
+                    "speaker": pools0["people"][i],
+                    "text": "Take it to the mill."}],
+                "checklist": [], "recent": [],
+            },
+            "truth": {"goal": "-", "need": "-", "verb": "none",
+                      "object": "-", "from": "-", "closes": "-"},
+            "accept": {"verbs": [], "objects": [], "needs": [], "closes": []},
+        })
+    nf = g.name_frequency_stats(freq_rows, seed_offset=999)
+    expect(nf["ok"] and not any(nf["violations"].values()),
+           f"fresh unique names flagged >5%: {nf['violations']}")
+    expect((nf["categories"]["species"]["max_share"] <= 0.05
+            and nf["categories"]["person"]["max_share"] <= 0.05
+            and nf["categories"]["place"]["max_share"] <= 0.05
+            and nf["categories"]["key_item"]["max_share"] <= 0.05),
+           f"name frequency shares too high: {nf['categories']}")
+    repeated = [dict(freq_rows[0]) for _ in range(3)]
+    for r in repeated:
+        r["id"] = "db-0000-01"
+    nf_bad = g.name_frequency_stats(repeated, seed_offset=999)
+    expect(not nf_bad["ok"]
+           and any(nf_bad["violations"][c] for c in ("species", "place")),
+           "repeated names not flagged above 5%")
 
     if failures:
         print("FAILURES:", len(failures))

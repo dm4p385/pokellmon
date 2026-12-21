@@ -208,15 +208,23 @@ class Replay:
     def __init__(self, seed: int, entry: dict, *,
                  save_decision_stems: bool = False,
                  track_plan_starts: bool = False,
-                 run_config=None) -> None:
+                 run_config=None,
+                 step_pre_hook=None,
+                 save_all_stems: bool = False,
+                 save_stem_steps=None) -> None:
         # run_config overrides sim_config(MAX_STEPS): the prompt switches a
         # re-render runs with (spike/sft_switches.py). None: as recorded.
         self.run_config = run_config
+        # Called at each step start with (harness, game), before the pre
+        # state is saved: the low-HP writer injects at this boundary.
+        self.step_pre_hook = step_pre_hook
         self.seed = seed
         self.decisions: list[dict] = entry["decisions"]
         self.world_row = entry["world"]
         self.cap_stop = self.world_row["stop"].startswith("decision cap")
         self.save_decision_stems = save_decision_stems
+        self.save_all_stems = save_all_stems
+        self.save_stem_steps = save_stem_steps
         self.track_plan_starts = track_plan_starts
         self.prompts: list[bool] = []          # prompt matched the record
         self.progress_at: list[int] = []       # quest progress at each decision
@@ -259,7 +267,13 @@ class Replay:
                 "index": 0, "label": labels[0], "started": True,
                 "source": "stored", "map": record["map"], "step": record["step"]}
         self.plan_audit[policy.index] = audit
-        if self.save_decision_stems and self._wants_stem(record):
+        wants = False
+        if self.save_decision_stems:
+            if self.save_stem_steps is not None:
+                wants = int(record["step"]) in self.save_stem_steps
+            else:
+                wants = self.save_all_stems or self._wants_stem(record)
+        if wants:
             stem = self.copy_pre(f"d{policy.index:04d}")
             self.decision_stems.append(
                 {"index": policy.index, "stem": stem,
@@ -388,6 +402,8 @@ class Replay:
                 # from, as gen_sft_planner saves it: a planner call needs a
                 # pending trigger (or the first step), and restoring the
                 # memory brings the trigger back.
+                if self.step_pre_hook is not None:
+                    self.step_pre_hook(harness, self.game)
                 self.pre_ready = False
                 self.pre_why = ""
                 if self.save_pre:

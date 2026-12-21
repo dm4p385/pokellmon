@@ -107,5 +107,18 @@ with tempfile.TemporaryDirectory() as td:
             "objective", "targets", "reply", "decode_written",
             "error"} <= set(r) for r in rows))
 
+for name in ("parcel_mart", "blockade"):
+    line = probe.DECODES_V2[name]
+    parsed_v2 = probe.parse_decode(line)
+    ok(f"decode v2 for {name} parses",
+       parsed_v2 is not None and parsed_v2.get("verb") in ("go", "talk", "use"))
+    changed_v2 = probe.self_prompt(prompts[name], "v2")
+    ok(f"decode v2 self instruction inserted in {name}",
+       probe.SELF_TO_V2 in changed_v2 and probe.SELF_FROM not in changed_v2)
+jobs_v2 = probe.build_jobs(prompts, ["fake-model"], ["self"], 1,
+                           self_format="v2")
+ok("v2 self jobs use the v2 instruction",
+   all(probe.SELF_TO_V2 in j["prompt"] for j in jobs_v2))
+
 print("ALL PASS" if all(checks) else "SOME FAILED")
 sys.exit(0 if all(checks) else 1)

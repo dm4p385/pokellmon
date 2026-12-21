@@ -120,31 +120,156 @@ def _empty(value: str) -> bool:
     return norm(value) in ("", "none", "nothing", "n a")
 
 
-def object_match(pred: str, accepted: list[str]) -> bool:
+_NUMBER_WORDS = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+    "ten": "10", "eleven": "11", "twelve": "12", "thirteen": "13",
+    "fourteen": "14", "fifteen": "15", "sixteen": "16", "seventeen": "17",
+    "eighteen": "18", "nineteen": "19", "twenty": "20",
+    "first": "1", "second": "2", "third": "3", "fourth": "4", "fifth": "5",
+    "sixth": "6", "seventh": "7", "eighth": "8", "ninth": "9", "tenth": "10",
+    "eleventh": "11", "twelfth": "12", "thirteenth": "13",
+    "fourteenth": "14", "fifteenth": "15", "sixteenth": "16",
+    "seventeenth": "17", "eighteenth": "18", "nineteenth": "19",
+    "twentieth": "20",
+}
+_NEED_FILLER = {"a", "an", "the", "wild"}
+
+
+def _canon_number_word(token: str) -> str:
+    token = re.sub(r"^(\d+)(?:st|nd|rd|th)$", r"\1", token)
+    return _NUMBER_WORDS.get(token, token)
+
+
+def _need_tokens(text: str) -> list[str]:
+    """Need text normalised for equivalence: case/accent, articles,
+    number words and ordinals (second/2nd/two/2 -> 2), badge(s)."""
+    out = []
+    for token in norm(text).split():
+        if token in _NEED_FILLER:
+            continue
+        token = _canon_number_word(token)
+        if token in ("badge", "badges"):
+            token = "badge"
+        out.append(token)
+    return out
+
+
+def _need_effective(text: str, verb: str | None) -> list[str]:
+    tokens = _need_tokens(text)
+    if verb == "heal" and tokens and set(tokens) <= {
+            "healthy", "healed", "health", "party", "full", "rested",
+            "recovered"}:
+        return []
+    return tokens
+
+
+def _restates_goal_object(tokens: list[str], goal: str | None,
+                          step_object: str | None, checklist=None) -> bool:
+    """True when a need phrase only names the goal/step object itself, which
+    FIELD_RULES says is '-' (not a missing precondition). Checklist labels
+    and the names they label are the same object here."""
+    if not tokens:
+        return False
+    need_set = set(tokens)
+    for form in _object_forms(step_object or "", checklist):
+        obj_tokens = set(_need_tokens(form))
+        if obj_tokens and need_set <= obj_tokens:
+            return True
+    goal_tokens = set(_need_tokens(goal or ""))
+    return bool(goal_tokens) and need_set <= goal_tokens
+
+
+def _hm_tm_forms(value: str) -> set[str]:
+    forms = {value}
+    m = re.match(r"^(hm|tm)\s*0*(\d+)\s+(.+)$", value)
+    if m:
+        kind, number, move = m.group(1), m.group(2), m.group(3).strip()
+        if move:
+            forms.add(move)
+            forms.add(f"{kind}{number} {move}")
+    return forms
+
+
+def _object_forms(value: str, checklist=None) -> set[str]:
+    raw = norm(value)
+    if not raw or _empty(value):
+        return set()
+    forms = set(_hm_tm_forms(raw))
+    if checklist:
+        for entry in checklist:
+            if not isinstance(entry, dict):
+                continue
+            label = norm(entry.get("label") or "")
+            text = norm(entry.get("text") or "")
+            if not label:
+                continue
+            for form in list(forms):
+                if not form:
+                    continue
+                if form == label and text:
+                    forms.update(_hm_tm_forms(text))
+                elif text and (form == text or
+                               re.search(rf"\b{re.escape(form)}\b", text) or
+                               re.search(rf"\b{re.escape(text)}\b", form)):
+                    forms.add(label)
+                    forms.update(_hm_tm_forms(text))
+    return forms
+
+
+def object_match(pred: str, accepted: list[str], checklist=None) -> bool:
+    """Object match with CHECKLIST label<->text and HM/TM aliases."""
     if all(_empty(a) for a in accepted):
         return _empty(pred)
-    p = norm(pred)
-    if not p or _empty(pred):
+    p_forms = _object_forms(pred, checklist)
+    if not p_forms:
         return False
     for answer in accepted:
-        a = norm(answer)
-        if a and (a == p or re.search(rf"\b{re.escape(a)}\b", p)
-                  or re.search(rf"\b{re.escape(p)}\b", a)):
-            return True
+        if _empty(answer):
+            continue
+        a_forms = _object_forms(answer, checklist)
+        for p in p_forms:
+            for a in a_forms:
+                if a and (a == p or re.search(rf"\b{re.escape(a)}\b", p)
+                          or re.search(rf"\b{re.escape(p)}\b", a)):
+                    return True
     return False
 
 
-def need_match(pred: str, accepted: list[str]) -> bool:
+def need_match(pred: str, accepted: list[str], verb: str | None = None,
+               goal: str | None = None, step_object: str | None = None,
+               checklist=None) -> bool:
     """Empty must match empty; otherwise half of the truth's content words
-    (or an accepted alias) must appear."""
-    if all(_empty(a) for a in accepted):
-        return _empty(pred)
-    if _empty(pred):
+    (or an accepted alias) must appear. Numbers/ordinals/articles are
+    canonicalised; 'healthy party' equals '-' when the step is heal; a need
+    that only restates the goal/step object equals '-'."""
+    accepted_eff = [_need_effective(a, verb) for a in accepted]
+    pred_eff = _need_effective(pred, verb)
+    if all(not a for a in accepted_eff):
+        if not pred_eff:
+            return True
+        return _restates_goal_object(pred_eff, goal, step_object, checklist)
+    if not pred_eff:
         return False
-    got = words(pred)
-    return any(object_match(pred, [a]) or
-               (words(a) and len(words(a) & got) / len(words(a)) >= 0.5)
-               for a in accepted if not _empty(a))
+    pred_text = " ".join(pred_eff)
+    got = set(pred_eff)
+    for answer, answer_eff in zip(accepted, accepted_eff):
+        if not answer_eff:
+            continue
+        answer_text = " ".join(answer_eff)
+        if object_match(pred_text, [answer_text], checklist):
+            return True
+        answer_set = set(answer_eff)
+        # Numbers/ordinals must agree exactly: "3 badges" is not "2 badges".
+        answer_digits = {t for t in answer_set if t.isdigit()}
+        pred_digits = {t for t in got if t.isdigit()}
+        if answer_digits and not answer_digits <= got:
+            continue
+        if pred_digits and not pred_digits <= answer_set:
+            continue
+        if answer_set and len(answer_set & got) / len(answer_set) >= 0.5:
+            return True
+    return False
 
 
 def validate(scenario: dict) -> list[str]:
@@ -190,9 +315,13 @@ def score(scenario: dict, reply: str) -> dict:
     objects = [truth.get("object") or "-", *accept.get("objects", [])]
     needs = [truth.get("need") or "-", *accept.get("needs", [])]
     closes = [truth.get("closes") or "-", *accept.get("closes", [])]
+    checklist = (scenario.get("context") or {}).get("checklist")
     verb_ok = pred["verb"] in verbs
-    object_ok = object_match(pred["object"], objects)
-    need_ok = need_match(pred["need"], needs)
+    object_ok = object_match(pred["object"], objects, checklist=checklist)
+    need_ok = need_match(pred["need"], needs, verb=truth["verb"],
+                         goal=truth.get("goal"),
+                         step_object=truth.get("object"),
+                         checklist=checklist)
     closes_ok = any(norm(pred["closes"]) == norm(c) or (_empty(pred["closes"]) and _empty(c))
                     for c in closes)
     goal_words = words(truth.get("goal") or "")

@@ -36,7 +36,7 @@ HOST="" PORT="" REMOTE_USER="root" KEY="" RUN=""
 REMOTE_DIR="pokellmon-train"   # relative to the login user's home
 TRAIN_DATA="" VAL_DATA=""
 EXTRA_DATA=()
-INSTALL=1 INSTALL_UNSLOTH=1
+INSTALL=1 INSTALL_UNSLOTH=1 INSTALL_FLA=1
 TIMEOUT_MIN=0
 TRAIN_ARGS=()
 MODEL="Qwen/Qwen3.5-9B"
@@ -70,6 +70,9 @@ options:
   --python PATH            python on the box (default: auto-detect)
   --no-install             skip the venv/pip setup on the box
   --no-unsloth             do not install unsloth (use the TRL/PEFT backend)
+  --no-fla                 do not install flash-linear-attention (fla) in the
+                           install step (Qwen3.5 linear attention is very slow
+                           without it: v3 lost an hour)
   --timeout-min N          abort, pull logs and destroy after N minutes
                            (0 = wait)
   --instance-id ID         Vast instance id; enables teardown + the cost ledger
@@ -111,6 +114,7 @@ while [ $# -gt 0 ]; do
         --python) PYTHON="$2"; shift 2 ;;
         --no-install) INSTALL=0; shift ;;
         --no-unsloth) INSTALL_UNSLOTH=0; shift ;;
+        --no-fla) INSTALL_FLA=0; shift ;;
         --timeout-min) TIMEOUT_MIN="$2"; shift 2 ;;
         --instance-id) INSTANCE_ID="$2"; shift 2 ;;
         --gpu) GPU="$2"; shift 2 ;;
@@ -593,6 +597,14 @@ printf -v QUOTED_ARGS '%q ' "${REMOTE_ARGS[@]}"
             echo '  .venv/bin/pip install unsloth unsloth_zoo || echo "unsloth install failed; the script falls back to TRL/PEFT"'
         fi
         echo '  PY=.venv/bin/python'
+        echo 'fi'
+    fi
+    if [ "$INSTALL_FLA" = 1 ]; then
+        echo 'if ! $PY -c "import fla" >/dev/null 2>&1; then'
+        if [ "$INSTALL" = 1 ]; then
+            echo '  $PY -m pip install flash-linear-attention || echo "fla install failed; expect slow linear attention (v3 lost an hour)"'
+        fi
+        echo '  $PY -c "import fla" >/dev/null 2>&1 || echo "WARNING: flash-linear-attention (fla) not importable; v3 lost an hour without it"'
         echo 'fi'
     fi
     echo "echo 'training: train/sft_lora.py $QUOTED_ARGS'"
