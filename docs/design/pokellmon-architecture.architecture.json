@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "pokellmon Code Architecture",
+    "quality_profile": "showcase",
+    "viewBox": [940, 470]
+  },
+  "components": [
+    { "id": "sim", "type": "backend", "label": "Gen 3 Simulator", "sublabel": "sim/ · SimRunner · worldgen", "pos": [40, 40], "size": [150, 64] },
+    { "id": "runner", "type": "backend", "label": "Runner", "sublabel": "runner.py · loop · triggers", "pos": [250, 40], "size": [180, 64] },
+    { "id": "liveview", "type": "frontend", "label": "Live View + Monitor", "sublabel": "liveview.py · monitor.py", "pos": [510, 40], "size": [180, 64] },
+    { "id": "emu", "type": "external", "label": "mGBA Emulator", "sublabel": "emu.py · headless · buttons only", "pos": [40, 180], "size": [150, 64] },
+    { "id": "state", "type": "backend", "label": "Game State", "sublabel": "state.py · RAM decode · classifier", "pos": [270, 180], "size": [150, 64] },
+    { "id": "memory", "type": "database", "label": "Harness Memory", "sublabel": "world.py · journal.py", "pos": [500, 180], "size": [160, 64] },
+    { "id": "obs", "type": "backend", "label": "Observation", "sublabel": "observation.py · renderer", "pos": [730, 180], "size": [150, 64] },
+    { "id": "tools", "type": "backend", "label": "Tools + Navigator", "sublabel": "tools.py · navigation.py · buttons", "pos": [270, 340], "size": [160, 64] },
+    { "id": "validate", "type": "security", "label": "Reply Validation", "sublabel": "output.py · grounding.py · refuse", "pos": [500, 340], "size": [150, 64] },
+    { "id": "policy", "type": "backend", "label": "Policy", "sublabel": "LLM · Oracle · Replay · Scripted", "pos": [730, 340], "size": [150, 64] }
+  ],
+  "connections": [
+    { "id": "sim-to-emu", "from": "sim", "to": "emu", "label": "same Emu seam", "variant": "dashed", "labelAt": [115, 145] },
+    { "id": "emu-to-state", "from": "emu", "to": "state", "label": "frame + RAM" },
+    { "id": "state-to-memory", "from": "state", "to": "memory", "label": "tiles · text" },
+    { "id": "memory-to-obs", "from": "memory", "to": "obs", "label": "memory" },
+    { "id": "obs-to-policy", "from": "obs", "to": "policy", "label": "prompt", "labelAt": [805, 292] },
+    { "id": "policy-to-validate", "from": "policy", "to": "validate", "label": "tool call" },
+    { "id": "validate-to-tools", "from": "validate", "to": "tools", "label": "checked" },
+    { "id": "tools-to-emu", "from": "tools", "to": "emu", "label": "button presses", "variant": "emphasis", "fromSide": "left", "toSide": "left", "via": [[20, 372], [20, 212]] },
+    { "id": "runner-to-policy", "from": "runner", "to": "policy", "label": "planner + executor calls", "variant": "dashed", "fromSide": "bottom", "toSide": "right", "via": [[340, 130], [900, 130], [900, 372]], "labelAt": [650, 130] },
+    { "id": "runner-to-liveview", "from": "runner", "to": "liveview", "label": "step rows", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Harness", "items": ["Runner owns the loop and re-plans on stall, loop, whiteout or failure", "Strict executor: the harness refuses off-target calls", "Every step is logged as JSONL with a manifest for exact replay"] },
+    { "dot": "emerald", "title": "Model boundary", "items": ["Observation is the only input the model and the oracle see", "Fog of war: only seen tiles, visited places and read text", "Tool calls are parsed, grounded and refused with a reason"] },
+    { "dot": "violet", "title": "Simulator", "items": ["SimGame exposes the same state() format as read_state()", "Battle engine ported line by line from pret", "Synthetic worlds generate training data without FireRed states"] }
+  ]
+}
