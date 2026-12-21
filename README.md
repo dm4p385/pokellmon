@@ -53,8 +53,9 @@ Architecture diagram: `docs/design/pokellmon-architecture.html`.
 - **Decode prefill probe (2026-12-20):** adding a correct decode line raised
   live action on six stuck planner prompts: v3e2 4/80 -> 36/80, v2e2 6/80 ->
   49/80, base 9B 20/80 -> 27/80.
-- **SFT v6 mix (provisional, 2026-12-21):** v6a 4,906 rows, v6b 5,178 rows
-  (v6b adds equal-share decode-bank rows); see `docs/sft-v6-plan.md`.
+- **SFT v6 (in progress, 2026-12-21):** a decode-line ablation. v6b replies
+  start with a one-line read of what the game wants (`decode: goal=...`);
+  v6a is the same data without it. Plan: `docs/sft-v6-plan.md`.
 - **Live SFT runs (2026-12-17):** with the game primer, both SFT v3e2 and
   v2e2 reached Viridian City (C8). The remaining failure documented there is
   objective revision after a request (for example, carrying Oak's Parcel

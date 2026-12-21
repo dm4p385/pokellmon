@@ -62,6 +62,7 @@ DECISIONS = WORK / "decisions.jsonl"
 SPEND_START = WORK / "spend_start.json"
 RUN_LOG = WORK / "run.log"
 TEMP_OUT = SFT / "planner_decode_v6_names.new"
+ORIGINAL_DECORATED_ROWS = SFT / "planner_decode_v6" / "rows.jsonl"
 AIMED_RE = re.compile(r'You aimed to: "(.*?)"\. Since then:')
 
 
@@ -722,10 +723,15 @@ def write_text_report(path: Path, report: dict) -> None:
 def apply_render(prefill_rows: Path, decisions_path: Path) -> dict:
     if TEMP_OUT.exists():
         shutil.rmtree(TEMP_OUT)
+    # Use the full decorated-row input the prefill folder was rendered from:
+    # decorated rows that were dropped from the output still supply their
+    # decode lines in other rows' history (e.g. heal seed 6133 steps 10/19).
+    input_rows = (ORIGINAL_DECORATED_ROWS if ORIGINAL_DECORATED_ROWS.is_file()
+                  else prefill_rows)
     cmd = [
         sys.executable, str(SPIKE / "rerender_planner_v6_names.py"),
         "--only", "old", "--workers", "6", "--verify", "20",
-        "--old-rows", str(prefill_rows), "--old-out", str(TEMP_OUT),
+        "--old-rows", str(input_rows), "--old-out", str(TEMP_OUT),
         "--history-decorations", str(decisions_path),
     ]
     print("apply: re-rendering old folder into", TEMP_OUT, flush=True)
