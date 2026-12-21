@@ -97,6 +97,11 @@ class WorldMemory:
         # RunConfig.facts_not_verdicts (set by the runner, not saved): a
         # person is never "done"; talks are told with their step instead.
         self.facts = False
+        # NPC names the game has shown the player, per map key and label
+        # (RunConfig.npc_names; the flag is set by the runner, not saved).
+        self.npc_names: dict[tuple[int, int], dict[str, str]] = {}
+        self.npc_names_on = False
+        self.names_rendered = 0
         # Live NPC objects per map: {map key: {object id: label}}.
         self.npc_ids: dict[tuple[int, int], dict[str, str]] = {}
         # The door the player just came out of: source/dest maps and label.
@@ -540,6 +545,44 @@ class WorldMemory:
         return (self.talks.get(self.key(state), {}).get(label)
                 or {"count": 0, "last": ""})
 
+    def note_npc_name(self, key: tuple[int, int], label: str,
+                      name: str) -> None:
+        """Remember a name the game itself showed for this person."""
+        name = " ".join(str(name or "").split())
+        if not name or not label:
+            return
+        self.npc_names.setdefault(tuple(key), {})[label] = name
+
+    def npc_name(self, key: tuple[int, int], label: str) -> str:
+        return self.npc_names.get(tuple(key), {}).get(label, "")
+
+    def npc_name_for_map_name(self, map_name: str, label: str) -> str:
+        if not map_name or not label:
+            return ""
+        for key, mapdata in MAPS.items():
+            if mapdata.get("name") == map_name:
+                name = self.npc_name(key, label)
+                if name:
+                    return name
+        return ""
+
+    def render_name(self, key: tuple[int, int], label: str) -> str:
+        """The name annotation for a person on this map (counts a render)."""
+        if not self.npc_names_on:
+            return ""
+        name = self.npc_name(key, label)
+        if name:
+            self.names_rendered += 1
+        return name
+
+    def render_name_for_map_name(self, map_name: str, label: str) -> str:
+        if not self.npc_names_on:
+            return ""
+        name = self.npc_name_for_map_name(map_name, label)
+        if name:
+            self.names_rendered += 1
+        return name
+
     def label_at(self, state: dict, tile: tuple[int, int]) -> str | None:
         for item in self.points(state):
             if item.get("tile") == tile:
@@ -729,6 +772,9 @@ class WorldMemory:
                             for key, step in self.first_visit.items()},
             "talks": {self._key_text(key): values
                       for key, values in self.talks.items()},
+            **({"npc_names": {self._key_text(key): dict(values)
+                              for key, values in self.npc_names.items()}}
+               if self.npc_names_on else {}),
             "scenes": {self._key_text(key): count
                        for key, count in self.scenes.items()},
             "npc_ids": {self._key_text(key): dict(values)
@@ -802,6 +848,10 @@ class WorldMemory:
                            if value.get("step") is not None else {})}
                 for label, value in values.items()}
             for key, values in data.get("talks", {}).items()}
+        world.npc_names = {
+            cls._key_tuple(key): {label: str(name)
+                                  for label, name in values.items()}
+            for key, values in data.get("npc_names", {}).items()}
         world.scenes = {cls._key_tuple(key): int(count)
                         for key, count in data.get("scenes", {}).items()}
         world.npc_ids = {cls._key_tuple(key): dict(values)

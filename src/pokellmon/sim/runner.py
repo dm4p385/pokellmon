@@ -41,7 +41,7 @@ from ..llm import LLMPolicy
 from ..navigation import DIRS, INTERRUPTS, Navigator
 from ..oracle import rule_battle
 from ..output import ToolCall, resolve_target, validate_planner_reply
-from ..runner import Runner, RunConfig
+from ..runner import Runner, RunConfig, npc_names_enabled
 from ..state import NEW_GAME
 from .battle import Refused
 from .game import FACING_CODES, SimEpisodeEnd, SimGame, SimUnsupported
@@ -215,8 +215,8 @@ def sim_config(max_steps: int | None = 0) -> RunConfig:
     so the eval scripts' worker processes inherit it. The other harness
     switches have the same env names as the prompt-affecting spike scripts
     (``POKELLMON_FACTS_NOT_VERDICTS``, ``POKELLMON_SHOW_STATUS``,
-    ``POKELLMON_SHOW_MOVE_TYPES``, ``POKELLMON_FIELD_ITEMS``), all off by
-    default."""
+    ``POKELLMON_SHOW_MOVE_TYPES``, ``POKELLMON_FIELD_ITEMS``,
+    ``POKELLMON_NPC_NAMES``), all off by default."""
     return RunConfig(policy_name="llm", max_steps=max_steps,
                      max_model_calls=10_000, max_tokens=10**9,
                      max_seconds=10**6, store_prompts=False,
@@ -234,7 +234,8 @@ def sim_config(max_steps: int | None = 0) -> RunConfig:
                      battle_balls=os.environ.get(
                          "POKELLMON_BATTLE_BALLS") == "1",
                      show_catch_info=os.environ.get(
-                         "POKELLMON_SHOW_CATCH_INFO") == "1")
+                         "POKELLMON_SHOW_CATCH_INFO") == "1",
+                     npc_names=npc_names_enabled())
 
 
 class ScriptedExecutor(LLMPolicy):

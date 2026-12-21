@@ -175,6 +175,7 @@ class Observation:
     game_primer: bool = False  # RunConfig.game_primer
     show_catch_info: bool = False  # RunConfig.show_catch_info
     catch_info: list[str] = field(default_factory=list)
+    names_shown: int = 0  # POKELLMON_NPC_NAMES names rendered in this prompt
 
     @classmethod
     def from_state(cls, state: dict, world: WorldMemory,
@@ -301,7 +302,12 @@ class Observation:
             pos = f" ({tile[0]},{tile[1]})" if tile else ""
             status = target.get("status", "open")
             then = target.get("then") or []
-            target_line = (f"TARGET: {target.get('label', '')} · {kind}{pos} · "
+            target_label = target.get("label", "")
+            if target.get("kind") == "npc":
+                shown = world.render_name(world.key(state), target_label)
+                if shown:
+                    target_label = f"{target_label} ({shown})"
+            target_line = (f"TARGET: {target_label} · {kind}{pos} · "
                            f"{status} · done when: {target.get('done', '')}"
                            + (f" · then: {', '.join(then)}" if then else ""))
         known = [f"Visited: {', '.join(visited)}",
@@ -347,7 +353,8 @@ class Observation:
             failures=tried,
             journal=text_read,
             text_read_prompt=text_read_new,
-            clues=(journal.clue_lines() if journal is not None else []),
+            clues=(journal.clue_lines(world)
+                   if journal is not None else []),
             recent=(recent or [])[-6:],
             strategy=(plan_obj.strategy if plan_obj is not None else ""),
             enemy=enemy,

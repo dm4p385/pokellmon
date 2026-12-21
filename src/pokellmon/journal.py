@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .names import named_clue_source
+
 # Frozen instruction vocabulary. Do not add event-specific words here.
 INSTRUCTION = re.compile(
     r"\b(need|must|have to|deliver|take (this|it)|bring|can't)\b", re.IGNORECASE)
@@ -112,6 +114,7 @@ class Journal:
         text = " ".join(pages).strip()
         record = {"key": self.conversation_key,
                   "speaker": self.conversation_speaker, "text": text,
+                  "pages": list(pages),
                   "declined": declined, "new": True}
         self.finished.append(record)
         if ended_in == "menu":
@@ -143,14 +146,15 @@ class Journal:
                            "source": self.conversation_speaker,
                            "text": text, "seen": 1})
 
-    def clue_lines(self) -> list[str]:
+    def clue_lines(self, world=None) -> list[str]:
         lines = []
         for clue in self.clues:
             seen = int(clue.get("seen", 1))
             mark = f" (seen {seen}x)" if seen > 1 else ""
+            source = named_clue_source(
+                clue.get("source", "no speaker"), clue.get("map", ""), world)
             lines.append(f'{clue["id"]} [{clue.get("map", "")}] '
-                         f'{clue.get("source", "no speaker")}: '
-                         f'"{clue["text"]}"{mark}')
+                         f'{source}: "{clue["text"]}"{mark}')
         return lines
 
     @staticmethod

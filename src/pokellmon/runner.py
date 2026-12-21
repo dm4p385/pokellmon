@@ -22,6 +22,7 @@ from .checkpoints import observe_checkpoints
 from .journal import Journal
 from .maps import MAPS
 from .monitor import RunMonitor
+from .names import dialogue_name_from_pages, trainer_battle_name
 from .navigation import Navigator
 from .observation import Observation, estimate_tokens
 from .output import resolve_target
@@ -125,6 +126,11 @@ PLAN_CONTINUES = ("target done", "ended by map change")
 FAST_FRAME_EVERY = 4
 
 
+def npc_names_enabled() -> bool:
+    """The POKELLMON_NPC_NAMES env gate (off by default)."""
+    return os.environ.get("POKELLMON_NPC_NAMES") == "1"
+
+
 def _aim(line: str) -> str:
     """The forward-looking part of a planner line: what it means to do next,
     without its own claim about what the last plan achieved."""
@@ -203,6 +209,10 @@ class RunConfig:
     # Add wild/trainer, enemy HP/status, balls, party size and dex caught
     # lines to the battle prompt, plus the catch tool note. Off: old prompts.
     show_catch_info: bool = False
+    # Show names the game has already shown for a person (their own dialogue
+    # page prefix or trainer battle intro) next to their label; off: the old
+    # prompts byte for byte.
+    npc_names: bool = False
     # On: stale out-of-battle text gets B instead of A (STALE_TEXT_LIMIT).
     # Off: the old behaviour, so recorded runs replay unchanged.
     loop_guard: bool = False
@@ -322,6 +332,7 @@ class Runner:
                              hand_over=policy.is_model)
         self.nav.report_no_route = self.config.target_fixes
         self.world.facts = self.config.facts_not_verdicts
+        self.world.npc_names_on = self.config.npc_names
         policy.call_line_hint = self.config.target_fixes
         policy.field_items = self.config.field_items
         self.journal = Journal()
@@ -442,6 +453,7 @@ class Runner:
         self.emu.load_state_from(state_path)
         self.world = WorldMemory.from_dict(data["world"])
         self.world.facts = self.config.facts_not_verdicts
+        self.world.npc_names_on = self.config.npc_names
         self.nav.world = self.world
         self.journal = Journal.from_dict(data["journal"])
         self.plan = Plan.from_dict(data["plan"]) if data.get("plan") else None
@@ -762,6 +774,7 @@ class Runner:
             self.journal.conversation_speaker = self.last_speaker
         self.off_target = False
         entry = self.journal.add(before, step)
+        self._bind_battle_intro(entry, before)
         self._credit_conversations(before)
         new_entries = [{"map": entry.map, "text": entry.text}] if entry else []
         if entry:
@@ -1127,6 +1140,7 @@ class Runner:
             raise StopIteration(self.stop_reason)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
+        self.policy.planner_names_shown = planner_obs.names_shown
         self.policy.planner_trigger = primary.planner_value
         started = time.perf_counter()
         spec, idle = self._policy_call(self.policy.plan, planner_obs)
@@ -1500,11 +1514,32 @@ class Runner:
         if entry not in failed:
             failed.append(entry)
 
+    def _bind_battle_intro(self, entry, state: dict) -> None:
+        """POKELLMON_NPC_NAMES: a trainer battle intro names the person the
+        player just talked to; bind only that person's own entry."""
+        if not (self.config.npc_names and entry is not None
+                and entry.source == "battle"
+                and self.last_speaker.startswith("person ")):
+            return
+        name = trainer_battle_name(entry.text)
+        if name:
+            self.world.note_npc_name(
+                self.world.key(state), self.last_speaker.split(" ", 1)[1], name)
+
     def _credit_conversations(self, state: dict) -> None:
         """Credit each finished conversation to the person or sign that
         opened it, with its whole text."""
         for conversation in self.journal.finished:
             kind, _, label = conversation["speaker"].partition(" ")
+            if kind == "person" and label and self.config.npc_names:
+                name = dialogue_name_from_pages(
+                    conversation.get("pages")
+                    or [conversation.get("text", "")])
+                if name:
+                    key = (tuple(conversation["key"])
+                           if conversation.get("key") else
+                           self.world.key(state))
+                    self.world.note_npc_name(key, label, name)
             if (kind not in ("person", "sign") and conversation.get("new")
                     and conversation["key"]):
                 self.world.note_scene(tuple(conversation["key"]))
@@ -1986,6 +2021,7 @@ class Runner:
         return f"Last {len(window)} calls: {len(tiles)} tiles, {new} new tiles"
 
     def _observation(self, state: dict) -> Observation:
+        self.world.names_rendered = 0
         obs = Observation.from_state(
             state, self.world, self.journal, self.step,
             recent=list(self.history), failures=self.failures,
@@ -2000,13 +2036,15 @@ class Runner:
             objective_clue=(self.objective.clue_id
                             if self.objective is not None else ""),
             intent=self.target.intent if self.target is not None else "",
-            history=self.target_history.lines(),
+            history=self.target_history.lines(self.world),
             loop_line=self._loop_line(),
             show_status=self.config.show_status,
             field_items=self.config.field_items,
             show_move_types=self.config.show_move_types,
             game_primer=self.config.game_primer,
             show_catch_info=self.config.show_catch_info)
+        obs.names_shown = (self.world.names_rendered
+                           if self.config.npc_names else 0)
         if self.config.harness_walks and obs.situation == "free":
             obs.tools = []
         if obs.situation == "intro_menu":
@@ -2292,10 +2330,12 @@ class Runner:
                              "history": TARGET_HISTORY},
             "harness_walks": self.config.harness_walks,
             "target_fixes": self.config.target_fixes,
-            "switches": {name: getattr(self.config, name) for name in (
-                "facts_not_verdicts", "show_status", "field_items",
-                "show_move_types", "game_primer", "loop_guard",
-                "battle_balls", "show_catch_info")},
+            "switches": {
+                **{name: getattr(self.config, name) for name in (
+                    "facts_not_verdicts", "show_status", "field_items",
+                    "show_move_types", "game_primer", "loop_guard",
+                    "battle_balls", "show_catch_info")},
+                **({"npc_names": True} if self.config.npc_names else {})},
             "tools": {label: ([] if label == "free"
                               and self.config.harness_walks else list(names))
                       for label, names in TOOL_SETS.items()},

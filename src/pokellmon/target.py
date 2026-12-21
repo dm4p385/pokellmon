@@ -127,7 +127,7 @@ class TargetHistory:
         })
         self.entries = self.entries[-TARGET_HISTORY:]
 
-    def lines(self) -> list[str]:
+    def lines(self, world=None) -> list[str]:
         out = []
         for item in self.entries:
             if item.get("kind") == "region" or (
@@ -148,7 +148,12 @@ class TargetHistory:
                 verb = {"npc": "talked to", "sign": "read"}.get(
                     item.get("kind"), "reached")
                 outcome = f"{verb} at step {item['step']}"
-            out.append(f"{item['label']}@{item['map']} · {outcome} "
+            label = item["label"]
+            if world is not None and item.get("kind") == "npc":
+                name = world.render_name_for_map_name(item["map"], label)
+                if name:
+                    label = f"{label} ({name})"
+            out.append(f"{label}@{item['map']} · {outcome} "
                        f"· {item['calls']} calls")
         return out
 
@@ -263,12 +268,17 @@ def checklist_lines(state: dict, world) -> list[str]:
         pos = f"({tile[0]},{tile[1]})" if tile else ""
         if kind == "npc":
             text = f"N{label[1:]}  {item.get('looks', 'person')}   {pos}"
+            shown_name = world.render_name(key, label)
+            if shown_name:
+                text += f"  {shown_name}"
             info = world.talk_info(state, label)
             if info["count"]:
                 last = info["last"][:60]
                 speaker = info.get("speaker") or ""
-                if speaker:
+                if speaker and not shown_name:
                     text += f"   {speaker} ·"
+                elif shown_name:
+                    text += " ·"
                 text += f' talked {info["count"]}x · last: "{last}"'
                 # A new scene since the last talk makes the old reply stale
                 # (sft_v3e2_primer1 step 207: the balls before Oak's scene).
