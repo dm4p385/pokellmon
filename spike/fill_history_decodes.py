@@ -769,6 +769,10 @@ def apply_render(prefill_rows: Path, decisions_path: Path) -> dict:
     # Regenerate the audit sample in the new folder.
     new_kept = rr.read_jsonl(NEW / "rows.jsonl")
     rr.write_audit_sample(new_rows, new_kept, TEMP_OUT)
+    # Only now replace the old folder (the prefill copy is the backup).
+    if OLD.exists():
+        shutil.rmtree(OLD)
+    os.replace(TEMP_OUT, OLD)
     info = {
         "replaced": True,
         "rows_kept_v6a": report["rows_kept_v6a"],

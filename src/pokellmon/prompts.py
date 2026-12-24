@@ -209,9 +209,22 @@ FACTS_WORDING = {
 }
 
 
+# Only with RunConfig.travel: a visited place can be a target.
+TRAVEL_WORDING = {
+    "another map is reached through the door or edge that leads to it.":
+        "a map you have not been to is reached through the door or edge that "
+        "leads to it. A label can also be the full name of a place under "
+        'PLACES YOU CAN TRAVEL TO, for example set_target("<place>"): you '
+        "walk there by the way you know. If a battle or someone's words stop "
+        "you on the way, you are asked again and can name the place again.",
+    "an edge when crossed,": "an edge when crossed, a place when you arrive,",
+}
+
+
 def planner_system(facts: bool = False, show_status: bool = False,
                    field_items: bool = False,
-                   game_primer: bool = False) -> list[str]:
+                   game_primer: bool = False,
+                   travel: bool = False) -> list[str]:
     """facts (RunConfig.facts_not_verdicts): no person is marked done, so the
     rule against re-targeting done points is left out and the "not yet done"
     wording is replaced by what was actually done (read, talked to).
@@ -223,6 +236,9 @@ def planner_system(facts: bool = False, show_status: bool = False,
     on choosing targets.
     """
     lines = list(PLANNER_SYSTEM)
+    if travel:
+        for old, new in TRAVEL_WORDING.items():
+            lines = [line.replace(old, new) for line in lines]
     if facts:
         lines = [line.replace(DONE_RULE, "") for line in lines]
         for old, new in FACTS_WORDING.items():

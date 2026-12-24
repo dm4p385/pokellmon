@@ -196,7 +196,7 @@ exec python3 -m vllm.entrypoints.openai.api_server \\
     --model $MODEL --served-model-name $MODEL \\
     --host 127.0.0.1 --port 8000 \\
     --api-key "\$API_KEY" --dtype bfloat16 \\
-    --max-model-len 8192 --gpu-memory-utilization 0.90 \\
+    --max-model-len ${MAX_MODEL_LEN:-8192} --gpu-memory-utilization 0.90 \\
     --tensor-parallel-size 1 --max-num-seqs 64 \\
     --enable-lora --max-loras $N_LORAS --max-lora-rank 16 \\
     --lora-modules $LORA_MODULES \\
@@ -207,7 +207,7 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "[dry] $REMOTE_DIR/start_vllm.sh would run:"
     echo "  python3 -m vllm.entrypoints.openai.api_server --model $MODEL --served-model-name $MODEL \\"
     echo "      --host 127.0.0.1 --port 8000 --api-key <from pilot_api_key> --dtype bfloat16 \\"
-    echo "      --max-model-len 8192 --gpu-memory-utilization 0.90 --tensor-parallel-size 1 --max-num-seqs 64 \\"
+    echo "      --max-model-len ${MAX_MODEL_LEN:-8192} --gpu-memory-utilization 0.90 --tensor-parallel-size 1 --max-num-seqs 64 \\"
     echo "      --enable-lora --max-loras $N_LORAS --max-lora-rank 16 \\"
     echo "      --lora-modules $LORA_MODULES \\"
     echo "      --limit-mm-per-prompt '{\"image\": 0, \"video\": 0}'"

@@ -24,6 +24,7 @@ from .prompts import (CATCH_HELP, GAME_GOAL, GOAL, MAX_PLAN_STEPS, MAX_SUBGOALS,
                       executor_system, planner_system, signature)
 from .target import KIND_WORDS, checklist_lines, unchecked_labels
 from .world import WorldMemory
+from . import loop
 
 CAPS = {
     "system": 540,
@@ -32,14 +33,19 @@ CAPS = {
     "thread": 700,  # six planner turns with what came of each
     "situation": 360,
     "local_map": 500,
-    "points": 320,
+    "points": 640,  # a full lab: nine quoted people, then its doors
     "history": 160,
-    "known": 400,
+    "known": 600,
+    "walked": 500,
     "journal": 300,
     "clues": 600,
     "recent": 250,
 }
 TOTAL_CAP = sum(CAPS.values())
+TRAVEL_CAP = 400  # the extra block of RunConfig.travel
+# RunConfig.own_plan: room to reason over what was read and where it was.
+OWN_PLAN_CAPS = {"plan": 450, "thread": 900, "points": 900, "known": 800,
+                 "walked": 800, "journal": 900, "clues": 900}
 
 TOOLS = TOOL_SETS
 WALK_TO = re.compile(r"^walk_to\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)")
@@ -76,7 +82,8 @@ def status_token(mon: dict) -> str:
 
 
 def _caps(show_status: bool, field_items: bool = False,
-          show_catch_info: bool = False) -> dict[str, int]:
+          show_catch_info: bool = False,
+          travel: bool = False) -> dict[str, int]:
     """The block caps; the status key and the use_item line need room in the
     system block."""
     caps = dict(CAPS)
@@ -87,6 +94,8 @@ def _caps(show_status: bool, field_items: bool = False,
     if show_catch_info:
         caps["system"] += estimate_tokens(CATCH_HELP)
         caps["situation"] += 80
+    if travel:
+        caps["travel"] = TRAVEL_CAP
     return caps
 
 
@@ -175,6 +184,15 @@ class Observation:
     game_primer: bool = False  # RunConfig.game_primer
     show_catch_info: bool = False  # RunConfig.show_catch_info
     catch_info: list[str] = field(default_factory=list)
+    walked: list[str] = field(default_factory=list)  # RunConfig.travel_memory
+    # RunConfig.travel: visited places that can be walked to, nearest first;
+    # None when the switch is off.
+    travel: list[str] | None = None
+    # RunConfig.own_plan: the model's plan lines, when they were written, and
+    # whether this is a thinking turn; None when the switch is off.
+    own_plan: list[str] | None = None
+    own_plan_written: str = ""
+    think: bool = False
     names_shown: int = 0  # POKELLMON_NPC_NAMES names rendered in this prompt
 
     @classmethod
@@ -197,7 +215,9 @@ class Observation:
                    field_items: bool = False,
                    show_move_types: bool = False,
                    game_primer: bool = False,
-                   show_catch_info: bool = False) -> "Observation":
+                   show_catch_info: bool = False,
+                   travel_memory: bool = False,
+                   travel: list[str] | None = None) -> "Observation":
         situation = state["situation"]
         # The party screen's tools are for the in-battle screen; the field
         # party menu (opened from the start menu) keeps none.
@@ -358,7 +378,8 @@ class Observation:
             recent=(recent or [])[-6:],
             strategy=(plan_obj.strategy if plan_obj is not None else ""),
             enemy=enemy,
-            caps=_caps(show_status, field_items, show_catch_info),
+            caps=_caps(show_status, field_items, show_catch_info,
+                       travel is not None),
             plan_obj=plan_obj,
             facts=world.facts,
             show_status=show_status,
@@ -366,6 +387,8 @@ class Observation:
             game_primer=game_primer,
             show_catch_info=show_catch_info,
             catch_info=catch_info,
+            walked=world.walked_lines(state) if travel_memory else [],
+            travel=travel,
         )
 
     def _goal_lines(self) -> list[str]:
@@ -431,8 +454,17 @@ class Observation:
     def _render(self, blocks: list[tuple[str, list[str]]]) -> "Rendered":
         rendered = []
         block_tokens = {}
+        dropped = {}
+        total_cap = TOTAL_CAP + self.caps.get("travel", 0)
+        if self.own_plan is not None:
+            total_cap = sum(self.caps.values())
         for name, lines in blocks:
-            if name in ("recent", "clues", "thread"):
+            if name == "system":
+                # Fixed instructions, never cut: a cap here once dropped the
+                # last rules (use_item) from every prompt with the primer.
+                text = "\n".join(lines)
+                total_cap += max(0, estimate_tokens(text) - CAPS["system"])
+            elif name in ("recent", "clues", "thread", "history"):
                 # Keep the newest lines: a capped clue list must not hide the
                 # clue just heard, nor a capped thread the last plan.
                 text = _fit_tail(lines[1:], self.caps.get(name, 10000))
@@ -441,14 +473,19 @@ class Observation:
                 text = _fit(lines, self.caps.get(name, 10000))
             block_tokens[name] = estimate_tokens(text) if text else 0
             rendered.append(text)
+            lost = len("\n".join(lines)) - len(text)
+            if lost > 0:
+                dropped[name] = lost
         text = "\n\n".join(rendered)
         # If separators push the total over, drop the lowest-priority block.
-        while estimate_tokens(text) > TOTAL_CAP and len(rendered) > 1:
+        while estimate_tokens(text) > total_cap and len(rendered) > 1:
+            name = blocks[len(rendered) - 1][0]
+            dropped[name] = len("\n".join(blocks[len(rendered) - 1][1]))
             rendered.pop()
             text = "\n\n".join(rendered)
         return Rendered(text=text, block_tokens=block_tokens,
                         total_tokens=estimate_tokens(text),
-                        prompt_version=self.prompt_version)
+                        prompt_version=self.prompt_version, dropped=dropped)
 
     def _loop_hint(self) -> str:
         """One line when the recent window repeats two walk_to targets."""
@@ -505,9 +542,12 @@ class Observation:
     def render_planner(self, trigger: str = "start") -> "Rendered":
         if trigger not in PLANNER_TRIGGERS:
             raise ValueError(f"unknown planner trigger {trigger!r}")
+        if self.own_plan is not None:
+            return self._render_own_plan(trigger)
         blocks = [
             ("system", planner_system(self.facts, self.show_status,
-                                      self.field_items, self.game_primer)),
+                                      self.field_items, self.game_primer,
+                                      self.travel is not None)),
             ("goal", self._goal_lines()),
             ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),
             ("thread", ["== YOUR LAST PLANS ==",
@@ -519,11 +559,42 @@ class Observation:
             ("history", ["== TARGET HISTORY ==",
                          *(self.history or ["- none yet"])]),
             ("known", ["== KNOWN ==", *self.known]),
+            *([("walked", ["== WAYS YOU HAVE WALKED ==", *self.walked])]
+              if self.walked else []),
+            *([("travel", ["== PLACES YOU CAN TRAVEL TO ==",
+                           *(f"- {name}" for name in self.travel)])]
+              if self.travel else []),
             ("journal", ["== TEXT READ ==", *self.text_read_prompt]),
             ("clues", ["== CLUES ==", *self.clues]),
             ("recent", self._recent_lines(False)),
         ]
         return self._render(blocks)
+
+    def _render_own_plan(self, trigger: str) -> "Rendered":
+        """The one page of RunConfig.own_plan; the turn's own instruction
+        comes last."""
+        self.caps = {**self.caps, **OWN_PLAN_CAPS}
+        return self._render([
+            ("system", loop.system(self.field_items, [STATUS_HELP]
+                                   if self.show_status else [])),
+            ("goal", ["== GOAL ==", GAME_GOAL]),
+            ("plan", loop.plan_block(self.own_plan, self.own_plan_written)),
+            ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),
+            ("thread", ["== YOUR LAST PLANS ==",
+                        *(self.thread or ["- none yet"])]),
+            ("situation", self._situation_lines(trigger=trigger)),
+            ("local_map", self.local_map.splitlines()),
+            ("points", ["== CHECKLIST ==", *self.checklist]),
+            ("known", ["== KNOWN ==", *self.known]),
+            ("walked", ["== WAYS YOU HAVE WALKED ==",
+                        *(self.walked or ["- none yet"])]),
+            ("travel", ["== PLACES YOU CAN TRAVEL TO ==",
+                        *(f"- {name}" for name in self.travel or ["none yet"])]),
+            ("journal", ["== TEXT READ ==", *self.text_read_prompt]),
+            ("clues", ["== CLUES ==", *self.clues]),
+            ("turn", ["== THIS TURN ==",
+                      loop.THINK_TURN if self.think else loop.QUICK_TURN]),
+        ])
 
 
 @dataclass
@@ -532,3 +603,5 @@ class Rendered:
     block_tokens: dict[str, int]
     total_tokens: int
     prompt_version: str
+    # Characters each block lost to its cap, by block name.
+    dropped: dict[str, int] = field(default_factory=dict)

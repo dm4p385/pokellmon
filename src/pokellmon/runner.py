@@ -33,7 +33,9 @@ from .policy import Policy
 from .progress import progress_events
 from .prompts import PROMPT_VERSION, TOOL_SETS
 from .state import (NEW_GAME, intro_menu, read_naming, read_state)
+from . import loop
 from .tools import Tools
+from .travel import trips
 from .triggers import (LOOP_TILES, LOOP_WINDOW, TALK_REPEAT, StallGuard,
                        Trigger, action_signature, choose_primary, failed_twice,
                        loop_trigger, party_wiped, progress_triggers,
@@ -213,6 +215,34 @@ class RunConfig:
     # page prefix or trainer battle intro) next to their label; off: the old
     # prompts byte for byte.
     npc_names: bool = False
+    # facts_not_verdicts: the party gaining a POKeMON lifts earlier target
+    # failures on that map, like a battle or a new scene (sft_v6b_primer1: D2
+    # failed twice while Oak's script held the player, the starter came from
+    # a ball talk, and D2 stayed refused). Off: the old runs byte for byte.
+    lift_on_party: bool = False
+    # The planner prompt lists the map joins the player has walked, so a map
+    # further back than the five-change Trail can still be found again
+    # (live1222: nobody could see the way back to an earlier town).
+    # Off: the old prompts byte for byte.
+    travel_memory: bool = False
+    # A visited place can be a target: the harness walks the way the player
+    # knows, one door or edge per step without a model call, and asks the
+    # planner again when a battle or a text stops the trip. The planner prompt
+    # lists those places (and the walked joins, as travel_memory does).
+    # Off: the old prompts and refusals byte for byte.
+    travel: bool = False
+    # One player with its own written plan (loop.py): code walks to every
+    # target (the model gets no walking tools), any seen tile can be a target,
+    # a battle on the way hands the turn back, and turns with real news are
+    # thinking turns. Use with ``travel``. Off: nothing changes.
+    own_plan: bool = False
+    # Save game and harness memory to this stem every autosave_steps steps,
+    # so a stopped run can go on (Runner.load_memory).
+    autosave: str = ""
+    autosave_steps: int = 50
+    # A finished talk ends its target before the model is asked again, and
+    # talk_to follows a person who walked away (live-run audit, 2026-12-22).
+    talk_fixes: bool = False
     # On: stale out-of-battle text gets B instead of A (STALE_TEXT_LIMIT).
     # Off: the old behaviour, so recorded runs replay unchanged.
     loop_guard: bool = False
@@ -329,7 +359,8 @@ class Runner:
         self.world = WorldMemory()
         self.nav = Navigator(emu, self.world,
                              enforce_seen=policy.is_model,
-                             hand_over=policy.is_model)
+                             hand_over=policy.is_model,
+                             follow_people=self.config.talk_fixes)
         self.nav.report_no_route = self.config.target_fixes
         self.world.facts = self.config.facts_not_verdicts
         self.world.npc_names_on = self.config.npc_names
@@ -407,6 +438,8 @@ class Runner:
         self.new_text_pending = False
         self.targets_since_progress = 0
         self.done_places: set[str] = set()
+        self._start_trip()
+        self._reset_own_plan()
         self.last_speaker = "no speaker"
         self.started = False
         self.off_target = False
@@ -478,6 +511,9 @@ class Runner:
         self.notes = list(data.get("notes", []))
         self.thread = list(data.get("thread", []))
         self.plan_queue = list(data.get("plan_queue", []))
+        self.own_plan = list(data.get("own_plan", []))
+        self.own_plan_written = data.get("own_plan_written", "")
+        self.saved_step = int(data.get("step", 0))
         self.targets_since_progress = int(data.get("targets_since_progress", 0))
         self.target_history = TargetHistory.from_dict(
             data.get("target_history"))
@@ -554,6 +590,9 @@ class Runner:
             "notes": list(self.notes),
             "thread": list(self.thread),
             "plan_queue": list(self.plan_queue),
+            **({"own_plan": self.own_plan,
+                "own_plan_written": self.own_plan_written}
+               if self.own_plan else {}),
             "targets_since_progress": self.targets_since_progress,
             "target_history": self.target_history.to_dict(),
             "target_failures": self.target_failures.to_dict(),
@@ -605,6 +644,8 @@ class Runner:
         self.pending_planner = None
         self.plan = self.initial_plan
         self.target = None
+        self._start_trip()
+        self._reset_own_plan()
         self.started = False
         self.checkpoint_hit = set()
         self.recent_calls = []
@@ -657,6 +698,7 @@ class Runner:
         try:
             while not self._should_stop():
                 self._step_once()
+                self._autosave()
         except StopIteration:
             self.stop_reason = self.stop_reason or "policy exhausted"
         except Exception as exc:  # keep the evidence and stop cleanly
@@ -670,6 +712,20 @@ class Runner:
                 self.live.set_status(state="finished",
                                      summary=self.summary())
         return self.summary()
+
+    def _autosave(self) -> None:
+        if (not self.config.autosave
+                or self.step - self.saved_step < self.config.autosave_steps
+                or read_state(self.emu)["situation"] != "free"):
+            return
+        self.saved_step = self.step
+        stem = Path(self.config.autosave)
+        # Written beside the last one and swapped in, so a kill while saving
+        # never leaves a state and a memory from different steps.
+        self.save_memory(stem.with_name(stem.name + "_new"))
+        for suffix in (".state", ".json"):
+            stem.with_name(stem.name + "_new" + suffix).replace(
+                stem.with_name(stem.name + suffix))
 
     def _should_stop(self) -> bool:
         if self.config.max_stale_steps is not None and \
@@ -787,11 +843,25 @@ class Runner:
         if self.config.target_fixes:
             self._visit_failures(before)
         target = self.target
+        if (target is not None and self.trip_stopped
+                and before["situation"] == "free"):
+            # What stopped the trip is over: the planner says what comes next.
+            self.pending_triggers.append(self._finish_target(
+                f"ended: {self.trip_stopped}", before,
+                Trigger("no target", f"{target.label} stopped: "
+                        f"{self.trip_stopped}", "no target",
+                        {"label": target.label})))
+            self.pending_trigger_step = self.pending_trigger_step or step
+            target = None
         if (self.config.target_fixes and target is not None
                 and (target.kind == "region"
                      and target_done(target, before, self.world)
                      or target.kind == "npc" and self._talked_and_gone(
-                         target, before))):
+                         target, before)
+                     or self.config.talk_fixes and target.exec_calls
+                     and target.kind in ("npc", "sign")
+                     and before["situation"] == "free"
+                     and target_done(target, before, self.world))):
             # The area's last unseen tiles came into view on the last step,
             # after its done check ran on the old seen tiles (or the person
             # left as the talk ended): finish it now, before the executor is
@@ -919,6 +989,7 @@ class Runner:
                 result = self.tools.advance()
             latency = time.perf_counter() - started
             after = read_state(self.emu)
+            self._lift_on_party_change(before, after)
             progress = progress_events(
                 before, after, new_entries=new_entries,
                 visited_before=visited_before,
@@ -943,7 +1014,8 @@ class Runner:
         if not self._budget_left():
             raise StopIteration
         if (situation == "free" and self.policy.is_model
-                and self.config.harness_walks):
+                and (self.config.harness_walks or self.config.own_plan
+                     or self._travelling())):
             started = time.perf_counter()
             if self.target is None:
                 if not self.pending_triggers:
@@ -966,8 +1038,22 @@ class Runner:
             if (after["map_group"], after["map_num"]) != \
                     (before["map_group"], before["map_num"]):
                 after = settle_after_warp(self.emu, self.config.warp_settle)
-            target_trigger = self._advance_target(
-                before, after, self._target_call(call_text), result)
+            walked = self._target_call(call_text)
+            # A trip handles a text on the way itself (_advance_trip).
+            if self.config.facts_not_verdicts and not self._travelling():
+                result = blocked_walk_result(
+                    walked, result, self.world.points(before),
+                    (after["map_group"], after["map_num"])
+                    == (before["map_group"], before["map_num"]))
+            # A conversation belongs to the walk that opened it, as it does
+            # for a call the model made.
+            self.last_speaker = speaker_for(walked, result,
+                                            self.world.points(before), after)
+            self._lift_on_party_change(before, after)
+            target_trigger = self._advance_target(before, after, walked,
+                                                  result)
+            if self.config.own_plan:
+                self._note_walk(before, after, call_text, result)
             progress = progress_events(before, after, new_entries=[],
                                        visited_before=visited_before,
                                        visited_after=set(self.world.visited))
@@ -975,8 +1061,9 @@ class Runner:
             if result.startswith("error:"):
                 self.counters.harness_exec_errors += 1
             self._detect_triggers(step, before, after, progress, [],
-                                  self._target_call(call_text), result,
-                                  True, target_trigger=target_trigger)
+                                  walked, result,
+                                  not self.config.own_plan,
+                                  target_trigger=target_trigger)
             self._record(step, frame, situation, True, call_text, result,
                          time.perf_counter() - started, 0, rendered, "",
                          progress, planner_called=planner_called,
@@ -1068,6 +1155,7 @@ class Runner:
             if event["type"] == "battle_result":
                 self._lift_failures_after_event(
                     (after["map_group"], after["map_num"]), "a battle")
+        self._lift_on_party_change(before, after)
         self._detect_triggers(step, before, after, progress, newly,
                               call, result, False, drift=drift,
                               target_trigger=target_trigger)
@@ -1138,6 +1226,9 @@ class Runner:
             # never end (E6 oaks_lab_masked_off97: 24 of 40 decisions).
             self.stop_reason = "no targets left"
             raise StopIteration(self.stop_reason)
+        if self.config.own_plan:
+            planner_obs.think = self.policy.think = self._thinks(primary)
+            self.policy.own_plan = True
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
         self.policy.planner_names_shown = planner_obs.names_shown
@@ -1202,6 +1293,13 @@ class Runner:
                                    in entry else entry + mark
                                    for entry in self.failures[name]]
 
+    def _lift_on_party_change(self, before: dict, after: dict) -> None:
+        """lift_on_party: a new POKeMON in the party is a game change."""
+        if (self.config.lift_on_party
+                and len(after.get("party") or []) > len(before.get("party") or [])):
+            self._lift_failures_after_event(
+                (after["map_group"], after["map_num"]), "a new POKéMON")
+
     def _lift_route_failures(self, key) -> None:
         """Undo the failures on map ``key`` that only said no route."""
         counts = self.target_failures.counts
@@ -1224,8 +1322,10 @@ class Runner:
         refused = (set(self.policy.failed_targets)
                    | set(self.policy.done_labels)
                    | set(self.policy.exhausted_targets))
-        return any(item["kind"] != "edge" and item["label"] not in refused
-                   for item in obs.point_items or [])
+        return (any(item["kind"] != "edge" and item["label"] not in refused
+                    for item in obs.point_items or [])
+                or any(name not in refused
+                       for name in self.policy.travel_places or ()))
 
     def _refusal_context(self, state: dict) -> None:
         """Set what the planner may not target now on the policy."""
@@ -1272,10 +1372,25 @@ class Runner:
         self.policy.done_labels = (done if self.config.refuse_done_targets
                                    else {})
         self.policy.done_places = set(self.done_places)
+        self.policy.travel_places = self._travel_places(state)
+        # world.points() above has just measured what can be walked to.
+        self.policy.walk_tiles = (set(self.world.reach)
+                                  if self.config.own_plan else None)
 
     def _planner_reply(self, step: int, state: dict, key, spec, idle: int,
                        latency: float, rendered, primary: Trigger,
                        reasons: list[str], trigger_step: int | None):
+        if self.config.own_plan:
+            quick = getattr(self.policy, "turn", "") == "quick"
+            self.quick_turns = self.quick_turns + 1 if quick else 0
+            self.reply_refused = spec is None
+            goals = getattr(self.policy, "plan_lines", [])
+            if goals:
+                self.own_plan = goals
+                self.own_plan_written = f"step {step}, {state['map_name']}"
+                # The first goal is the why the executor pages show.
+                self._adopt_objective({"text": goals[0]}, state,
+                                      primary.planner_value)
         if spec is None:
             # A rejected reply is still a model call: count it, log it on this
             # step's row, and ask again next step.
@@ -1386,7 +1501,108 @@ class Runner:
             self.pending_trigger_step = step
         else:
             self.target = target
+            self._start_trip()
         return target
+
+    # -- the player's own plan (RunConfig.own_plan) ------------------------
+
+    def _reset_own_plan(self) -> None:
+        self.own_plan: list[str] = []
+        self.own_plan_written = ""
+        self.quick_turns = 0  # planner turns since the last thinking turn
+        self.reply_refused = False
+        self.saved_step = 0
+
+    def _thinks(self, primary: Trigger) -> bool:
+        """A thinking turn: real news, no plan yet, a refused reply, or the
+        plan has not had a look for a while."""
+        return (primary.planner_value in loop.THINK_TRIGGERS
+                or not self.own_plan or self.reply_refused
+                or self.quick_turns >= loop.THINK_EVERY)
+
+    def _note_walk(self, before: dict, after: dict, call_text: str,
+                   result: str) -> None:
+        """What the planner page shows of a walk the code made, as it does
+        for a call the model made."""
+        self.history = [*self.history, f"{call_text} -> {result}"][-6:]
+        if result.startswith("error:"):
+            failed = self.failures.setdefault(before["map_name"], [])
+            if call_text not in failed:
+                failed.append(call_text)
+        if (self.target is not None and not self._travelling()
+                and result.startswith("ok: stopped at")
+                and after["in_battle"]):
+            self.trip_stopped = f"a battle started, in {after['map_name']}"
+
+    # -- travel to a visited place (RunConfig.travel) ----------------------
+
+    def _start_trip(self) -> None:
+        # (map key, label) pairs that failed on this trip, the last error, and
+        # what stopped it (a battle or a text) once something has.
+        self.trip_avoid: set[tuple[tuple[int, int], str]] = set()
+        self.trip_error = ""
+        self.trip_stopped = ""
+
+    def _travelling(self) -> bool:
+        return (self.config.travel and self.target is not None
+                and self.target.kind == "place"
+                and self.target.state == "open")
+
+    def _travel_places(self, state: dict) -> list[str] | None:
+        """Visited places that can be walked to from here, nearest first."""
+        if not self.config.travel:
+            return None
+        return [MAPS[key]["name"] for key in trips(self.world, state)]
+
+    def _travel_leg(self, before: dict) -> tuple[str, str]:
+        """Go through the next door or edge on the known way to the target."""
+        target = self.target
+        path = next((path for key, path in trips(
+            self.world, before, self.trip_avoid).items()
+            if MAPS[key]["name"] == target.place), None)
+        if path is None:
+            why = f"; {self.trip_error}" if self.trip_error else ""
+            return (f'go_to("{target.label}")',
+                    f"error: no known way left to {target.label}{why}")
+        label = path[0][1]
+        return f'go_to("{label}")', self.nav.go_to(label)
+
+    def _advance_trip(self, before: dict, after: dict, call,
+                      result: str) -> Trigger | None:
+        """Update a trip after one leg, or after a call made while something
+        had stopped it."""
+        target = self.target
+        done = {"label": target.label}
+        source = (before["map_group"], before["map_num"])
+        here = (after["map_group"], after["map_num"])
+        leg = (before["situation"] == "free" and call is not None
+               and call.name == "go_to")
+        if leg and here != source:
+            self.world.set_arrival(before, after, str(call.args[0]), self.step)
+            # Failures belong to the map the trip has got to.
+            target.map_key = here
+        if target_done(target, after, self.world):
+            return self._finish_target(
+                "done", after, Trigger("target done",
+                                       f"target done: {target.label}",
+                                       "target done", done))
+        if not leg:
+            return None
+        if result.startswith("ok: stopped at"):
+            what = result.split("; ", 1)[-1].split(" (situation")[0]
+            self.trip_stopped = f"{what} on the way, in {after['map_name']}"
+            return None
+        if here != source:
+            return None
+        if result.startswith("error: no known way left"):
+            return self._finish_target(
+                f"blocked: {result.removeprefix('error: ')[:120]}", after,
+                Trigger("target_blocked", f"target blocked: {target.label}",
+                        "target_blocked", {**done, "reason": result[:120]}))
+        # This door or edge did not work: look for another known way.
+        self.trip_error = result.removeprefix("error: ")[:80]
+        self.trip_avoid.add((source, str(call.args[0])))
+        return None
 
     def _next_plan_step(self, step: int, state: dict) -> bool:
         """Take the plan's next label on this map, without a planner call.
@@ -1402,7 +1618,9 @@ class Runner:
             failed=self.policy.failed_targets,
             done=self.policy.done_labels,
             exhausted=self.policy.exhausted_targets,
-            current_map=state["map_name"], done_places=set(self.done_places))
+            current_map=state["map_name"], done_places=set(self.done_places),
+            travel=self.policy.travel_places,
+            tiles=self.policy.walk_tiles)
         if error is not None:
             dropped = " and the rest" if self.plan_queue else ""
             self._thread_event(f"next step {label}{dropped} dropped: "
@@ -1565,11 +1783,14 @@ class Runner:
         return {
             "prompt": rendered.text,
             "tokens": rendered.total_tokens,
+            "dropped": rendered.dropped,
             "tokens_in": int(getattr(self.policy, "last_tokens_in", 0) or 0)
             or rendered.total_tokens,
             "tokens_out": int(getattr(self.policy, "last_tokens_out", 0) or 0),
             "latency_ms": round(latency * 1000, 3),
             "raw": getattr(self.policy, "last_raw", ""),
+            "thought": getattr(self.policy, "thought", ""),
+            "turn": getattr(self.policy, "turn", ""),
             "rejected": getattr(self.policy, "rejected", ""),
             "repaired": bool(getattr(self.policy, "last_repaired", False)),
             "first_raw": getattr(self.policy, "first_raw", ""),
@@ -1657,6 +1878,13 @@ class Runner:
     def _execute_target(self, before: dict) -> tuple[str, str]:
         target = self.target
         label = target.label
+        if self._travelling():
+            return self._travel_leg(before)
+        if target.kind == "tile":
+            x, y = target.tile
+            return f"walk_to({x}, {y})", self.nav.walk_to(x, y)
+        if target.kind == "region" and self.config.own_plan:
+            return f'go_to("{label}")', self.nav.go_to(label)
         if target.kind in ("npc", "sign"):
             text = f'talk_to("{label}")'
             return text, self.nav.talk_to(label)
@@ -1685,6 +1913,8 @@ class Runner:
             target.exec_calls += 1
             if not self.off_target:
                 target.attempts += 1
+        if self._travelling() and target.calls < target.expired_after:
+            return self._advance_trip(before, after, call, result)
         if (target.kind == "npc" and target.object_id
                 and self.world.npc_object(key, target.object_id) is None):
             if (self.config.target_fixes
@@ -1820,7 +2050,9 @@ class Runner:
                 Trigger("ended by map change",
                         f"target ended by map change: {target.label}",
                         "ended by map change", {"label": target.label}))
-        if target_done(target, after, self.world):
+        if (target_done(target, after, self.world)
+                or target.kind == "tile"
+                and (after["x"], after["y"]) == tuple(target.tile)):
             return self._finish_target(
                 "done", after,
                 Trigger("target done", f"target done: {target.label}",
@@ -1890,7 +2122,8 @@ class Runner:
                         "x": before["x"], "y": before["y"],
                         "overworld": before["situation"] == "free",
                         "talk": talk}
-            if self.config.battle_stall or not before["in_battle"]:
+            if (self.config.battle_stall and not self.config.own_plan
+                    or not before["in_battle"]):
                 self.decision_history.append(decision)
                 self.decision_history = self.decision_history[-12:]
             self.loop_history.append({
@@ -2042,10 +2275,16 @@ class Runner:
             field_items=self.config.field_items,
             show_move_types=self.config.show_move_types,
             game_primer=self.config.game_primer,
-            show_catch_info=self.config.show_catch_info)
+            show_catch_info=self.config.show_catch_info,
+            travel_memory=self.config.travel_memory or self.config.travel,
+            travel=self._travel_places(state))
+        if self.config.own_plan:
+            obs.own_plan = list(self.own_plan)
+            obs.own_plan_written = self.own_plan_written
         obs.names_shown = (self.world.names_rendered
                            if self.config.npc_names else 0)
-        if self.config.harness_walks and obs.situation == "free":
+        if ((self.config.harness_walks or self.config.own_plan)
+                and obs.situation == "free"):
             obs.tools = []
         if obs.situation == "intro_menu":
             obs.screen = "Menu options: " + ", ".join(intro_menu(self.emu))
@@ -2165,15 +2404,23 @@ class Runner:
         self.step_blocked_reason = ""
         if self.config.store_prompts and prompt:
             row["prompt"] = prompt
+        if rendered is not None and rendered.dropped:
+            row["prompt_dropped"] = rendered.dropped
         if raw:
             row["raw"] = raw
         if planner_called and self.pending_planner is not None:
             row["planner_prompt"] = self.pending_planner["prompt"]
             row["planner_tokens"] = self.pending_planner["tokens"]
+            if self.pending_planner["dropped"]:
+                row["planner_prompt_dropped"] = self.pending_planner["dropped"]
             row["planner_tokens_in"] = self.pending_planner.get("tokens_in", 0)
             row["planner_tokens_out"] = self.pending_planner.get("tokens_out", 0)
             row["planner_latency_ms"] = self.pending_planner["latency_ms"]
             row["planner_raw"] = self.pending_planner["raw"]
+            if self.config.own_plan:
+                row["planner_turn"] = self.pending_planner["turn"]
+            if self.pending_planner["thought"]:
+                row["planner_thought"] = self.pending_planner["thought"]
             row["planner_rejected"] = self.pending_planner.get("rejected", "")
             row["planner_repaired"] = self.pending_planner.get("repaired", False)
             if self.pending_planner.get("first_rejected"):
@@ -2335,7 +2582,12 @@ class Runner:
                     "facts_not_verdicts", "show_status", "field_items",
                     "show_move_types", "game_primer", "loop_guard",
                     "battle_balls", "show_catch_info")},
-                **({"npc_names": True} if self.config.npc_names else {})},
+                **({"npc_names": True} if self.config.npc_names else {}),
+                **({"lift_on_party": True} if self.config.lift_on_party else {}),
+                **({"travel_memory": True} if self.config.travel_memory else {}),
+                **({"travel": True} if self.config.travel else {}),
+                **({"own_plan": True} if self.config.own_plan else {}),
+                **({"talk_fixes": True} if self.config.talk_fixes else {})},
             "tools": {label: ([] if label == "free"
                               and self.config.harness_walks else list(names))
                       for label, names in TOOL_SETS.items()},

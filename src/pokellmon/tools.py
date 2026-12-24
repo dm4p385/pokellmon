@@ -12,9 +12,9 @@ from .emu import Emu
 from .items import heal as item_heal, supported as item_supported
 from .progress import OUTCOME_WORDS
 from .sim.battle import catch_enabled
-from .state import (BATTLE_TYPE_FLAGS, BATTLE_TYPE_TRAINER, CB2_NAMING_SCREEN,
-                    CB2_PARTY_MENU, GMAIN_CALLBACK2, intro_menu, read_naming,
-                    read_state)
+from .state import (BATTLE_ACTION_MENU_STATE, BATTLE_TYPE_FLAGS,
+                    BATTLE_TYPE_TRAINER, CB2_NAMING_SCREEN, CB2_PARTY_MENU,
+                    GMAIN_CALLBACK2, intro_menu, read_naming, read_state)
 
 # Poke Ball item ids (pret include/constants/items.h: ULTRA 2, GREAT 3,
 # POKE 4): using one in battle throws it at the foe, no party target screen.
@@ -43,6 +43,11 @@ NAMING_EXIT_FRAMES = 300  # the keyboard fades out after OK
 # inside that band. 200 is past it with margin for the band's frame phase, and
 # a read there is an ordinary battle read (communication 6, text typing).
 PARTY_CLOSE_WAIT = 200
+
+# _let_prompt_open: frames between two reads, and the most reads (a question
+# prints in under 200 frames).
+PROMPT_OPEN_FRAMES = 10
+PROMPT_READS = 40
 
 
 class Tools:
@@ -108,6 +113,27 @@ class Tools:
         return (f"ok: {move['name']} was not used; a party member "
                 "fainted; choose the next one with switch(slot)")
 
+    def _let_prompt_open(self, state: dict) -> dict:
+        """Wait while battle text that may end in a yes/no box is printing.
+
+        "Will you change POKéMON?" opens its box by itself on the frame after
+        its last letter, and an A landing there answers YES for the player
+        (spike/battle_prompt_check.py). Its text shares the action menu's
+        communication byte, so only that text waits.
+        """
+        for _ in range(PROMPT_READS):
+            if (state["situation"] != "battle" or state["battle_communication"]
+                    != BATTLE_ACTION_MENU_STATE):
+                break
+            self.emu.step(PROMPT_OPEN_FRAMES)
+            after = self._state()
+            if (state["text_ready"] and after["text_ready"]
+                    and after["text"] == state["text"]
+                    and after["situation"] == "battle"):
+                return after  # a finished page with no box: it waits for A
+            state = after
+        return state
+
     def _settle_battle(self, *, halt_party: bool = False) -> dict:
         """Advance battle text until the next menu, choice, or free movement.
 
@@ -116,7 +142,7 @@ class Tools:
         A that an item's result screen needs would move its cursor instead.
         """
         for _ in range(40):
-            state = self._state()
+            state = self._let_prompt_open(self._state())
             if state["situation"] in ("battle_menu", "battle_moves", "choice", "free"):
                 return state
             if state["situation"] == "party_menu":
@@ -673,7 +699,10 @@ class Tools:
             if before == "choice":
                 return "error: this is a choice prompt; use choose"
             return "error: advance is only legal on battle or dialogue text"
-        self._tap("a", 90)
+        waited = self._let_prompt_open(state)
+        if (waited["situation"] == before
+                and waited["text"] == state["text"]):
+            self._tap("a", 90)  # else it moved on by itself: read that first
         settled = self._state()
         return (f"ok: advanced {before} -> {settled['situation']}"
                 f"{self._ended(state, settled)}")

@@ -333,7 +333,7 @@ untouched.
 - [ ] Ledger updated in `states/sft/runs/cost_ledger.jsonl`; destroy eval box
       when done unless used for live FireRed run.
 
-## 4. dev machine dry-run (mock server, no GPU)
+## 4. Mac dry-run (mock server, no GPU)
 
 All Gate 1 scripts were exercised end to end against
 `spike/mock_llm_server.py` (stdlib OpenAI-compatible mock; returns truth on

@@ -46,9 +46,11 @@ def sprite_word(graphics) -> str:
 ROUND_TRIPS_SHOWN = 3  # two trips can be a normal errand; three is a pattern
 POINT_ORDER = {"region": 0, "exit": 1, "edge": 2, "door": 3, "npc": 4,
                "sign": 5}
-# Metatile behaviours that actually fire a warp: doors, stairs and mats.
-WORKING_WARP_BEHAVIORS = {0x61, 0x62, 0x63, 0x64, 0x65, 0x69, 0x6A, 0x6B,
-                          0x6C, 0x6D, 0x6E, 0x6F, 0x70}
+# Metatile behaviours that actually fire a warp: doors, stairs and mats, as in
+# pret IsWarpMetatileBehavior and the arrow and stair warps. 0x60 (cave door)
+# was missing until 2026-12-25: the Viridian Forest gates were never listed.
+WORKING_WARP_BEHAVIORS = {0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+                          0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F, 0x70, 0x71}
 
 
 def warp_behavior(warp: dict) -> int:
@@ -80,6 +82,9 @@ class WorldMemory:
         self.last_new_text_step = -1
         self.arrival_steps: dict[tuple[int, int], int] = {}
         self.visited: set[tuple[int, int]] = set()
+        # Pairs of maps the player has walked between (sorted), for
+        # RunConfig.travel_memory.
+        self.walked: set[tuple[tuple[int, int], tuple[int, int]]] = set()
         # Seen map-edge facts: {map key: {"south": "water", ...}}.
         self.edge_facts: dict[tuple[int, int], dict[str, str]] = {}
         # Stable point labels, keyed by map and object, assigned on first sight.
@@ -101,6 +106,9 @@ class WorldMemory:
         # (RunConfig.npc_names; the flag is set by the runner, not saved).
         self.npc_names: dict[tuple[int, int], dict[str, str]] = {}
         self.npc_names_on = False
+        # Steps to every seen tile that can be walked to, from the last
+        # points() call.
+        self.reach: dict[tuple[int, int], int] = {}
         self.names_rendered = 0
         # Live NPC objects per map: {map key: {object id: label}}.
         self.npc_ids: dict[tuple[int, int], dict[str, str]] = {}
@@ -147,6 +155,8 @@ class WorldMemory:
         key = self.key(state)
         mapdata = self.mapdata(state)
         self.visited.add(key)
+        if self.last is not None:
+            self._note_walked(self.key(self.last), key)
         if step is not None and key not in self.first_visit:
             self.first_visit[key] = step
         tile = (state["x"], state["y"])
@@ -237,7 +247,9 @@ class WorldMemory:
         return labels[token]
 
     def _frontier_map(self, state: dict) -> dict[tuple[int, int], int]:
-        """Path distance to every reachable seen tile that touches the unseen."""
+        """Path distance to every reachable seen tile that touches the unseen.
+        ``self.reach`` keeps the distance to every reachable seen tile."""
+        self.reach = {}
         key = self.key(state)
         mapdata = self.mapdata(state)
         if mapdata is None:
@@ -262,6 +274,7 @@ class WorldMemory:
                     continue
                 distance[(nx, ny)] = distance[(x, y)] + 1
                 queue.append((nx, ny))
+        self.reach = distance
         frontier = {}
         for (x, y), steps in distance.items():
             if mapdata["terrain"][y][x] not in WALKABLE:
@@ -710,6 +723,54 @@ class WorldMemory:
                      "no new text read since then")
         return line
 
+    @staticmethod
+    def _ways(source: tuple[int, int], dest: tuple[int, int]) -> list[tuple]:
+        """(label, door tile or None) of every way from ``source`` to ``dest``."""
+        mapdata = MAPS.get(source)
+        if mapdata is None:
+            return []
+        ways = [(f"X{DIRECTION_WORDS[connection['direction']][0].upper()}", None)
+                for connection in mapdata["connections"]
+                if tuple(connection["to"]) == dest]
+        tiles = sorted((warp["x"], warp["y"]) for warp in mapdata["warps"]
+                       if tuple(warp["to"]) == dest)
+        return ways + [(door_label(mapdata, tile), tile) for tile in tiles]
+
+    def _note_walked(self, source: tuple[int, int],
+                     dest: tuple[int, int]) -> None:
+        """Remember a map change, if a road or door joins the two maps: a
+        blackout or a story warp is not a way the player can walk."""
+        if source != dest and (self._ways(source, dest)
+                               or self._ways(dest, source)):
+            self.walked.add(tuple(sorted((source, dest))))
+
+    def walked_lines(self, state: dict) -> list[str]:
+        """The map joins the player has walked, one line per map, nearest map
+        first. Only what was walked: never where to go, nor what is beyond."""
+        links: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        for one, two in sorted(self.walked):
+            links.setdefault(one, []).append(two)
+            links.setdefault(two, []).append(one)
+        order = [self.key(state)]
+        for key in order:
+            order += [other for other in links.get(key, ()) if other not in order]
+        order += [key for key in sorted(links) if key not in order]
+        lines = []
+        for key in order:
+            parts = []
+            for other in links.get(key, ()):
+                # A room's door back outside is told on the outdoor map's line.
+                if (MAPS[other]["connections"] and not MAPS[key]["connections"]
+                        and self._ways(other, key)):
+                    continue
+                labels = [label for label, tile in self._ways(key, other)
+                          if tile is None or tile in self.seen.get(key, ())]
+                if labels:
+                    parts.append(f"{'/'.join(labels)} -> {MAPS[other]['name']}")
+            if parts:
+                lines.append(f"{MAPS[key]['name']}: {', '.join(parts)}")
+        return lines
+
     def edge_fact_lines(self, state: dict) -> list[str]:
         key = self.key(state)
         facts = self.edge_facts.get(key, {})
@@ -750,6 +811,8 @@ class WorldMemory:
                                               for tile, kind in values.items()}
                         for key, values in self.dynamic.items()},
             "visited": [list(key) for key in sorted(self.visited)],
+            "walked": [[list(key) for key in pair]
+                       for pair in sorted(self.walked)],
             "sprites": {self._key_text(key): dict(values)
                         for key, values in self.sprites.items()},
             "last_new_text_step": self.last_new_text_step,
@@ -879,6 +942,17 @@ class WorldMemory:
         world.last_points = {
             cls._key_tuple(key): list(values)
             for key, values in data.get("last_points", {}).items()}
+        if "walked" in data:
+            world.walked = {tuple(tuple(key) for key in pair)
+                            for pair in data["walked"]}
+        else:
+            # Saved before this was kept: the doors entered and edges crossed.
+            for source in world.visited:
+                used = {*world.entered_doors.get(source, ()),
+                        *world.crossed_exits.get(source, ())}
+                for dest in world.visited:
+                    if any(label in used for label, _ in world._ways(source, dest)):
+                        world._note_walked(source, dest)
         return world
 
     def percent(self, state: dict) -> float:

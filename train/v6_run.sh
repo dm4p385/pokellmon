@@ -65,7 +65,7 @@ print(",".join(f"{key}={value}" for key, value in pairs.items()))
 PY
 )
 
-MIX="$ROOT/states/sft/mix/v6${ARM}"
+MIX="$ROOT/states/sft/mix/v6${ARM}_final"
 for f in train.jsonl val.jsonl meta.jsonl; do
     [ -f "$MIX/$f" ] || { echo "v6_run: missing $MIX/$f" >&2; exit 2; }
 done
@@ -98,9 +98,9 @@ else
         --warmup-ratio 0.03 --lr-scheduler cosine --seed 42
         --target-modules "$TARGETS"
         --loss-per-row --source-weights "$SOURCE_WEIGHTS"
-        --monitor --eval-every 200 --max-hours 5.0
+        --monitor --eval-every 200 --max-hours "${V6_MAX_HOURS:-5.0}"
         --probe --save-every-min 5
-        --early-gate-step 20 --val-patience 3
+        --early-gate-step "${V6_EARLY_GATE_STEP:-20}" --val-patience 3
     )
 fi
 

@@ -1,4 +1,4 @@
-"""Clean, detailed view of a training run from the files synced to the dev machine.
+"""Clean, detailed view of a training run from the files synced to the Mac.
 
     .venv/bin/python train/watch_run.py [run]            # one snapshot
     .venv/bin/python train/watch_run.py [run] --follow   # refresh every 30 s
@@ -204,7 +204,7 @@ def snapshot(run: str) -> str:
     if ckpts:
         newest = ckpts[-1]
         age = time.time() - newest.stat().st_mtime
-        out.append(f"on this dev machine: {', '.join(p.name for p in ckpts)}   newest synced {hms(age)} ago")
+        out.append(f"on this Mac: {', '.join(p.name for p in ckpts)}   newest synced {hms(age)} ago")
     else:
         out.append(dim("no checkpoint synced yet (every 5 min)"))
     if status.get("best_adapter"):
@@ -230,6 +230,10 @@ def snapshot(run: str) -> str:
         end = next((e for e in evs if e["event"] == "destroyed"), None)
         if not start:
             out.append(dim(f"{iid} {evs[0]['gpu']}: never reached running, $0.00"))
+            continue
+        if any(e["event"] == "gone" for e in evs):
+            out.append(dim(f"{iid} {start['gpu']:<12} destroyed, time not logged "
+                           "(cost: see Vast billing)"))
             continue
         t1 = utc(end["time"]) if end else time.time()
         hours = (t1 - utc(start["time"])) / 3600

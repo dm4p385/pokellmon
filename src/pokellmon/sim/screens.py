@@ -94,7 +94,7 @@ ENTRIES: dict[str, Entry] = {
         flip=29,
         visible={2: (52, 52), 3: (54, 54), 4: (56, 56), 5: (58, 59), 6: (61, 62)},
         accept={2: (66, 66), 3: (68, 68), 4: (70, 70), 5: (72, 73), 6: (75, 76)},
-        pre=("battle_menu", 1, None, 2), pre_from=7, comm=1, page=2, text=None),
+        pre=("battle", 1, None, 2), pre_from=7, comm=1, page=2, text=None),
     # POKéMON on the action menu (action CHOOSE_MON).
     "menu": Entry(
         flip=24,

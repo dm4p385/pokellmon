@@ -170,6 +170,31 @@ class OpencodePolicy(LLMPolicy):
         raise ModelRequestError(error)
 
 
+class SubqPolicy(LLMPolicy):
+    """LLMPolicy answered by free SubQ over the local opencode server
+    (spike/subq_client.py), uncached: the test pilot that shows what the
+    harness itself allows. Never the player being measured."""
+
+    attempts = 6
+
+    def _chat(self, prompt: str, *, max_new_tokens: int | None = None):
+        from subq_client import SubqClient
+        if not hasattr(self, "client"):
+            self.client = SubqClient(cache=None)
+        self.requests_made += 1
+        error = ""
+        for attempt in range(self.attempts):
+            try:
+                text = (self.client.reply(prompt).get("text") or "").strip()
+                if text:
+                    return text
+                error = "empty reply"
+            except (OSError, http.client.HTTPException, RuntimeError) as exc:
+                error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            time.sleep(min(5 * 2 ** attempt, 60))
+        raise ModelRequestError(f"SubQ: {error}")
+
+
 class TunnelPolicy(LLMPolicy):
     """LLMPolicy with a pooled connection and retries for the free tunnel.
 
@@ -268,8 +293,10 @@ def main() -> None:
     parser.add_argument("--max-tokens", type=int, default=200000)
     parser.add_argument("--max-stale-steps", type=int, default=None,
                         help="stop after this many steps with no progress")
-    parser.add_argument("--loop-guard", action="store_true",
-                        help="press B on out-of-battle text stuck repeating")
+    parser.add_argument("--loop-guard", default=True,
+                        action=argparse.BooleanOptionalAction,
+                        help="press B on out-of-battle text stuck repeating "
+                             "(on by default; --no-loop-guard replays old runs)")
     parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--planner-max-new-tokens", type=int, default=400)
     parser.add_argument("--temperature", type=float, default=0.0)
@@ -304,10 +331,33 @@ def main() -> None:
     parser.add_argument("--npc-names", action="store_true",
                         default=npc_names_enabled(),
                         help="RunConfig.npc_names (names the game has shown)")
+    parser.add_argument("--talk-fixes", action="store_true",
+                        help="RunConfig.talk_fixes (a finished talk ends its "
+                             "target; talk_to follows a moving person)")
+    parser.add_argument("--lift-on-party", action="store_true",
+                        help="RunConfig.lift_on_party (a new POKeMON lifts "
+                             "earlier target failures on that map)")
+    parser.add_argument("--travel-memory", action="store_true",
+                        help="RunConfig.travel_memory (the planner sees the "
+                             "map joins the player has walked)")
+    parser.add_argument("--travel", action="store_true",
+                        help="RunConfig.travel (a visited place can be a "
+                             "target; the harness walks the known way)")
+    parser.add_argument("--own-plan", action="store_true",
+                        help="RunConfig.own_plan and travel: one player with "
+                             "its own plan and thinking turns")
+    parser.add_argument("--think-max-new-tokens", type=int, default=12000)
+    parser.add_argument("--autosave", action="store_true",
+                        help="save to states/resume/<tag>_auto every 50 steps "
+                             "(go on with --resume <tag>_auto)")
     parser.add_argument("--opencode", action="store_true",
                         help="--model is an opencode model, e.g. "
                              "opencode-go/deepseek-v4.1-flash")
+    parser.add_argument("--subq", action="store_true",
+                        help="free SubQ plays, to test the harness")
     args = parser.parse_args()
+    if args.subq:
+        args.url, args.model = "subq:free", "subq"
     if not args.url and not args.opencode:
         raise SystemExit("set POKELLMON_LLM_URL or pass --url")
     if args.smoke:
@@ -320,7 +370,8 @@ def main() -> None:
     stats_path = PILOT_DIR / f"{args.tag}_stats.json"
 
     emu = Emu(ROM, load_save=True, states_dir=STATES, strict=True)
-    policy_class = OpencodePolicy if args.opencode else TunnelPolicy
+    policy_class = (SubqPolicy if args.subq else
+                    OpencodePolicy if args.opencode else TunnelPolicy)
     if args.opencode:
         args.url = args.url or f"opencode:{args.model}"
     policy = policy_class(args.url, args.key, args.model,
@@ -331,7 +382,9 @@ def main() -> None:
                        seed=args.seed,
                        max_new_tokens=args.max_new_tokens,
                        planner_max_new_tokens=args.planner_max_new_tokens,
-                       timeout=600 if args.opencode else 180)
+                       think_max_new_tokens=args.think_max_new_tokens,
+                       timeout=(600 if args.opencode else
+                                900 if args.own_plan else 180))
     live = None
     live_file = LIVE_DIR / f"{args.tag}.json"
     if not args.no_live:
@@ -369,6 +422,12 @@ def main() -> None:
         battle_balls=args.battle_balls,
         show_catch_info=args.show_catch_info,
         npc_names=args.npc_names,
+        lift_on_party=args.lift_on_party,
+        travel_memory=args.travel_memory,
+        travel=args.travel or args.own_plan, own_plan=args.own_plan,
+        autosave=(str(STATES / "resume" / f"{args.tag}_auto")
+                  if args.autosave else ""),
+        talk_fixes=args.talk_fixes,
         fast_actions=args.fast_actions,
         loop_guard=args.loop_guard, max_stale_steps=args.max_stale_steps)
     runner = Runner(emu, policy, config, log_path=log_path,

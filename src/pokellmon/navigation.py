@@ -22,6 +22,7 @@ DIRS = {
 }
 
 FACING = {1: "down", 2: "up", 3: "left", 4: "right"}
+TALK_FOLLOWS = 3  # new tries at a person who moved during the approach
 SIGN_OPEN_FRAMES = 30  # a walked-into sign opens its text within this
 BATTLE_START_FRAMES = 180  # an encounter sets the battle flag within this
 TEXT_FLAG_FRAMES = 60  # a text flag this long in a door hold is a real text
@@ -45,7 +46,8 @@ ENTRY_DIRECTION = {
 
 class Navigator:
     def __init__(self, emu: Emu, world: WorldMemory | None = None,
-                 enforce_seen: bool = True, hand_over: bool = False) -> None:
+                 enforce_seen: bool = True, hand_over: bool = False,
+                 follow_people: bool = False) -> None:
         self.emu = emu
         self.tools = Tools(emu)
         self.world = world
@@ -55,6 +57,7 @@ class Navigator:
         # For a model, walking stops when text, a choice or a battle opens:
         # the model reads, chooses and fights. Scripted routes press through.
         self.hand_over = hand_over
+        self.follow_people = follow_people
         # RunConfig.target_fixes: a door with no route over seen tiles says
         # so instead of "the warp did not fire".
         self.report_no_route = False
@@ -779,6 +782,29 @@ class Navigator:
         return f"error: cannot go to {kind} label {label!r}"
 
     def talk_to(self, label: str) -> str:
+        result = self._talk_once(label)
+        # People walk about while the player comes over: go after them, as
+        # anyone holding the pad would, before calling it a failure.
+        for _ in range(TALK_FOLLOWS if self.follow_people else 0):
+            if (not label.startswith("N")
+                    or not result.startswith("error: nothing")
+                    or result.endswith("no longer in view")):
+                break
+            result = self._talk_once(label)
+        return result
+
+    def _live_tile(self, point: dict) -> tuple[int, int] | None:
+        """Where a person stands now; None when out of view. The point list
+        is from the last world update, before this walk."""
+        state = self._state()
+        visible = set(self.world.visible_tiles(state))
+        return next(((obj["x"], obj["y"]) for obj in state["object_events"]
+                     if str(obj.get("local_id") or obj.get("index"))
+                     == point.get("object_id") and not obj["invisible"]
+                     and not obj["is_player"]
+                     and (obj["x"], obj["y"]) in visible), None)
+
+    def _talk_once(self, label: str) -> str:
         state = self._state()
         points = self._point_list(state)
         point = next((item for item in points if item["label"] == label), None)
@@ -786,6 +812,9 @@ class Navigator:
             return self._point_error(label, points)
         if point["kind"] not in ("npc", "sign"):
             return self._wrong_kind(label, point["kind"], "talk_to")
+        follow = self.follow_people and point["kind"] == "npc"
+        if follow:
+            point = {**point, "tile": self._live_tile(point) or point["tile"]}
         approached = self._approach(point)
         if not approached.startswith("ok") or "text opened" in approached:
             return approached
@@ -807,13 +836,13 @@ class Navigator:
                        f"time{'s' if before > 1 else ''} before")
         if result.startswith("error: nothing") and point["kind"] == "npc":
             # People walk about: say where this one stands now.
-            now = next((item for item in self._point_list(self._state())
-                        if item["label"] == label), None)
-            if now is None:
+            tile = self._live_tile(point) if follow else next(
+                (item["tile"] for item in self._point_list(self._state())
+                 if item["label"] == label), None)
+            if tile is None:
                 result += f"; {label} is no longer in view"
-            elif tuple(now["tile"]) != tuple(point["tile"]):
-                result += (f"; {label} moved to "
-                           f"({now['tile'][0]}, {now['tile'][1]})")
+            elif tuple(tile) != tuple(point["tile"]):
+                result += f"; {label} moved to ({tile[0]}, {tile[1]})"
         return result
 
     def explore(self, direction: str) -> str:

@@ -1,5 +1,5 @@
 prompt_version 0.30
-total cap 4900
+total cap 5920
 
 executor and planner token counts per block (characters/4):
 state                   system      goal situation local_map     known   journal    recent     total

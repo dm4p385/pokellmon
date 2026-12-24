@@ -118,6 +118,9 @@ MAP_NAMES = {
     (3, 21): "Route 3",
     (10, 9): "Celadon Condominiums 3F",
 }
+# One name per map: the prompt's Location line said "map 5,3" in the Viridian
+# Mart, and two names for a Pokemon Center kept its failures from lifting.
+MAP_NAMES.update({key: data["name"] for key, data in MAPS.items()})
 
 # Live globals, fixed in IWRAM/EWRAM for US v1.0.
 IN_BATTLE = 0x03003529      # gMain + 0x439, bit 1
@@ -131,6 +134,8 @@ START_MENU_WINDOW = 0x0203ABE0    # sStartMenuWindowId; 0xFF when the START menu
 START_MENU_CURSOR = 0x0203ADE6
 PARTY_MENU_SLOT = 0x0203B0A9
 BATTLE_MAIN_FUNC = 0x03004F84     # gBattleMainFunc
+# HandleTurnActionSelectionState: the only phase that opens the action menu.
+BATTLE_CHOOSING_ACTION = 0x08014041
 BATTLE_COMMUNICATION = 0x02023E82  # gBattleCommunication[0] = MULTIUSE_STATE
 BATTLE_OUTCOME = 0x02023E8A        # gBattleOutcome: 1 won, 2 lost, 4 ran, 7 caught
 BATTLE_ACTION_MENU_STATE = 1       # FIGHT/BAG/POKeMON/RUN
@@ -568,9 +573,13 @@ def classify(save1: bytes, emu: Emu) -> str:
             # the message window, not the FIGHT/BAG/POKéMON/RUN menu.
             if battle_yes_no_box_open(emu):
                 return "choice"
-            return "battle_menu"
-        if battle_state == BATTLE_MOVE_MENU_STATE:
-            return "battle_moves"
+        # The communication byte keeps the last battle's value through a new
+        # battle's opening, so it alone is not proof of an open menu.
+        if emu.read_u32(BATTLE_MAIN_FUNC) == BATTLE_CHOOSING_ACTION:
+            if battle_state == BATTLE_ACTION_MENU_STATE:
+                return "battle_menu"
+            if battle_state == BATTLE_MOVE_MENU_STATE:
+                return "battle_moves"
         return "battle"
     if callback == CB2_ITEM_PC:
         return "menu"

@@ -16,7 +16,7 @@ TARGET_HISTORY = 8
 CHECKLIST_KINDS = ("npc", "sign", "door", "exit", "edge", "region")
 KIND_WORDS = {"npc": "person", "sign": "sign", "door": "door",
               "exit": "edge", "edge": "blocked edge", "region": "area",
-              "place": "place"}
+              "place": "place", "tile": "tile"}
 # Fixed order: kind, then position (the source example lists N, S, D, E).
 KIND_ORDER = {"npc": 0, "sign": 1, "door": 2, "exit": 3, "edge": 4,
               "region": 5}

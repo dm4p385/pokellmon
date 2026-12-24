@@ -54,6 +54,7 @@ def main() -> int:
     off._lift_failures_after_event(LAB, "a battle")
     results.append(("off: unchanged", off.target_failures.blocked_targets(LAB)
                     == {"D2"} and off.failures["Oak's lab"] == ['go_to("D2")']))
+    results.extend(party_cases())
     results.extend(blocked_walk_cases())
     results.extend(only_exit_cases())
     for name, ok in results:
@@ -62,6 +63,29 @@ def main() -> int:
     print("event_failures:", "PASS" if passed else "FAIL")
     return 0 if passed else 1
 
+
+
+def party_cases() -> list[tuple[str, bool]]:
+    """lift_on_party (sft_v6b_primer1): the starter from a ball talk lifts the
+    D2 failures from Oak's script; off, or no new POKeMON, changes nothing."""
+    lab = {"map_group": LAB[0], "map_num": LAB[1]}
+    empty, one = dict(lab, party=[]), dict(lab, party=[{"hp": 21}])
+    cases = []
+    for name, lift, before, after, want in (
+            ("party: starter lifts D2", True, empty, one, set()),
+            ("party: off keeps D2 refused", False, empty, one, {"D2"}),
+            ("party: no new POKeMON keeps D2", True, one, one, {"D2"})):
+        run = runner(True)
+        run.config = RunConfig(facts_not_verdicts=True, lift_on_party=lift)
+        run._lift_on_party_change(before, after)
+        cases.append((name, run.target_failures.blocked_targets(LAB) == want))
+    run = runner(True)
+    run.config = RunConfig(facts_not_verdicts=True, lift_on_party=True)
+    run._lift_on_party_change(empty, one)
+    cases.append(("party: KNOWN says before the new POKeMON",
+                  run.failures["Oak's lab"]
+                  == ['go_to("D2") (before a new POKéMON at step 231)']))
+    return cases
 
 
 def blocked_walk_cases() -> list[tuple[str, bool]]:

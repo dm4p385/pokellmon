@@ -101,7 +101,7 @@ def run_flow(real: Real, name: str, seeds: int) -> tuple[bool, str]:
         after = real_rows[1][2]
         text = after.get("text") or ""
         flow = (results[1].startswith("ok: chose no")
-                and after["sit"] == "battle_menu"
+                and after["sit"] == "battle"  # its text is up, no menu
                 and ((no_text == "escape" and "Got away" in text)
                      or (no_text != "escape" and text.startswith(no_text))))
 

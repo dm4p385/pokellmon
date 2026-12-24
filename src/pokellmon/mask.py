@@ -310,4 +310,4 @@ class MaskedObservation(Observation):
             block_tokens={name: estimate_tokens(block) if block else 0
                           for (name, _), block in zip(blocks, masked)},
             total_tokens=estimate_tokens(text),
-            prompt_version=self.prompt_version)
+            prompt_version=self.prompt_version, dropped=plain.dropped)

@@ -112,7 +112,7 @@ def _add_api_spend(usage: dict) -> float:
 
 
 def _ssl_context() -> ssl.SSLContext:
-    ca = SERVING / "ca-bundle.crt"  # the proxy CA bundle (TLS proxy)
+    ca = SERVING / "ca.pem"  # the corporate CA bundle (Zscaler)
     return ssl.create_default_context(cafile=str(ca) if ca.is_file() else None)
 
 

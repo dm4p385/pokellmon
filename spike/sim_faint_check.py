@@ -303,7 +303,7 @@ CASES = {
     # open the screen (the box's A is YES), so this case does not depend on
     # the "Use next POKéMON?" reading.
     "trainer_shift_close": ("trainer(enemy_hp=1)",
-                            ["fight(1)", "wait", "a", "wait", "a", "wait",
+                            ["fight(1)", "wait", "a", "wait",
                              "close_menu()"]),
 }
 # Only the recorded call list is compared. After it the check would play on

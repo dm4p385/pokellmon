@@ -517,14 +517,23 @@ def _planner_lines(text: str) -> list[str]:
     return lines
 
 
+TILE_LABEL = re.compile(r"^\(?\s*(\d+)\s*,\s*(\d+)\s*\)?$")
+
+
 def resolve_target(label: str, *, points: list[dict],
                    named: set[str] | None = None,
                    failed: set[str] | None = None,
                    done: dict[str, str] | None = None,
                    exhausted: dict[str, str] | None = None,
                    current_map: str = "",
-                   done_places: set[str] | None = None):
-    """Resolve one label/place with every refusal; no intent involved."""
+                   done_places: set[str] | None = None,
+                   travel: list[str] | None = None,
+                   tiles: set[tuple[int, int]] | None = None):
+    """Resolve one label/place with every refusal; no intent involved.
+
+    ``travel`` (RunConfig.travel): visited places that can be walked to from
+    here; None when the switch is off. ``tiles`` (RunConfig.own_plan): seen
+    tiles that can be walked to; None when a tile cannot be a target."""
     label = str(label).strip()
     # TARGET HISTORY writes label@map; on that same map it names the label.
     base, _, where = label.partition("@")
@@ -536,6 +545,7 @@ def resolve_target(label: str, *, points: list[dict],
     refused = set(done or {}) | set(exhausted or {}) | set(failed or ())
     kinds_by = {key: value["kind"] for key, value in kinds.items()
                 if value["label"] not in refused}
+    known = {name.strip().upper() for name in named or ()}
     named = set(named or ()) - set(done_places or ())
     if current_map:
         # Only the current map can be a place target: another place is
@@ -567,6 +577,36 @@ def resolve_target(label: str, *, points: list[dict],
                 "frontier": item.get("frontier", []),
                 "object_id": item.get("object_id"),
                 "place": None}, None
+    spot = TILE_LABEL.match(label) if tiles is not None else None
+    if spot:
+        tile = (int(spot.group(1)), int(spot.group(2)))
+        name = f"({tile[0]}, {tile[1]})"
+        door = next((point["label"] for point in points
+                     if point["kind"] == "door"
+                     and tuple(point.get("tile") or ()) == tile), None)
+        if door:
+            return None, (f"error: {name} is {door}; name {door} to go through "
+                          "it. Valid targets now: " + target_menu(kinds_by, named))
+        if tile not in tiles:
+            return None, (f"error: {name} is not a seen tile you can walk to "
+                          "from here. Valid targets now: "
+                          + target_menu(kinds_by, named))
+        return {"label": name, "kind": "tile", "tile": tile,
+                "direction": None, "frontier": [], "place": None}, None
+    if travel is not None and label.upper() != current_map.strip().upper():
+        going = {name.upper(): name for name in travel}.get(label.upper())
+        if going and going in (failed or ()):
+            return None, (f"error: the way to {going} failed twice in this "
+                          "map visit; choose another target. Valid targets "
+                          "now: " + target_menu(kinds_by, named))
+        if going:
+            return {"label": going, "kind": "place", "tile": None,
+                    "direction": None, "frontier": [], "place": going}, None
+        if label.upper() in known:
+            return None, (f"error: you know no walked way to {label} from "
+                          "here; use a CHECKLIST label or a place under "
+                          "PLACES YOU CAN TRAVEL TO. Valid targets now: "
+                          + target_menu(kinds_by, named))
     places = {name.strip().upper(): name for name in (named or [])}
     chosen = places.get(label.upper())
     if chosen is None and current_map \
@@ -603,7 +643,9 @@ def validate_planner_reply(
         exhausted: dict[str, str] | None = None, objective_text: str = "", clues: list[dict] | None = None,
         texts: list[str] | None = None, visited_maps: list[str] | None = None,
         current_map: str = "", done_places: set[str] | None = None,
-        call_line_hint: bool = False, field_items: bool = False
+        call_line_hint: bool = False, field_items: bool = False,
+        travel: list[str] | None = None,
+        tiles: set[tuple[int, int]] | None = None
         ) -> tuple[dict | None, str]:
     """Return ({note, objective, objective_error, target, queued, said},
     None) or (None, error).
@@ -721,7 +763,7 @@ def validate_planner_reply(
     target_spec, error = resolve_target(
         label, points=points, named=named, failed=failed, done=done,
         exhausted=exhausted, current_map=current_map,
-        done_places=done_places)
+        done_places=done_places, travel=travel, tiles=tiles)
     if error is not None:
         return None, error
     target_spec["intent"] = (objective["text"]

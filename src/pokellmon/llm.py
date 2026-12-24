@@ -18,6 +18,7 @@ import json
 import urllib.error
 import urllib.request
 
+from . import loop
 from .maps import MAPS, resolve
 from .observation import Observation
 from .output import (ToolCall, validate_planner_output,
@@ -80,6 +81,7 @@ class LLMPolicy(Policy):
                  repetition_penalty: float | None = None,
                  seed: int | None = None,
                  max_new_tokens: int = 64, planner_max_new_tokens: int = 400,
+                 think_max_new_tokens: int = 12000,
                  timeout: float = 120.0, thinking: bool = False,
                  chat_template_kwargs: dict | None = None) -> None:
         self.base_url = base_url.rstrip("/")
@@ -94,6 +96,16 @@ class LLMPolicy(Policy):
         self.seed = seed
         self.max_new_tokens = max_new_tokens
         self.planner_max_new_tokens = planner_max_new_tokens
+        # RunConfig.own_plan: whether this planner turn may think (set by the
+        # runner), whether it did, and what it thought.
+        self.own_plan = False
+        self.think = False
+        self.thought = ""
+        # How the last turn went ("quick", "forced" or "asked") and the plan
+        # it wrote, kept even when its target was refused.
+        self.turn = ""
+        self.plan_lines: list[str] = []
+        self.think_max_new_tokens = think_max_new_tokens
         self.timeout = timeout
         if chat_template_kwargs is None:
             chat_template_kwargs = {} if thinking else {"enable_thinking": False}
@@ -148,11 +160,24 @@ class LLMPolicy(Policy):
                 body[name] = value
         if self.chat_template_kwargs:
             body["chat_template_kwargs"] = self.chat_template_kwargs
+        if self.think:
+            body["chat_template_kwargs"] = {**self.chat_template_kwargs,
+                                            "enable_thinking": True}
+            body["max_tokens"] = self.think_max_new_tokens
+            body.update(loop.THINK_SAMPLING)
         self.requests_made += 1
         payload = self._post(body)
         try:
             choice = payload["choices"][0]
             text = choice["message"].get("content") or ""
+            if self.think:
+                self.thought, text = loop.split_thought(text)
+                self.thought = (self.thought
+                                or choice["message"].get("reasoning_content")
+                                or choice["message"].get("reasoning") or "")
+                if choice.get("finish_reason") == "length":
+                    # Stopped inside the thought: there is no answer.
+                    self.thought, text = self.thought or text, ""
         except (KeyError, IndexError, TypeError) as exc:
             raise ModelRequestError(
                 f"reply from {self.base_url} has no choices[0].message: "
@@ -193,13 +218,28 @@ class LLMPolicy(Policy):
         self.last_tokens_in = 0
         self.last_tokens_out = 0
         prompt = self.planner_prompt or obs.render_planner("start").text
+        self.thought = ""
+        self.plan_lines = []
+        self.turn = "forced" if self.think else "quick"
         text = self._chat(prompt, max_new_tokens=self.planner_max_new_tokens)
+        asked_in = asked_out = 0
+        if self.own_plan and not self.think and loop.wants_to_think(text):
+            asked_in, asked_out = self.last_tokens_in, self.last_tokens_out
+            prompt = prompt.replace(loop.QUICK_TURN, loop.THINK_TURN)
+            self.think, self.turn = True, "asked"
+            text = self._chat(prompt)
         self.last_raw = text
         points = list(getattr(obs, "point_items", None) or [])
         context = dict(getattr(self, "objective_context", {}) or {})
         named = set(getattr(obs, "named", None) or [])
 
         def parse(reply: str):
+            if self.own_plan:
+                goals, reply = loop.split_plan(reply)
+                self.plan_lines = goals or self.plan_lines
+            return check(reply)
+
+        def check(reply: str):
             return validate_planner_reply(
                 reply, points=points, named=named,
                 failed=getattr(self, "failed_targets", set()),
@@ -207,13 +247,17 @@ class LLMPolicy(Policy):
                 exhausted=getattr(self, "exhausted_targets", {}),
                 call_line_hint=getattr(self, "call_line_hint", False),
                 field_items=getattr(self, "field_items", False),
+                travel=getattr(self, "travel_places", None),
+                tiles=getattr(self, "walk_tiles", None),
                 **context)
 
         result, error = parse(text)
         if error is not None:
             self.first_raw, self.first_rejected = text, error
             first_in, first_out = self.last_tokens_in, self.last_tokens_out
-            repair = (f"{prompt}\n\n== REJECTED ==\n{error}\n"
+            self.think = False  # the thinking is done; only the form is off
+            said = f"YOUR REPLY\n{text}\n\n" if self.own_plan else ""
+            repair = (f"{prompt}\n\n{said}== REJECTED ==\n{error}\n"
                       "Reply again in the reply format above. Fix only what "
                       "the error names.")
             reply = self._chat(repair,
@@ -223,6 +267,9 @@ class LLMPolicy(Policy):
             self.last_repaired = True
             self.last_raw = reply
             result, error = parse(reply)
+        self.think = False
+        self.last_tokens_in += asked_in
+        self.last_tokens_out += asked_out
         if error is not None:
             self.rejected = error
             return None

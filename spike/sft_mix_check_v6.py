@@ -49,7 +49,8 @@ sys.path.insert(0, str(SPIKE))
 sys.path.insert(0, str(ROOT / "src"))
 
 from build_sft_mix_v6 import (  # noqa: E402
-    ACTING_SOURCES, HELD_OUT_KINDS, PARTY_HEAL_GOAL, clue_texts_from_prompt,
+    ACTING_SOURCES, HELD_OUT_KINDS, PARTY_HEAL_GOAL, PLANNER_STYLE_INSTRUCTION,
+    clue_texts_from_prompt,
     first_nonempty_line, is_eval_seed, is_new_origin, load_tokenizer,
     text_hash, token_counts)
 from pokellmon import decode_v2 as dv  # noqa: E402
@@ -146,7 +147,8 @@ def seed_audit(rows: list[dict]) -> list:
 def name_audit(rows: list[dict], scanner: Scanner) -> list:
     problems = []
     for row in rows:
-        hits = contamination(scanner, row["prompt"], row["reply"])
+        body = row["prompt"].removeprefix(PLANNER_STYLE_INSTRUCTION)
+        hits = contamination(scanner, body, row["reply"])
         if hits:
             problems.append((row["source"], row["seed"], hits[:5]))
     return problems

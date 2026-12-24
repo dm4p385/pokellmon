@@ -71,6 +71,7 @@ from sft_mix_stats import (  # noqa: E402
     parse_weights, settings_key, settings_label, shares, signal_totals,
     switch_settings)
 from sft_data_check import Scanner, contamination  # noqa: E402
+from decode_bank_planner_style import INSTRUCTION as PLANNER_STYLE_INSTRUCTION  # noqa: E402
 from sft_gates import gates as prompt_gates  # noqa: E402
 
 CONTEXT_LIMIT = 8192
@@ -610,7 +611,10 @@ def load_decode_bank(path: Path, heldout: set[str], exclusions: Counter,
             exclusions["decode:format"] += 1
             continue
         prompt, reply = messages[0]["content"], messages[1]["content"]
-        if scanner is not None and contamination(scanner, prompt, reply):
+        # The planner-style header names the game by design, like the
+        # planner system block that contamination() already skips.
+        body = prompt.removeprefix(PLANNER_STYLE_INSTRUCTION)
+        if scanner is not None and contamination(scanner, body, reply):
             exclusions["decode:real_names"] += 1
             continue
         parsed = dv.parse(reply)

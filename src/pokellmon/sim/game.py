@@ -229,7 +229,7 @@ PARTY_SEND_FRAMES = 90      # a mon chosen (SHIFT / SEND OUT)
 PARTY_CANCEL_FRAMES = 75    # leaving to the action menu
 PARTY_SHIFT_CANCEL_FRAMES = 167  # CANCEL on the SHIFT party screen
 # What the battle's text shows when the player answered a prompt or chose
-# from the party screen (battle_menu, comm 1) and after leaving the SHIFT
+# from the party screen (battle, comm 1) and after leaving the SHIFT
 # party screen with CANCEL (battle, comm 6); every other turn's text is
 # comm 4 ("battle").
 ANSWER_COMM = 1
@@ -822,7 +822,7 @@ class SimGame:
         # in-battle party screen (sim.screens): the box's cursor, the
         # screen, gBattlePartyCurrentOrder (None when it was not measured),
         # when a closing screen is done and the ui it leaves, how many of
-        # the battle text's last lines show as battle_menu, and the
+        # the battle text's last lines show with ANSWER_COMM, and the
         # communication byte of the others.
         self.yesno_cursor = 0
         self.screen: PartyScreen | None = None
@@ -1096,7 +1096,6 @@ class SimGame:
             # box opens only after the text is done (_battle_text_progress).
             prompt = (self.battle.prompt in ("next", "shift")
                       and len(self.battle_lines) == 1)
-            situation = "battle_menu" if answered or prompt else "battle"
             comm = ANSWER_COMM if answered or prompt else self.line_comm
         elif ui == "yesno":
             text = self.battle_pages[-1] if self.battle_pages \
@@ -2361,7 +2360,8 @@ class SimGame:
                        answered: bool = False, comm: int = 4) -> None:
         """Give the battle a choice. ``answered``: it answers a prompt or
         comes from the party screen, so the text that follows shows as
-        battle_menu (comm 1); otherwise it shows with communication byte
+        comm 1, the action menu's own byte (state.classify tells them apart
+        by gBattleMainFunc); otherwise it shows with communication byte
         ``comm`` (4, or 6 after the SHIFT party screen's CANCEL)."""
         from .battle import Refused
         active = self.battle.active_index[0]
@@ -2381,8 +2381,7 @@ class SimGame:
         self.battle_next_at, self.battle_waiting = None, False
         self.line_comm = comm
         # After answering a prompt (or picking from the party screen) the
-        # lines that follow still read as battle_menu (comm 1); a move's own
-        # turn lines read as battle.
+        # lines that follow keep comm 1; a move's own turn lines do not.
         self.menu_tail = len(self.battle_lines) if answered else 0
         self._refuse_prompt()
         self._lines_changed(self.frames if now is None else now)

@@ -206,6 +206,10 @@ def main() -> None:
                 "<H", data, (warp["y"] * width + warp["x"]) * 2)[0]
             entry["warps"].append({
                 "x": warp["x"], "y": warp["y"], "to": warp["dest_map"],
+                # The warp there that lets the player out (travel.py). Link and
+                # dynamic warps have no fixed one.
+                **({"to_warp": int(warp["dest_warp_id"])}
+                   if str(warp.get("dest_warp_id", "")).isdigit() else {}),
                 "behavior": metatile_behavior(block, primary_attrs, secondary_attrs),
             })
         for connection in meta.get("connections") or []:
