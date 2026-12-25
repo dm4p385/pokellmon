@@ -137,6 +137,23 @@ TOOL_SPECS = {
         "params": [{"name": "option", "type": "str"}],
         "help": "Choose one of the menu options shown, by its words.",
     },
+    "buy": {
+        "sig": "buy(item, quantity)",
+        "params": [{"name": "item", "type": "str"},
+                   {"name": "quantity", "type": "int", "min": 1, "max": 99}],
+        "help": 'Buy that many of an item the shop sells, e.g. buy("POTION", 3).',
+    },
+    "sell": {
+        "sig": "sell(item, quantity)",
+        "params": [{"name": "item", "type": "str"},
+                   {"name": "quantity", "type": "int", "min": 1, "max": 99}],
+        "help": "Sell that many of an item from your bag.",
+    },
+    "leave_shop": {
+        "sig": "leave_shop()",
+        "params": [],
+        "help": "Finish shopping and walk on.",
+    },
     "type_name": {
         "sig": "type_name(name)",
         "params": [{"name": "name", "type": "str"}],
@@ -159,6 +176,7 @@ TOOL_SETS = {
     "menu": ["close_menu"],
     "party_menu": ["switch", "close_menu"],
     "bag_menu": [],
+    "shop": ["buy", "sell", "leave_shop"],  # RunConfig.shop
 }
 
 PLANNER_TRIGGERS = ("start", "no target", "target done",

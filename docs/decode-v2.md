@@ -144,6 +144,10 @@ run is the result that answers "tuned on the test". The Emerald harness port
 itself must not be tuned on Emerald play beyond making memory reading and
 maps correct.
 
+**Evidence rule (agreed 2026-12-25):** made-up worlds decide, FireRed shows
+what breaks, Emerald is the final proof. See `docs/challenge-rules.md`,
+section 5.
+
 ## Prerequisites and order
 
 1. Catching steps 2 to 7 (`docs/catching-port-plan.md`); step 1 landed

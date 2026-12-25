@@ -251,6 +251,14 @@ class Tools:
             if ended:  # fainted or fled before the move went off
                 return (f"ok: {move['name']} was not used{ended}; "
                         f"situation {settled['situation']}")
+            status = ((settled.get("battle") or {}).get("player") or {}).get(
+                "status")
+            if status in ("SLEEP", "PARALYSIS", "FREEZE"):
+                # The turn passed: the mon could not move (pilot1225_ds_p1
+                # steps 1110-1134, six turns shown as errors).
+                return (f"ok: {move['name']} was not used, your POKeMON could "
+                        f"not move this turn ({status}); "
+                        f"situation {settled['situation']}")
             return f"error: move slot {move_slot} did not consume PP"
 
         enemy = settled["battle"]["enemy"] if settled.get("battle") else None

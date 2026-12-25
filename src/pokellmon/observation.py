@@ -171,6 +171,7 @@ class Observation:
     # A screen the situation alone does not describe (an intro menu, the
     # naming keyboard): the game's own words.
     screen: str = ""
+    money: int | None = None  # RunConfig.shop
     prompt_version: str = PROMPT_VERSION
     caps: dict[str, int] = field(default_factory=lambda: dict(CAPS))
     plan_obj: Plan | None = None
@@ -437,6 +438,8 @@ class Observation:
             "Bag: " + (", ".join(self.bag) if self.bag else "empty"),
             f"Badges: {self.badges}",
         ]
+        if self.money is not None:
+            lines.append(f"Money: {self.money}")
         if include_tools:
             lines.append("Tools: " + (
                 ", ".join(signature(name) for name in self.tools)
@@ -575,8 +578,9 @@ class Observation:
         comes last."""
         self.caps = {**self.caps, **OWN_PLAN_CAPS}
         return self._render([
-            ("system", loop.system(self.field_items, [STATUS_HELP]
-                                   if self.show_status else [])),
+            ("system", loop.system(self.field_items, [
+                *([loop.SHOP_LINE] if self.money is not None else []),
+                *([STATUS_HELP] if self.show_status else [])])),
             ("goal", ["== GOAL ==", GAME_GOAL]),
             ("plan", loop.plan_block(self.own_plan, self.own_plan_written)),
             ("notes", ["== NOTES ==", *(self.notes or ["- none yet"])]),

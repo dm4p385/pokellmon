@@ -61,7 +61,14 @@ def logic() -> None:
     add("a seen tile is a target", ask("(12, 8)")[0]["tile"] == (12, 8)
         and ask("12,8")[0]["kind"] == "tile")
     add("an unseen tile is refused", "not a seen tile" in ask("(9, 9)")[1])
-    add("a door tile is refused", "is D1" in ask("(5, 5)")[1])
+    add("a door's tile is that door", ask("(5, 5)")[0]["label"] == "D1")
+    for text in ('Note("a; b"); set_target("N1", "D2")',
+                 'Go. set_target("N1", "D2")',
+                 'maybe set_target("X")\nnote("a")\n`set_target("N1", "D2")`'):
+        tidy = loop.tidy_calls(text).splitlines()
+        add(f"one call a line: {text[:20]!r}", tidy[-1].strip("`")
+            == 'set_target("N1", "D2")' and sum(
+                line.startswith("set_target") for line in tidy) == 1)
     add("off: no tile targets", ask("(12, 8)", None)[1].startswith("error"))
 
     obs = Observation.__new__(Observation)
@@ -69,11 +76,18 @@ def logic() -> None:
     page = "page\n" + loop.QUICK_TURN
     quick = Canned('ok\nPLAN:\n1. Go\nset_target("(12, 8)")')
     quick.planner_prompt, quick.walk_tiles = page, {(12, 8)}
+    quick.current_plan = ["Go"]
     spec = quick.plan(obs)
     add("a quick turn does not think", quick.bodies[0]["chat_template_kwargs"]
         == {"enable_thinking": False} and quick.plan_lines == ["Go"]
         and quick.turn == "quick"
         and spec["target"]["kind"] == "tile")
+    drops = Canned('Done.\nPLAN:\n1. Next\nset_target("D1")',
+                   'x</think>Not yet.\nset_target("D1")')
+    drops.planner_prompt, drops.current_plan = page, ["Go", "Next"]
+    drops.plan(obs)
+    add("a quick turn cannot change the plan", drops.turn == "new plan"
+        and drops.plan_lines == [] and len(drops.bodies) == 2)
     asks = Canned("THINK", 'long\n</think>\nset_target("D1")')
     asks.planner_prompt = page
     spec = asks.plan(obs)

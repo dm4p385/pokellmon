@@ -1,5 +1,5 @@
 prompt_version 0.30
-total cap 4900
+total cap 5920
 
 ### route_00_bedroom (free)
 tokens {'system': 488, 'goal': 9, 'situation': 24, 'local_map': 140, 'points': 45, 'known': 16, 'journal': 3, 'clues': 2, 'recent': 37} total 772

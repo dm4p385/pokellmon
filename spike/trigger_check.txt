@@ -3,7 +3,7 @@ same target failed twice           PASS same target failed twice: walk_to@4,1:0,
 stall 4 in 12                      PASS stall: signature same x4 in 4 decisions
 whiteout                           PASS whiteout: Viridian City Pokemon Center; normal=None asked=None
 progress: new badge                PASS new badge: 1
-progress: key item and map         PASS new key item: OAK'S PARCEL; new map: map 5,3
+progress: key item and map         PASS new key item: OAK'S PARCEL; new map: Viridian City Mart
 progress: journal instruction      PASS new journal instruction: You must deliver this parcel.
 two stall replans without progress PASS first=False second=True stalled=True with_progress_stalled=False
 runner: start trigger              PASS step=0 trigger=start prompt_has_plan=True

@@ -110,6 +110,11 @@ class WorldMemory:
         # points() call.
         self.reach: dict[tuple[int, int], int] = {}
         self.names_rendered = 0
+        # RunConfig.own_plan (set by the runner, not saved): people stay
+        # listed where they were last seen, like doors and signs, until that
+        # spot is on screen without them. {map key: {object id: [x, y]}}.
+        self.remember_people = False
+        self.people: dict[tuple[int, int], dict[str, list[int]]] = {}
         # Live NPC objects per map: {map key: {object id: label}}.
         self.npc_ids: dict[tuple[int, int], dict[str, str]] = {}
         # The door the player just came out of: source/dest maps and label.
@@ -195,9 +200,16 @@ class WorldMemory:
                 obj.get("graphics"))
             label = self._label(key, f"npc:{object_id}", "N")
             live_ids[object_id] = label
+        people = self.people.setdefault(key, {})
+        for object_id, spot in list(people.items()):
+            if tuple(spot) in visible_set and object_id not in live_ids:
+                del people[object_id]
+        if self.remember_people:
+            people.update({object_id: list(tile)
+                           for tile, object_id in dynamic.items()})
         known = self.npc_ids.setdefault(key, {})
         for object_id in list(known):
-            if object_id not in live_ids:
+            if object_id not in live_ids and object_id not in people:
                 # The object is gone: retire its label with it.
                 known.pop(object_id, None)
                 labels = self.point_labels.get(key, {})
@@ -375,9 +387,12 @@ class WorldMemory:
             items.append({"label": label, "kind": "door", "tile": tile,
                           "text": f"door -> {name or 'unvisited exit'}"})
 
-        for tile, object_id in sorted(dynamic.items()):
-            if tile not in visible:
-                continue
+        shown = {tile: object_id for tile, object_id in dynamic.items()
+                 if tile in visible}
+        for object_id, spot in self.people.get(key, {}).items():
+            if object_id not in shown.values():
+                shown.setdefault(tuple(spot), object_id)
+        for tile, object_id in sorted(shown.items()):
             label = (self.npc_ids.get(key, {}).get(object_id)
                      or self._label(key, f"npc:{object_id}", "N"))
             if object_id.isdigit():
@@ -388,7 +403,8 @@ class WorldMemory:
             items.append({"label": label, "kind": "npc", "tile": tile,
                           "text": "NPC", "object_id": object_id,
                           "looks": self.sprites.get(key, {}).get(
-                              object_id, "person")})
+                              object_id, "person"),
+                          **({} if tile in dynamic else {"off_screen": True})})
 
         sign_order = sorted(tuple(sign) for sign in mapdata["signs"])
         for tile in sign_order:
@@ -840,6 +856,9 @@ class WorldMemory:
                if self.npc_names_on else {}),
             "scenes": {self._key_text(key): count
                        for key, count in self.scenes.items()},
+            **({"people": {self._key_text(key): dict(values)
+                           for key, values in self.people.items()}}
+               if self.remember_people else {}),
             "npc_ids": {self._key_text(key): dict(values)
                         for key, values in self.npc_ids.items()},
             "arrival": self.arrival,
@@ -917,6 +936,8 @@ class WorldMemory:
             for key, values in data.get("npc_names", {}).items()}
         world.scenes = {cls._key_tuple(key): int(count)
                         for key, count in data.get("scenes", {}).items()}
+        world.people = {cls._key_tuple(key): dict(values)
+                        for key, values in data.get("people", {}).items()}
         world.npc_ids = {cls._key_tuple(key): dict(values)
                          for key, values in data.get("npc_ids", {}).items()}
         world.arrival = data.get("arrival")

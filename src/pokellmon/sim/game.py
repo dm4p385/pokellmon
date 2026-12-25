@@ -710,6 +710,9 @@ class SimGame:
     def __init__(self, world, rng) -> None:
         self.world = world
         self.rng = rng
+        # YES to a gift's nickname keeps the species name, as END on an empty
+        # naming screen does, instead of stopping the game.
+        self.default_names = False
         self.maps = world.maps
         key, x, y = world.start
         self.key, self.x, self.y = tuple(key), x, y
@@ -1764,7 +1767,7 @@ class SimGame:
     def _apply(self, page: Page) -> None:
         if page.heals:
             self._heal_party()
-        if page.names_mon:
+        if page.names_mon and not self.default_names:
             raise SimUnsupported(
                 "the naming screen (YES to a nickname) is not ported")
         if page.gives_mon:

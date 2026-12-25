@@ -581,12 +581,14 @@ def resolve_target(label: str, *, points: list[dict],
     if spot:
         tile = (int(spot.group(1)), int(spot.group(2)))
         name = f"({tile[0]}, {tile[1]})"
-        door = next((point["label"] for point in points
-                     if point["kind"] == "door"
-                     and tuple(point.get("tile") or ()) == tile), None)
-        if door:
-            return None, (f"error: {name} is {door}; name {door} to go through "
-                          "it. Valid targets now: " + target_menu(kinds_by, named))
+        there = next((point["label"] for point in points
+                      if point["kind"] in ("door", "npc", "sign")
+                      and tuple(point.get("tile") or ()) == tile), None)
+        if there:  # the tile of a door, person or sign means that point
+            return resolve_target(
+                there, points=points, named=named, failed=failed, done=done,
+                exhausted=exhausted, current_map=current_map,
+                done_places=done_places, travel=travel, tiles=tiles)
         if tile not in tiles:
             return None, (f"error: {name} is not a seen tile you can walk to "
                           "from here. Valid targets now: "

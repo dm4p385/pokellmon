@@ -33,7 +33,7 @@ from .policy import Policy
 from .progress import progress_events
 from .prompts import PROMPT_VERSION, TOOL_SETS
 from .state import (NEW_GAME, intro_menu, read_naming, read_state)
-from . import loop
+from . import loop, shop
 from .tools import Tools
 from .travel import trips
 from .triggers import (LOOP_TILES, LOOP_WINDOW, TALK_REPEAT, StallGuard,
@@ -53,7 +53,7 @@ STALE_TEXT_LIMIT = 20
 # The intro's animations and fades take no input; wait them out in slices.
 INTRO_WAIT_FRAMES = 600
 INTRO_WAIT_SLICE = 10
-MODEL_TOOLS = {"walk_to", "walk_to_map", "go_to", "talk_to", "explore",
+MODEL_TOOLS = {"buy", "sell", "leave_shop", "walk_to", "walk_to_map", "go_to", "talk_to", "explore",
                "interact", "fight", "switch", "use_item", "run", "choose",
                "close_menu", "step_blocked", "target_blocked"}
 RAW_ACTIONS = {"wait", "hold_step", "press_a"}
@@ -236,6 +236,10 @@ class RunConfig:
     # a battle on the way hands the turn back, and turns with real news are
     # thinking turns. Use with ``travel``. Off: nothing changes.
     own_plan: bool = False
+    # Poke Marts: the BUY/SELL menu is its own situation with buy, sell and
+    # leave_shop, and pages show the player's money. Real game only (the
+    # synthetic worlds have no shops). Off: nothing changes.
+    shop: bool = False
     # Save game and harness memory to this stem every autosave_steps steps,
     # so a stopped run can go on (Runner.load_memory).
     autosave: str = ""
@@ -364,6 +368,7 @@ class Runner:
         self.nav.report_no_route = self.config.target_fixes
         self.world.facts = self.config.facts_not_verdicts
         self.world.npc_names_on = self.config.npc_names
+        self.world.remember_people = self.config.own_plan
         policy.call_line_hint = self.config.target_fixes
         policy.field_items = self.config.field_items
         self.journal = Journal()
@@ -487,6 +492,7 @@ class Runner:
         self.world = WorldMemory.from_dict(data["world"])
         self.world.facts = self.config.facts_not_verdicts
         self.world.npc_names_on = self.config.npc_names
+        self.world.remember_people = self.config.own_plan
         self.nav.world = self.world
         self.journal = Journal.from_dict(data["journal"])
         self.plan = Plan.from_dict(data["plan"]) if data.get("plan") else None
@@ -825,6 +831,9 @@ class Runner:
         step = self.step
         before = read_state(self.emu)
         frame = self.emu.frame_counter
+        if (self.config.shop and not before["in_battle"]
+                and shop.at_menu(self.emu)):
+            before["situation"] = "shop"
         visited_before = set(self.world.visited)
         if not self.journal.conversation:
             self.journal.conversation_speaker = self.last_speaker
@@ -1229,6 +1238,7 @@ class Runner:
         if self.config.own_plan:
             planner_obs.think = self.policy.think = self._thinks(primary)
             self.policy.own_plan = True
+            self.policy.current_plan = list(self.own_plan)
         rendered = planner_obs.render_planner(primary.planner_value)
         self.policy.planner_prompt = rendered.text
         self.policy.planner_names_shown = planner_obs.names_shown
@@ -2286,6 +2296,10 @@ class Runner:
         if ((self.config.harness_walks or self.config.own_plan)
                 and obs.situation == "free"):
             obs.tools = []
+        if self.config.shop and state["map_name"] != NEW_GAME:
+            obs.money = shop.read_money(self.emu)
+        if obs.situation == "shop":
+            obs.screen = shop.screen_line(self.emu)
         if obs.situation == "intro_menu":
             obs.screen = "Menu options: " + ", ".join(intro_menu(self.emu))
         elif obs.situation == "naming":
@@ -2321,6 +2335,8 @@ class Runner:
             if call.name in ("walk_to", "walk_to_map", "go_to", "talk_to",
                              "explore", "interact", "face"):
                 return getattr(self.nav, call.name)(*call.args)
+            if call.name in ("buy", "sell", "leave_shop"):
+                return getattr(shop, call.name)(self.emu, *call.args)
             if call.name in ("fight", "switch", "use_item", "run", "advance",
                              "choose", "close_menu", "pick", "type_name"):
                 return getattr(self.tools, call.name)(*call.args)
@@ -2587,6 +2603,7 @@ class Runner:
                 **({"travel_memory": True} if self.config.travel_memory else {}),
                 **({"travel": True} if self.config.travel else {}),
                 **({"own_plan": True} if self.config.own_plan else {}),
+                **({"shop": True} if self.config.shop else {}),
                 **({"talk_fixes": True} if self.config.talk_fixes else {})},
             "tools": {label: ([] if label == "free"
                               and self.config.harness_walks else list(names))

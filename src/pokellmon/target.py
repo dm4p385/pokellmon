@@ -268,6 +268,8 @@ def checklist_lines(state: dict, world) -> list[str]:
         pos = f"({tile[0]},{tile[1]})" if tile else ""
         if kind == "npc":
             text = f"N{label[1:]}  {item.get('looks', 'person')}   {pos}"
+            if item.get("off_screen"):
+                text += "  (off screen now; this is where you last saw them)"
             shown_name = world.render_name(key, label)
             if shown_name:
                 text += f"  {shown_name}"

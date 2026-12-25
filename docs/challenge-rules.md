@@ -95,6 +95,17 @@ stated limitation for everyone.
   - pressing A through plain text boxes
   - rejecting an illegal action and telling the model why
   - turning the model's choice into button presses
+  - walking the whole way to a target the model named: a person, door, sign, map
+    edge, seen tile, or a place this run has already visited. The route may
+    cross several maps, but only over tiles and doors already seen. Code stops
+    and hands back on anything new (text, a battle, a blocked way)
+  - working the mart counter for `buy(item, count)` and `sell(item, count)`:
+    the model picks the item and the count from the shelf on screen
+- **When to think is a harness setting, not a game decision.** Our loop gives
+  the model a long thinking turn on news (new text, a blocked target, a stall,
+  a whiteout) and short turns in between. The model can ask for a thinking turn
+  at any time. The plan is always the model's own text; code never writes,
+  completes or reorders it.
 - **Memory is allowed** (notes, summaries, a journal), as long as everything in
   it came from the game during this run or from the model itself.
 - **Hard-coded progress is not allowed.** Nothing like "go to Viridian next" or
@@ -106,6 +117,11 @@ transcripts or playthroughs. You may train on anything else, including
 simulators and data you generate yourself. *(This is the pokellmon rule: our
 model trains on synthetic worlds only.)* Entrants declare their training data
 in the write-up.
+
+**How we use each world (agreed 2026-12-25).** Made-up worlds decide: which
+version is better is settled on held-out generated worlds. FireRed shows what
+breaks: a live run finds harness bugs and missing features, and is never a
+reason to train on that quest. Emerald is the final proof, run once at the end.
 
 ## 6. The metric (the only thing judged)
 

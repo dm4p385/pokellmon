@@ -101,10 +101,12 @@ class LLMPolicy(Policy):
         self.own_plan = False
         self.think = False
         self.thought = ""
-        # How the last turn went ("quick", "forced" or "asked") and the plan
+        # How the last turn went ("quick", "forced", "asked" or
+        # "new plan": a quick turn that rewrote it gets time to think) and the plan
         # it wrote, kept even when its target was refused.
         self.turn = ""
         self.plan_lines: list[str] = []
+        self.current_plan: list[str] = []
         self.think_max_new_tokens = think_max_new_tokens
         self.timeout = timeout
         if chat_template_kwargs is None:
@@ -223,10 +225,15 @@ class LLMPolicy(Policy):
         self.turn = "forced" if self.think else "quick"
         text = self._chat(prompt, max_new_tokens=self.planner_max_new_tokens)
         asked_in = asked_out = 0
-        if self.own_plan and not self.think and loop.wants_to_think(text):
+        if self.own_plan and not self.think and (
+                loop.wants_to_think(text)
+                or (loop.split_plan(text)[0] or self.current_plan)
+                != self.current_plan):
             asked_in, asked_out = self.last_tokens_in, self.last_tokens_out
             prompt = prompt.replace(loop.QUICK_TURN, loop.THINK_TURN)
-            self.think, self.turn = True, "asked"
+            self.turn = ("asked" if loop.wants_to_think(text)
+                         else "new plan")
+            self.think = True
             text = self._chat(prompt)
         self.last_raw = text
         points = list(getattr(obs, "point_items", None) or [])
@@ -237,6 +244,7 @@ class LLMPolicy(Policy):
             if self.own_plan:
                 goals, reply = loop.split_plan(reply)
                 self.plan_lines = goals or self.plan_lines
+                reply = loop.tidy_calls(reply)
             return check(reply)
 
         def check(reply: str):

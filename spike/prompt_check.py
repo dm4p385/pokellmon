@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "spike"))
 
 from observation_check import RECENT, SAMPLES  # noqa: E402  (same 10 states)
+from pokellmon import shop  # noqa: E402
 from pokellmon.emu import Emu  # noqa: E402
 from pokellmon.journal import Journal  # noqa: E402
 from pokellmon.navigation import Navigator  # noqa: E402
@@ -353,13 +354,14 @@ def check_schema() -> bool:
     ok = True
     print("tool schema against the callables:")
     for name, spec in TOOL_SPECS.items():
-        function = getattr(Navigator, name, None) or getattr(Tools, name, None)
+        function = (getattr(Navigator, name, None) or getattr(Tools, name, None)
+                    or getattr(shop, name, None))
         if function is None:
             print(f"  {name:12} MISSING callable")
             ok = False
             continue
         params = [param for param in inspect.signature(function).parameters.values()
-                  if param.name != "self"]
+                  if param.name not in ("self", "emu")]
         required = [param for param in params
                     if param.default is inspect.Parameter.empty]
         spec_required = [param for param in spec["params"]

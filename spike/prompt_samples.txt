@@ -31,6 +31,9 @@ tool schema against the callables:
   close_menu   callable=0 required=0 schema=0/0 ok=True
   choose       callable=1 required=1 schema=1/1 ok=True
   pick         callable=1 required=1 schema=1/1 ok=True
+  buy          callable=2 required=2 schema=2/2 ok=True
+  sell         callable=2 required=2 schema=2/2 ok=True
+  leave_shop   callable=0 required=0 schema=0/0 ok=True
   type_name    callable=1 required=1 schema=1/1 ok=True
   no free-form note(): True; every offered tool has a spec: True
 

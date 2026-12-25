@@ -19,7 +19,7 @@ Addresses were proven against the running ROM (see docs/shop.md):
   ListMenu scroll/row fields copied into sShopData by Task_BuyMenu, and
   ``gBagMenuState`` cursor/scroll fields while selling.
 
-Nothing here is wired into the runner.
+The runner offers these tools with ``RunConfig.shop``.
 """
 
 from __future__ import annotations
@@ -506,6 +506,19 @@ def shop_open(emu: Emu) -> bool:
             TASK_SELL_QUANTITY, TASK_WAIT_PRESS_AB_AFTER_SELL)):
         return True
     return False
+
+
+def at_menu(emu: Emu) -> bool:
+    """True when the BUY / SELL / SEE YA menu waits for a choice."""
+    shown = read_shop(emu) if shop_open(emu) else None
+    return bool(shown) and shown["stage"] == "buy_sell_menu"
+
+
+def screen_line(emu: Emu) -> str:
+    """What the clerk sells, as the player would read it in the BUY list."""
+    items = (read_shop(emu) or {}).get("items") or []
+    return "Shop sells: " + ", ".join(
+        f"{item['name']} {item['price']}" for item in items)
 
 
 # -- driving helpers ---------------------------------------------------------

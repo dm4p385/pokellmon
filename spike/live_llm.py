@@ -346,6 +346,8 @@ def main() -> None:
     parser.add_argument("--own-plan", action="store_true",
                         help="RunConfig.own_plan and travel: one player with "
                              "its own plan and thinking turns")
+    parser.add_argument("--shop", action="store_true",
+                        help="RunConfig.shop (buy and sell at Poke Marts)")
     parser.add_argument("--think-max-new-tokens", type=int, default=12000)
     parser.add_argument("--autosave", action="store_true",
                         help="save to states/resume/<tag>_auto every 50 steps "
@@ -424,7 +426,7 @@ def main() -> None:
         npc_names=args.npc_names,
         lift_on_party=args.lift_on_party,
         travel_memory=args.travel_memory,
-        travel=args.travel or args.own_plan, own_plan=args.own_plan,
+        travel=args.travel or args.own_plan, own_plan=args.own_plan, shop=args.shop,
         autosave=(str(STATES / "resume" / f"{args.tag}_auto")
                   if args.autosave else ""),
         talk_fixes=args.talk_fixes,
