@@ -14,8 +14,14 @@ loop, not about FireRed:
 | What we saw (untrained 9B) | Teacher (DeepSeek) | What to teach |
 |---|---|---|
 | Quick turns never answer `THINK` | asks when a goal is done or does not fit | when to stop and think |
+| 76% of the turns that could be quick (143 of 188, made-up worlds) rewrite the plan and so become long thoughts | 30% (112 of 368) | keep a plan that still fits |
 | Quick turns rewrite the plan, sometimes with false claims ("Oak has received the parcel" with it still in the bag) | says what the page shows | say only what the page shows |
 | A thought takes about 5,500 tokens and 2 to 4 minutes | 1,000 to 1,500 tokens | think in the right order, then stop |
+
+**Not settled:** in made-up worlds the untrained 9B did worse in this loop (2 of
+29 quest steps, half the turns) than in the old one (8 of 29). Before paying for
+training, run both loops on the same worlds with the same number of turns and
+tonight's page fixes. If the old loop still wins, the loop needs changing first.
 
 ## Data: made-up worlds only
 
@@ -27,6 +33,11 @@ loop, not about FireRed:
    thought has a fixed order, not a word limit: what just happened, what it
    means, what someone wants or what blocks the way, what the bag, notes and
    map say about it, so what comes first.
+   **No teacher gives us thoughts.** opencode returns none for DeepSeek, and
+   SubQ's API returns an encrypted blob (checked 2026-12-25). So thinking rows
+   come from the 9B itself: its own thoughts, kept only from stretches that
+   made quest progress and passed the filters below. Teacher games supply the
+   quick rows: visible line, plan and target.
 4. **Filters, by code:** a reply that claims something the page or the game
    state does not show is dropped (item still in the bag, HP not restored, a
    place never visited). Only turns from stretches that made quest progress

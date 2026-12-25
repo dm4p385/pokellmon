@@ -138,7 +138,7 @@ def tidy_calls(text: str) -> str:
 
 
 def wants_to_think(text: str) -> bool:
-    return str(text).strip().strip('."*`').upper() in ("THINK", "THINK()")
+    return str(text).strip().strip('.:"*`').upper() in ("THINK", "THINK()")
 
 
 def split_thought(text: str) -> tuple[str, str]:

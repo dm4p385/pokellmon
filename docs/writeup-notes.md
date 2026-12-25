@@ -859,3 +859,27 @@ The saves lacked remembered people, so those were filled in from the pages the
 same runs had shown and from people who never move on tiles already seen
 (`spike/add_people.py`). Games were restarted when a harness bug was found, so
 these are bug-finding runs, not a success rate.
+
+**Made-up worlds, held-out seeds 900200-900204, quest steps finished.** Code
+plays the battles in these worlds.
+
+| Player | Loop | Quest steps | Won | Turns per world |
+|---|---|---|---|---|
+| Untrained 9B | old | 8 of 29 | 0 of 5 | 89 to 125 |
+| Untrained 9B | fast/think | 2 of 29 | 0 of 5 | 53 to 62 (time ran out at 2 hours) |
+| DeepSeek V4.1 | fast/think | 18 of 29 | 2 of 5 | 30 to 129 |
+
+So the new loop has **not** been shown to help the 9B. It got about half the
+turns, because it turned most quick turns into thoughts of 2 to 4 minutes, and
+it was started before most of tonight's page fixes. At turn 53 both loops had
+seen about as many maps. When each quest step was finished was not logged, so
+scores at equal turns cannot be compared; `quest_by_turn` now records it.
+
+**Live FireRed, the last four 9B games.** Two started after the delivery, two
+with the parcel in the bag. None delivered it again and none got past Viridian
+(checkpoint C9). The two with the road north open went back to the locked gym
+instead. A clerk who repeats "say hi to Oak" was read as proof of delivery.
+
+**SubQ as the teacher** (paid API, training seeds 70001-70003): 20 of 21 quest
+steps, 2 of 3 won, about 4 seconds a turn and $0.12 a world by our estimate.
+Its reasoning comes back encrypted, so it can teach by its visible replies only.
