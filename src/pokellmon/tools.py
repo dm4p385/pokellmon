@@ -829,7 +829,13 @@ class Tools:
             return "error: answer must be yes or no"
         self._tap("up" if answer == "yes" else "down")
         self._tap("a", 90)
-        after = self._state()["situation"]
-        if after == "choice":
+        # In battle the box can stay up while the next message is drawn
+        # (pilot1225_plan2_p1 step 1293: "no" had worked, yet read as failed).
+        for _ in range(6):
+            after = self._state()["situation"]
+            if after != "choice":
+                break
+            self.emu.step(30)
+        else:
             return "error: choice prompt did not close"
         return f"ok: chose {answer}; situation {after}"

@@ -69,6 +69,10 @@ Allowed:
   be tiles already seen.
 - names of exits and places **only once visited or named by an in-game
   source**
+- what people and buildings look like: a nurse, a shop clerk, a lab coat; the
+  markings on the outside of a Pokémon Center, a Mart or a Gym. Never a story
+  character's name before the game gives it
+- where people stood when last on screen, marked as remembered
 - general mechanics: the type chart, and move power, type and PP
 - in battle: the opponent's species and level, and HP **as a percentage**,
   as the game's bar shows it
@@ -99,6 +103,9 @@ stated limitation for everyone.
     edge, seen tile, or a place this run has already visited. The route may
     cross several maps, but only over tiles and doors already seen. Code stops
     and hands back on anything new (text, a battle, a blocked way)
+  - heading for a target the model can see when the ground between is not all
+    seen yet: code walks toward it, looks, and goes on. It only ever steps on
+    tiles already seen, and nothing about unseen tiles is told to the model
   - working the mart counter for `buy(item, count)` and `sell(item, count)`:
     the model picks the item and the count from the shelf on screen
 - **When to think is a harness setting, not a game decision.** Our loop gives

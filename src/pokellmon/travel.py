@@ -15,13 +15,14 @@ from collections import deque
 from .maps import MAPS, WATER_CONNECTIONS
 from .navigation import DIRS, ENTRY_DIRECTION
 from .world import (DIRECTION_LETTERS, DIRECTION_WORDS, WORKING_WARP_BEHAVIORS,
-                    WorldMemory, door_label, warp_behavior)
+                    WorldMemory, door_label, ledge_jumps, warp_behavior)
 
 Key = tuple[int, int]
 Tile = tuple[int, int]
 
 
-def _steps_from(mapdata: dict, start: Tile, seen: set[Tile]) -> dict[Tile, int]:
+def _steps_from(mapdata: dict, start: Tile, seen: set[Tile],
+                ledges: bool = False) -> dict[Tile, int]:
     """Steps from ``start`` to every seen tile that can be walked to."""
     shut = {(warp["x"], warp["y"]) for warp in mapdata["warps"]}
     shut |= {tuple(tile) for tile in mapdata["objects"]}
@@ -36,6 +37,14 @@ def _steps_from(mapdata: dict, start: Tile, seen: set[Tile]) -> dict[Tile, int]:
                 continue
             steps[tile] = steps[(x, y)] + 1
             queue.append(tile)
+        for _, ledge, landing in (ledge_jumps(mapdata, (x, y))
+                                  if ledges else ()):
+            if (landing in steps or ledge not in seen or landing not in seen
+                    or landing in shut
+                    or mapdata["collision"][landing[1]][landing[0]] == "1"):
+                continue
+            steps[landing] = steps[(x, y)] + 1
+            queue.append(landing)
     return steps
 
 
@@ -56,7 +65,7 @@ def _ways_out(world: WorldMemory, key: Key, start: Tile
     reached from ``start`` over seen tiles."""
     mapdata = MAPS[key]
     seen = world.seen.get(key, set())
-    steps = _steps_from(mapdata, start, seen)
+    steps = _steps_from(mapdata, start, seen, world.ledges)
     ways = []
     for warp in mapdata["warps"]:
         dest = tuple(warp["to"]) if warp["to"] else None

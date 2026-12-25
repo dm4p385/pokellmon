@@ -34,7 +34,7 @@ class Shopper(Canned):
     def _chat(self, prompt, *, max_new_tokens=None):
         self.pages.append(prompt)
         import re
-        clerk = re.findall(r"^(N\d+)  person", prompt, re.M)
+        clerk = re.findall(r"^(N\d+)  shop clerk", prompt, re.M)
         here = re.search(r"^Location: (.*) \(", prompt, re.M).group(1)
         if "Mart" in here and not clerk:
             return 'Look.\nPLAN:\n1. Shop\nset_target("EN")'

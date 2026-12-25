@@ -243,7 +243,7 @@ class RunConfig:
     # Save game and harness memory to this stem every autosave_steps steps,
     # so a stopped run can go on (Runner.load_memory).
     autosave: str = ""
-    autosave_steps: int = 50
+    autosave_steps: int = 10
     # A finished talk ends its target before the model is asked again, and
     # talk_to follows a person who walked away (live-run audit, 2026-12-22).
     talk_fixes: bool = False
@@ -366,9 +366,13 @@ class Runner:
                              hand_over=policy.is_model,
                              follow_people=self.config.talk_fixes)
         self.nav.report_no_route = self.config.target_fixes
+        self.nav.head_there = self.config.own_plan
         self.world.facts = self.config.facts_not_verdicts
         self.world.npc_names_on = self.config.npc_names
         self.world.remember_people = self.config.own_plan
+        self.world.person_words = self.config.own_plan
+        self.world.ledges = self.config.own_plan
+        self.world.building_signs = self.config.own_plan
         policy.call_line_hint = self.config.target_fixes
         policy.field_items = self.config.field_items
         self.journal = Journal()
@@ -493,6 +497,9 @@ class Runner:
         self.world.facts = self.config.facts_not_verdicts
         self.world.npc_names_on = self.config.npc_names
         self.world.remember_people = self.config.own_plan
+        self.world.person_words = self.config.own_plan
+        self.world.ledges = self.config.own_plan
+        self.world.building_signs = self.config.own_plan
         self.nav.world = self.world
         self.journal = Journal.from_dict(data["journal"])
         self.plan = Plan.from_dict(data["plan"]) if data.get("plan") else None
@@ -1368,7 +1375,9 @@ class Runner:
                     exhausted[label] = (f"nothing new was read there in the "
                                         f"last {quiet} visits and nothing "
                                         "new anywhere since")
-        self.policy.exhausted_targets = exhausted
+        # own_plan: the page says so on that line, and the model decides.
+        self.policy.exhausted_targets = ({} if self.config.own_plan
+                                         else exhausted)
         done = {}
         for item in self.world.points(state):
             label, kind = item["label"], item["kind"]

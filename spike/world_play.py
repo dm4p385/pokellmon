@@ -7,6 +7,7 @@
 The same harness, prompts and switches as a live run (spike/live_llm.py). The
 model plans and answers dialogue; code plays the battles with a fixed rule, so
 the score is about the quest. A world counts as won when its badge is earned.
+A blackout goes on from the last Pokemon Center, as in the real game.
 
 Seeds from 900000 up are held out: a run on them is an eval and its rows are
 never trained on. Lower seeds are for training data. Output, git-ignored:
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import sys
 import time
 from collections import Counter
@@ -29,6 +31,22 @@ SWITCHES = ("TARGET_FIXES", "FACTS_NOT_VERDICTS", "SHOW_STATUS", "FIELD_ITEMS",
             "SHOW_MOVE_TYPES", "BATTLE_BALLS", "SHOW_CATCH_INFO", "NPC_NAMES")
 OUT = ROOT / "states" / "worlds"
 BATTLE_SITUATIONS = ("battle_menu", "battle_moves", "party_menu")
+
+
+NURSE_SPRITE = 64
+# Ordinary people's sprites (OBJ_EVENT_GFX_*; words in world.PERSON_WORDS).
+PEOPLE_SPRITES = (16, 17, 18, 19, 22, 23, 25, 27, 28, 30, 32, 35, 39, 40, 47,
+                  56, 57, 61, 62)
+
+
+def give_looks(game, seed: int) -> None:
+    """Made-up people have no sprite of their own: give each one, so the page
+    tells them apart as it does in the real game."""
+    looks = random.Random(f"looks:{seed}")
+    for item in game.objects:
+        if item.person is not None and item.person.graphics is None:
+            item.graphics = (NURSE_SPRITE if item.person.role == "nurse"
+                             else looks.choice(PEOPLE_SPRITES))
 
 
 def play(seed: int, args) -> dict:
@@ -78,7 +96,8 @@ def play(seed: int, args) -> dict:
     started, stop = time.time(), ""
     try:
         game = SimGame(world, Rng(world.seed))
-        game.default_names = True
+        game.play_on = True
+        give_looks(game, seed)
         sim = SimRunner(game, policy=policy, config=config)
         harness = sim.harness
         harness._log_file = (folder / f"{seed}.jsonl").open("w")
@@ -93,7 +112,7 @@ def play(seed: int, args) -> dict:
             "seed": seed, "loop": args.loop, "model": args.model,
             "won": BADGE in game.quest_flags,
             "quest": sum(flag in steps for flag in game.quest_flags),
-            "of": len(steps), "flags": sorted(game.quest_flags),
+            "of": len(steps), "blackouts": game.blackouts, "flags": sorted(game.quest_flags),
             "stop": game.episode_end or stop or harness.stop_reason,
             "steps": harness.step, "planner_turns": len(plans),
             "turns": dict(Counter(row.get("planner_turn", "") for row in plans)),
@@ -138,7 +157,7 @@ def main() -> None:
             print(f"{r['seed']} {'WON ' if r['won'] else 'lost'} quest "
                   f"{r['quest']}/{r['of']} plans {r['planner_turns']} "
                   f"{r['turns']} refused {r['refused']} steps {r['steps']} "
-                  f"calls {r['calls']} {r['seconds']}s · {r['stop']}",
+                  f"blackouts {r['blackouts']} calls {r['calls']} {r['seconds']}s · {r['stop']}",
                   flush=True)
 
 

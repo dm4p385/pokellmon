@@ -1085,6 +1085,8 @@ class Battle:
 
     trainer = False
 
+    play_on = False  # SimGame.play_on
+
     def __init__(self, player: list[Mon], enemy_party: list[Mon], bag: dict[int, int], rng,
                  *, badges: frozenset[int] = frozenset(), player_name: str = "RED",
                  resume: bool = False, run_tries: int = 0,
@@ -2599,6 +2601,8 @@ class Battle:
             if learn_level != mon.level or move in mon.moves:
                 continue
             if move not in learnable_moves():
+                if self.play_on:
+                    continue
                 raise Refused(f"{mon.name} would learn {MOVES[move]['name']} "
                               f"({MOVES[move]['effect']}), not ported")
             name = MOVES[move]["name"]

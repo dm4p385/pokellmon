@@ -1,6 +1,12 @@
-"""Generated from pret map JSON and map.bin by spike/gen_maps.py. Do not edit."""
+"""Generated from pret map JSON and map.bin by spike/gen_maps.py. Do not edit.
+
+The first 37 maps are written out here, as every recorded run saw them. The
+rest of the game comes from maps_full.py (same fields), joined at the end.
+"""
 
 import re
+
+from . import maps_full
 
 # Known map-edge connections whose destination is water and whose early map
 # data is not in MAPS. Pallet Town's south edge is Route 21 (the sea); the
@@ -584,6 +590,13 @@ ALIASES = {
     'viridianforest': (1, 0),
     'viridiangym': (5, 1),
 }
+
+FIRST_MAPS = tuple(MAPS)  # the maps written out above
+MAPS = {**maps_full.MAPS, **{
+    key: {**entry, "ledges": maps_full.MAPS[key]["ledges"]}
+    for key, entry in MAPS.items()}}
+ALIASES = {**maps_full.ALIASES, **ALIASES}
+WATER_CONNECTIONS = {**maps_full.WATER_CONNECTIONS, **WATER_CONNECTIONS}
 
 
 def resolve(name: str):

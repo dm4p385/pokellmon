@@ -311,15 +311,17 @@ def pret_maps() -> dict:
     ``dest_warp_id``). The same sources and code as spike/gen_maps.py."""
     import struct
     import gen_maps
-    from pokellmon.maps import MAPS
+    from pokellmon.maps import FIRST_MAPS, MAPS
     pret = gen_maps.PRET
     layouts = {entry["id"]: entry for entry in json.loads(
         (pret / "layouts.json").read_text())["layouts"] if "id" in entry}
     by_id = {data["id"]: key for key, data in MAPS.items()}
-    metas = {key: json.loads((pret / f"maps/{data['raw']}/map.json")
-                             .read_text()) for key, data in MAPS.items()}
+    full = next((ROOT / "scratch/pret/full").glob("pokefirered-*"))
+    metas = {key: json.loads(
+        (full / f"data/maps/{data['raw']}/map.json").read_text())
+        for key, data in MAPS.items()}
     maps = {}
-    for key, data in MAPS.items():
+    for key, data in ((key, MAPS[key]) for key in FIRST_MAPS):
         meta = metas[key]
         layout = layouts[meta["layout"]]
         width, height = layout["width"], layout["height"]

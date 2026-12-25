@@ -78,7 +78,8 @@ def usable(terrain: str, collision: str) -> bool:
 
 
 def main() -> int:
-    old = load_module("pokellmon_old_maps", ROOT / "src/pokellmon/maps.py")
+    sys.path.insert(0, str(ROOT / "src"))
+    from pokellmon import maps as old
     new = load_module("pokellmon_full_maps",
                       ROOT / "src/pokellmon/maps_full.py")
 
@@ -99,7 +100,8 @@ def main() -> int:
     #    any `to` resolution differences are reported).
     old_issues: list[str] = []
     to_differences: list[str] = []
-    for key, old_entry in old.MAPS.items():
+    for key in old.FIRST_MAPS:
+        old_entry = old.MAPS[key]
         new_entry = new.MAPS.get(key)
         if new_entry is None:
             old_issues.append(f"{key} missing")

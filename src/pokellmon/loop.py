@@ -48,6 +48,7 @@ SYSTEM = [
     "A map you have not been to is reached through the door or edge that leads to it. Labels are numbered per map: the same label is another point on another map. You may name up to three targets, taken in turn; a later one is looked up on the map you are on by then.",
     "",
     *(line for line in GAME_PRIMER if "set_objective" not in line),
+    "- Walking into a Pokemon Centre heals nothing: talk to the nurse at its counter and say yes. Your HP on this page is always the true HP.",
 ]
 FORMAT = [
     "REPLY FORMAT",

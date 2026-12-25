@@ -12,8 +12,12 @@ from .emu import Emu
 from .maps import MAPS, WATER_CONNECTIONS, resolve
 from .state import read_state
 from .tools import Tools
-from .world import DIRECTION_WORDS, WorldMemory
+from .world import DIRECTION_WORDS, WorldMemory, ledge_jumps, warp_behavior
 
+HEAD_THERE_LEGS = 12  # looks on the way to one target
+WALLED = ": walled off by the ground you have seen"
+SHUT_HERE = (": no straight way from here; a way round may lie in ground you "
+             "have not seen")
 DIRS = {
     "up": (0, -1),
     "down": (0, 1),
@@ -61,6 +65,10 @@ class Navigator:
         # RunConfig.target_fixes: a door with no route over seen tiles says
         # so instead of "the warp did not fire".
         self.report_no_route = False
+        # RunConfig.own_plan: a seen target the way to which is not all seen
+        # yet is walked toward, looking on the way, as anyone would.
+        self.head_there = False
+        self.walled = False
 
     def _state(self) -> dict:
         return read_state(self.emu)
@@ -122,7 +130,23 @@ class Navigator:
 
     def _path(self, mapdata: dict, start: tuple[int, int], target: tuple[int, int],
               extra: set[tuple[int, int]],
-              seen: set[tuple[int, int]] | None = None) -> list[str] | None:
+              seen: set[tuple[int, int]] | None = None,
+              guess: frozenset | set = frozenset()) -> list[str] | None:
+        """The shortest way, round the spots where a text stopped an earlier
+        walk if seen ground allows it (head_there). ``guess``: unseen tiles to
+        treat as open (_uncover_way)."""
+        spots = ({tuple(tile) for tile in
+                  self.world.text_spots.get(mapdata["id"], ())}
+                 - {start, target} if self.head_there and not guess else set())
+        path = (self._search(mapdata, start, target, extra | spots, seen,
+                             guess) if spots else None)
+        return path if path is not None else self._search(
+            mapdata, start, target, extra, seen, guess)
+
+    def _search(self, mapdata: dict, start: tuple[int, int],
+                target: tuple[int, int], extra: set[tuple[int, int]],
+                seen: set[tuple[int, int]] | None,
+                guess: frozenset | set) -> list[str] | None:
         if seen is not None and start not in seen:
             return None
         if target == start:
@@ -136,13 +160,76 @@ class Navigator:
                 nx, ny = x + dx, y + dy
                 if (nx, ny) in seen_tiles:
                     continue
-                if self._blocked(mapdata, nx, ny, target, warps, extra, seen):
+                if (nx, ny) not in guess and self._blocked(
+                        mapdata, nx, ny, target, warps, extra, seen):
                     continue
                 next_path = path + [direction]
                 if (nx, ny) == target:
                     return next_path
                 seen_tiles.add((nx, ny))
                 queue.append(((nx, ny), next_path))
+            for direction, ledge, landing in (
+                    ledge_jumps(mapdata, (x, y))
+                    if self.world is not None and self.world.ledges else ()):
+                if (landing in seen_tiles
+                        or seen is not None and ledge not in seen
+                        or self._blocked(mapdata, *landing, target, warps,
+                                         extra, seen)):
+                    continue
+                if landing == target:
+                    return [*path, direction]
+                seen_tiles.add(landing)
+                queue.append((landing, [*path, direction]))
+        return None
+
+    def _uncover_way(self, stands) -> str | None:
+        """head_there: while no way over seen ground reaches a ``stands``
+        tile, walk toward it as far as the ground is seen, look, and try
+        again. Unseen tiles count as open for choosing the direction and are
+        never stepped on, so nothing about them is told. Stops when the way
+        gets no shorter: which way round to try is the model's to choose.
+        None when there is a way, or none to head along; ``walled`` when what
+        has been seen shuts the target off."""
+        self.walled, left = False, None
+        start = self._state()
+        key = (start["map_group"], start["map_num"])
+        for _ in range(HEAD_THERE_LEGS if self.head_there else 0):
+            state = self._state()
+            mapdata, seen = self._map(state), self._known(state)
+            if (seen is None or mapdata is None
+                    or (state["map_group"], state["map_num"]) != key):
+                return None
+            self.world.seen.setdefault(key, set()).update(seen)
+            here, extra = (state["x"], state["y"]), self._dynamic_objects(state)
+            unseen = {(x, y) for x in range(mapdata["width"])
+                      for y in range(mapdata["height"])} - seen
+            warps = {(warp["x"], warp["y"]) for warp in mapdata["warps"]}
+            goals = [tile for tile in stands if tile == here or tile in unseen
+                     or not self._blocked(mapdata, *tile, (-1, -1), warps,
+                                          extra, seen)]
+            if any(self._path(mapdata, here, tile, extra, seen) is not None
+                   for tile in goals):
+                return None
+            ways = [path for tile in goals if (path := self._path(
+                mapdata, here, tile, extra, seen, guess=unseen)) is not None]
+            if not ways:
+                self.walled = True
+                return None
+            way = min(ways, key=len)
+            if left is not None and len(way) >= left:
+                return None
+            left = len(way)
+            leg, (x, y) = [], here
+            for direction in way:
+                x, y = x + DIRS[direction][0], y + DIRS[direction][1]
+                if (x, y) in unseen:
+                    break
+                leg.append(direction)
+            if not leg:
+                return None
+            walked = self._walk_path(leg)
+            if self._is_interrupted(walked) or walked.startswith("error: left"):
+                return walked
         return None
 
     def _interrupt(self, state: dict) -> str | None:
@@ -295,6 +382,12 @@ class Navigator:
                 if result.startswith("error:"):
                     return result
                 if result in INTERRUPTS and self.hand_over:
+                    if result == "dialogue" and self.head_there:
+                        state = self._state()
+                        spots = self.world.text_spots.setdefault(
+                            self._map(state)["id"], [])
+                        if [state["x"], state["y"]] not in spots:
+                            spots.append([state["x"], state["y"]])
                     return self._interrupted()
                 if result == "choice":
                     return "error: a choice prompt interrupted movement"
@@ -328,6 +421,9 @@ class Navigator:
             path = self._path(mapdata, (state["x"], state["y"]), target,
                               extra | blocked, seen)
             if path is None:
+                if seen is not None and self.head_there:
+                    return (f"error: no known path to {target}"
+                            + (WALLED if self.walled else SHUT_HERE))
                 if seen is not None:
                     return (f"error: no known path from ({state['x']}, "
                             f"{state['y']}) to {target}; explore first")
@@ -362,6 +458,12 @@ class Navigator:
         if warp is not None:
             # A door is used from a walkable neighbour, never walked through:
             # paths still avoid collision, objects and other warps.
+            fixed = ENTRY_DIRECTION.get(warp_behavior(warp))
+            stopped = self._uncover_way(
+                [(x - dx, y - dy) for name, (dx, dy) in DIRS.items()
+                 if fixed in (None, name)])
+            if stopped:
+                return stopped
             result = self._try_warp(warp, warp["to"],
                                     report_no_route=self.report_no_route)
             current = self._state()
@@ -381,7 +483,10 @@ class Navigator:
                     f"error: target ({x}, {y}) is occupied")
         if mapdata["collision"][y][x] == "1":
             return f"error: target ({x}, {y}) is blocked"
-        extra = self._dynamic_objects(state)
+        stopped = self._uncover_way([(x, y)])
+        if stopped:
+            return stopped
+        extra = self._dynamic_objects(self._state())
         result = self._walk_to_tile(mapdata, (x, y), extra)
         if result.startswith("ok") and not self._is_interrupted(result):
             return f"ok: reached ({x}, {y})"
@@ -536,6 +641,9 @@ class Navigator:
                 return held
             if held == "other":
                 return "other"
+        if report_no_route and not routed and self.head_there:
+            return (f"error: no known path to the door at ({warp['x']}, "
+                    f"{warp['y']})" + (WALLED if self.walled else SHUT_HERE))
         if report_no_route and not routed:
             state = self._state()
             if not self.enforce_seen:
@@ -658,6 +766,11 @@ class Navigator:
                 # A press across a counter reaches the person beyond it
                 # (GetInteractedObjectEventScript): nurses and clerks.
                 stands.append((direction, nx - dx, ny - dy))
+        stopped = self._uncover_way([(nx, ny) for _, nx, ny in stands])
+        if stopped:
+            return stopped
+        state = self._state()
+        extra, seen = self._dynamic_objects(state), self._known(state)
         best = None
         for direction, nx, ny in stands:
             if not (0 <= nx < mapdata["width"] and 0 <= ny < mapdata["height"]):
@@ -676,7 +789,8 @@ class Navigator:
             if best is None or key < best[0]:
                 best = (key, direction, nx, ny)
         if best is None:
-            return f"error: no way to stand next to {point['label']}"
+            return (f"error: no way to stand next to {point['label']}"
+                    + (WALLED if self.walled else SHUT_HERE))
         _, direction, nx, ny = best
         walked = self._walk_to_tile(mapdata, (nx, ny), extra)
         if not walked.startswith("ok") or self._is_interrupted(walked):

@@ -710,9 +710,13 @@ class SimGame:
     def __init__(self, world, rng) -> None:
         self.world = world
         self.rng = rng
-        # YES to a gift's nickname keeps the species name, as END on an empty
-        # naming screen does, instead of stopping the game.
-        self.default_names = False
+        # Made-up worlds with a model: go on where the port would stop. YES to
+        # a gift's nickname keeps the species name (END on an empty naming
+        # screen), a blackout goes on from the last Pokemon Center as in the
+        # real game, a level-up move that is not ported is not learned, and
+        # an evolution does not happen (B stops one).
+        self.play_on = False
+        self.blackouts = 0
         self.maps = world.maps
         key, x, y = world.start
         self.key, self.x, self.y = tuple(key), x, y
@@ -1594,7 +1598,14 @@ class SimGame:
         self.money -= self._whiteout_money()
         self._restore_party()
         self._warp_respawn()
-        self.episode_end = "whiteout"
+        self._blackout_over()
+        if self.play_on:
+            self.page, self.pages, self.whiteout_applied = None, [], False
+
+    def _blackout_over(self) -> None:
+        self.blackouts += 1
+        if not self.play_on:
+            self.episode_end = "whiteout"
 
     def whiteout(self) -> int:
         """pret overworld.c DoWhiteOut after a lost battle: lose money
@@ -1767,7 +1778,7 @@ class SimGame:
     def _apply(self, page: Page) -> None:
         if page.heals:
             self._heal_party()
-        if page.names_mon and not self.default_names:
+        if page.names_mon and not self.play_on:
             raise SimUnsupported(
                 "the naming screen (YES to a nickname) is not ported")
         if page.gives_mon:
@@ -2060,6 +2071,7 @@ class SimGame:
             battle = make(bag)
         except Refused as exc:
             raise SimUnsupported(f"battle: {exc}") from exc
+        battle.play_on = self.play_on
         self.battle = battle
         start.finish(battle)
         self.battle_start = start
@@ -2445,7 +2457,7 @@ class SimGame:
             self.battle_ui = "action"
             return
         from .battle import Refused, evolution_target
-        if battle.outcome == "won":
+        if battle.outcome == "won" and not self.play_on:
             for index in sorted(battle.leveled_up):
                 try:
                     target = evolution_target(self.mons[index])
@@ -2464,7 +2476,7 @@ class SimGame:
         self._sync_party()
         if battle.outcome == "lost":
             self.whiteout()
-            self.episode_end = "whiteout"
+            self._blackout_over()
             return
         if person is not None:
             assert person.sets_flag is not None, f"trainer {person.name} has no flag"

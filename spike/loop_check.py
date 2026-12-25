@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -128,6 +129,9 @@ def in_game() -> None:
         def _chat(self, prompt, *, max_new_tokens=None):
             self.turns.append((self.planner_trigger, self.think))
             self.pages = [*getattr(self, "pages", []), prompt]
+            if len(self.turns) == 1:
+                return ('Out.\nPLAN:\n1. Train - done when level 7\n'
+                        'set_target("Route 1")')
             if "Location: Route 1 " in prompt and len(self.turns) < 8:
                 grass = sorted(tile for tile in self.walk_tiles
                                if self.grid[tile[1]][tile[0]] == "G")
@@ -144,6 +148,7 @@ def in_game() -> None:
                     "choice": ToolCall("choose", ["no"])}.get(
                         obs.situation, ToolCall("advance", []))
 
+    from pokellmon.state import read_state
     from pokellmon.world import MAPS
     out = ROOT / "scratch/loop_check"
     out.mkdir(parents=True, exist_ok=True)
@@ -180,13 +185,23 @@ def in_game() -> None:
     add("in game: one talk ends the target", talks[:2]
         == ['talk_to("N1")', 'talk_to("N2")'])
     add("in game: the talk is the person's", any(
-        '"N1' in c or "N1  person" in c and "talked 2x" in c.split("N1  person")[1][:60]
+        re.search(r"^N1  .*talked 2x", c, re.M)
         for c in policy.pages))
     add("in game: thinking and quick turns", {think for _, think in policy.turns}
         == {True, False})
+    # loop1225d_plan_p3 step 908: at 7/30 HP the Center's door was refused
+    # because nothing new had been read there.
     again = runner_for(out / "auto", "resumed")
     add("in game: autosave goes on", again.own_plan == first.own_plan
         and again.step > rows[0]["step"])
+    emu.load_state("route_11_healed")  # Viridian City: several doors
+    town = read_state(emu)
+    again.world.update(town)
+    again.world.door_exhausted = lambda *_: 2
+    again._refusal_context(town)
+    add("in game: going back in is never refused",
+        len([p for p in again.world.points(town) if p["kind"] == "door"]) > 1
+        and not policy.exhausted_targets)
 
 
 def main() -> int:

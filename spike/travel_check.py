@@ -17,6 +17,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "spike")]
 from pokellmon.observation import Observation  # noqa: E402
 from pokellmon.output import resolve_target  # noqa: E402
 from pokellmon.travel import trips  # noqa: E402
+from pokellmon.maps import FIRST_MAPS  # noqa: E402
 from pokellmon.world import MAPS, WorldMemory  # noqa: E402
 from travel_memory_check import at, walk  # noqa: E402
 
@@ -78,8 +79,9 @@ def logic() -> None:
     add("the old rule is gone", "nothing unseen left" in on and
         "(not a blocked edge); another map is reached" not in on)
     add("switch off: no block", "TRAVEL" not in prompt().text)
-    add("all places fit", not prompt(travel_memory=True, travel=[
-        item["name"] for item in MAPS.values()]).dropped.get("travel"))
+    # Nearest first, so a longer list loses only the farthest places.
+    add("37 places fit", not prompt(travel_memory=True, travel=[
+        MAPS[key]["name"] for key in FIRST_MAPS]).dropped.get("travel"))
     for path in sorted((ROOT / "states/resume").glob("live1222_v6*_*.json")):
         old = WorldMemory.from_dict(json.loads(path.read_text())["world"])
         if VIRIDIAN in old.visited:

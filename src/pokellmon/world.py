@@ -19,6 +19,10 @@ WINDOW_DOWN = 5
 WINDOW_WIDTH = WINDOW_LEFT + WINDOW_RIGHT + 1
 WINDOW_HEIGHT = WINDOW_UP + WINDOW_DOWN + 1
 DIRS = ((0, -1), (0, 1), (-1, 0), (1, 0))
+LEDGE_STEPS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0),
+               "right": (1, 0)}
+LEDGE_CHARS = {"up": "^", "down": "v", "left": "<", "right": ">"}
+_LEDGES: dict[int, dict[tuple[int, int], str]] = {}  # by id of the map entry
 WALKABLE = {".", "G", "D", "I"}
 DIRECTION_WORDS = {"up": "north", "down": "south",
                    "left": "west", "right": "east"}
@@ -30,13 +34,34 @@ DIRECTION_LETTERS = {"north": "N", "south": "S", "east": "E", "west": "W"}
 # fossils, a clipboard...). 240+ are per-map variable sprites, people in practice.
 SPRITE_WORDS = {92: "poke ball", 95: "tree", 96: "rock", 97: "boulder",
                 102: "sign", 103: "sign", 104: "sign"}
+# What a person looks like, for RunConfig.own_plan: the kind of person their
+# sprite shows any player. Never a name: story characters and gym leaders are
+# told by their looks (71 Prof. Oak, 72 the rival) or stay "person".
+PERSON_WORDS = {
+    16: "little boy", 17: "little girl", 18: "youngster", 19: "boy",
+    20: "bug catcher", 21: "boy", 22: "lass", 23: "woman", 24: "girl",
+    25: "man", 26: "man", 27: "man", 28: "woman", 29: "woman", 30: "man",
+    31: "woman", 32: "old man", 33: "old man", 34: "old man lying down",
+    35: "old woman", 39: "camper", 40: "picnicker", 41: "trainer",
+    42: "trainer", 43: "swimmer", 44: "swimmer", 45: "swimmer",
+    46: "swimmer", 47: "worker", 48: "worker", 49: "Team Rocket member",
+    50: "Team Rocket member", 53: "biker", 54: "black belt",
+    55: "scientist in a lab coat", 56: "hiker", 57: "fisherman",
+    58: "channeler", 59: "chef", 60: "policeman", 61: "gentleman",
+    62: "sailor", 63: "ship's captain", 64: "nurse", 65: "receptionist",
+    66: "receptionist", 67: "receptionist", 68: "shop clerk",
+    69: "delivery man", 71: "old man in a lab coat",
+    72: "boy with spiky hair"}
 FIRST_THING_SPRITE = 92
 FIRST_POKEMON_SPRITE, LAST_POKEMON_SPRITE = 109, 150
 FIRST_VARIABLE_SPRITE = 240
 
 
-def sprite_word(graphics) -> str:
-    """The plain word for what an object looks like; never its name."""
+def sprite_word(graphics, people: bool = False) -> str:
+    """The plain word for what an object looks like; never its name.
+    ``people``: tell people apart by their looks."""
+    if people and graphics in PERSON_WORDS:
+        return PERSON_WORDS[graphics]
     if not isinstance(graphics, int) or graphics < FIRST_THING_SPRITE \
             or graphics >= FIRST_VARIABLE_SPRITE:
         return "person"
@@ -51,6 +76,32 @@ POINT_ORDER = {"region": 0, "exit": 1, "edge": 2, "door": 3, "npc": 4,
 # was missing until 2026-12-25: the Viridian Forest gates were never listed.
 WORKING_WARP_BEHAVIORS = {0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
                           0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F, 0x70, 0x71}
+
+
+def building_word(name: str) -> str:
+    """The kind of building a door belongs to, where the game marks it on the
+    outside (the P.C. and MART roofs, the GYM sign), else ""."""
+    return next((word for word in ("Pokemon Center", "Mart", "Gym")
+                 if name.endswith(word)), "")
+
+
+def ledge_jumps(mapdata: dict, tile: tuple[int, int]
+                ) -> list[tuple[str, tuple[int, int], tuple[int, int]]]:
+    """(direction, ledge tile, landing tile) for each ledge that can be
+    jumped from ``tile``: one way, and the player lands just beyond it."""
+    ledges = _LEDGES.get(id(mapdata))
+    if ledges is None:
+        ledges = _LEDGES[id(mapdata)] = {
+            (x, y): direction for x, y, direction in mapdata.get("ledges", ())}
+    jumps = []
+    for direction, (dx, dy) in LEDGE_STEPS.items() if ledges else ():
+        ledge = (tile[0] + dx, tile[1] + dy)
+        landing = (tile[0] + 2 * dx, tile[1] + 2 * dy)
+        if (ledges.get(ledge) == direction
+                and 0 <= landing[0] < mapdata["width"]
+                and 0 <= landing[1] < mapdata["height"]):
+            jumps.append((direction, ledge, landing))
+    return jumps
 
 
 def warp_behavior(warp: dict) -> int:
@@ -114,6 +165,16 @@ class WorldMemory:
         # listed where they were last seen, like doors and signs, until that
         # spot is on screen without them. {map key: {object id: [x, y]}}.
         self.remember_people = False
+        # Where a text stopped a walk (Navigator.head_there), by map id: a
+        # later walk goes round the spot if it can.
+        self.text_spots: dict[str, list[list[int]]] = {}
+        # RunConfig.own_plan: people are listed by their looks (PERSON_WORDS).
+        self.person_words = False
+        # RunConfig.own_plan: ledges are drawn, and jumped, their one way.
+        self.ledges = False
+        # RunConfig.own_plan: an unvisited Center, Mart or Gym door is told by
+        # the sign on its building.
+        self.building_signs = False
         self.people: dict[tuple[int, int], dict[str, list[int]]] = {}
         # Live NPC objects per map: {map key: {object id: label}}.
         self.npc_ids: dict[tuple[int, int], dict[str, str]] = {}
@@ -197,7 +258,7 @@ class WorldMemory:
             object_id = str(obj.get("local_id") or obj.get("index"))
             dynamic[tile] = object_id
             self.sprites.setdefault(key, {})[object_id] = sprite_word(
-                obj.get("graphics"))
+                obj.get("graphics"), self.person_words)
             label = self._label(key, f"npc:{object_id}", "N")
             live_ids[object_id] = label
         people = self.people.setdefault(key, {})
@@ -286,6 +347,15 @@ class WorldMemory:
                     continue
                 distance[(nx, ny)] = distance[(x, y)] + 1
                 queue.append((nx, ny))
+            for _, ledge, landing in (ledge_jumps(mapdata, (x, y))
+                                      if self.ledges else ()):
+                if (landing in distance or ledge not in seen
+                        or landing not in seen or landing in people
+                        or mapdata["terrain"][landing[1]][landing[0]]
+                        not in WALKABLE):
+                    continue
+                distance[landing] = distance[(x, y)] + 1
+                queue.append(landing)
         self.reach = distance
         frontier = {}
         for (x, y), steps in distance.items():
@@ -556,6 +626,13 @@ class WorldMemory:
         if target in self.visited:
             return MAPS.get(target, {}).get("name", "")
         return ""
+
+    def building_at(self, state: dict, label: str) -> str:
+        """What the outside of a door's building says it is. Only seen doors
+        have a label, so nothing off screen is told."""
+        warp = self.warp_for(state, label) if self.building_signs else None
+        return building_word(MAPS.get(warp["to"], {}).get("name", "")
+                             if warp and warp["to"] else "")
 
     def warp_destination_key(self, state: dict, label: str):
         warp = self.warp_for(state, label)
@@ -856,7 +933,8 @@ class WorldMemory:
                if self.npc_names_on else {}),
             "scenes": {self._key_text(key): count
                        for key, count in self.scenes.items()},
-            **({"people": {self._key_text(key): dict(values)
+            **({"text_spots": self.text_spots,
+                "people": {self._key_text(key): dict(values)
                            for key, values in self.people.items()}}
                if self.remember_people else {}),
             "npc_ids": {self._key_text(key): dict(values)
@@ -938,6 +1016,7 @@ class WorldMemory:
                         for key, count in data.get("scenes", {}).items()}
         world.people = {cls._key_tuple(key): dict(values)
                         for key, values in data.get("people", {}).items()}
+        world.text_spots = dict(data.get("text_spots", {}))
         world.npc_ids = {cls._key_tuple(key): dict(values)
                          for key, values in data.get("npc_ids", {}).items()}
         world.arrival = data.get("arrival")
@@ -1097,6 +1176,9 @@ class WorldMemory:
         objects = self.objects.get(key, {})
         dynamic = self.dynamic.get(key, {})
         visits = self.visits.get(key, {})
+        ledges = {(x, y): LEDGE_CHARS[direction]
+                  for x, y, direction in mapdata.get("ledges", ())
+                  } if self.ledges else {}
         x0, y0 = state["x"] - WINDOW_LEFT, state["y"] - WINDOW_UP
         xs = list(range(x0, x0 + WINDOW_WIDTH))
         lines = [
@@ -1119,12 +1201,16 @@ class WorldMemory:
                     char = "N"
                 elif (x, y) in objects:
                     char = "N" if objects[(x, y)] == "npc" else "S"
+                elif (x, y) in ledges:
+                    char = ledges[(x, y)]
                 else:
                     char = mapdata["terrain"][y][x]
                 chars.append(char)
             lines.append(f"{y:4d} " + " ".join(chars))
         lines.append("P you  . walk  # block  G grass  W water  I ice  "
-                     "D door/warp  N npc  S sign  * stood 3+  ? unseen")
+                     "D door/warp  N npc  S sign  * stood 3+  ? unseen"
+                     + ("  v ^ < > ledge, jumped only that way"
+                        if self.ledges else ""))
         exits = self.exits_seen(state)
         lines.append("exits: " + ("; ".join(exits) if exits else "none seen"))
         return "\n".join(lines)

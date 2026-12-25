@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from pokellmon.maps import MAPS  # noqa: E402
 from pokellmon.world import (WINDOW_DOWN, WINDOW_LEFT, WINDOW_RIGHT,  # noqa: E402
-                             WINDOW_UP)
+                             WINDOW_UP, sprite_word)
 
 stem, new, tags = sys.argv[1:4]
 folder = ROOT / "states/resume"
@@ -43,6 +43,30 @@ for tag in tags.split(","):
                     and -WINDOW_UP <= py - y <= WINDOW_DOWN):
                 del spots[who]
         spots.update(shown)
+# People who never move, on tiles the run had seen, with what they look like
+# (pret map.json object events): the nurse behind her counter.
+PRET = next((ROOT / "scratch/pret/full").glob("pokefirered-*"))
+GFX = {m[1]: int(m[2]) for m in re.finditer(
+    r"#define (OBJ_EVENT_GFX_\w+)\s+(\d+)",
+    (PRET / "include/constants/event_objects.h").read_text())}
+seen = data["world"]["seen"]
+for key in {tuple(int(n) for n in k.split(",")) for k in seen}:
+    if key not in MAPS:
+        continue
+    tiles = {tuple(int(n) for n in t.split(","))
+             for t in seen[f"{key[0]},{key[1]}"]}
+    path = PRET / f"data/maps/{MAPS[key]['raw']}/map.json"
+    looks = data["world"].setdefault("sprites", {}).setdefault(
+        f"{key[0]},{key[1]}", {})
+    for number, item in enumerate(
+            json.loads(path.read_text()).get("object_events", []), 1):
+        spots = people.setdefault(key, {})
+        still = "_FACE_" in item.get("movement_type", "")
+        if (still and item.get("flag") == "0"
+                and (item["x"], item["y"]) in tiles):
+            spots.setdefault(str(number), [item["x"], item["y"]])
+        if str(number) in spots:
+            looks[str(number)] = sprite_word(GFX.get(item["graphics_id"]), True)
 data["world"]["people"] = {f"{k[0]},{k[1]}": v for k, v in people.items()}
 (folder / f"{new}.json").write_text(json.dumps(data))
 shutil.copy(folder / f"{stem}.state", folder / f"{new}.state")

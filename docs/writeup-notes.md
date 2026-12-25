@@ -170,7 +170,7 @@ Reviewed with the user; none is amended into eval-v3 yet.
 Calls were not slow (median 21 s), but the tail was: p90 150 s, p99
 1,121 s, and the slowest 10% of calls held 62% of the wall time. Each call
 also started a private opencode server (`--standalone`, about 2.5 s of CPU),
-and 40 at once loaded the 10-core dev machine to a load average of 73, slowing the
+and 40 at once loaded the 10-core Mac to a load average of 73, slowing the
 simulators and the agents' checks too. Fix (`fc5a8bd`, off by default):
 one shared `opencode serve` for every call (0.2 s of CPU per call) and
 hedging (a duplicate call after 90 s, first reply wins). Possible bias to
@@ -661,7 +661,7 @@ before adding more.
 
 Box: Vast RTX 3090 on-demand (Quebec), $0.217/h, vLLM 0.34, base
 `Qwen/Qwen3.5-9B` plus LoRAs `v3e2` and `v2e2` pulled from the private HF
-repo on the box (`boot.sh --hf-lora`, 6 s; nothing big uploaded from the dev machine).
+repo on the box (`boot.sh --hf-lora`, 6 s; nothing big uploaded from the Mac).
 All runs: bedroom start, temperature 0.7, all prompt switches on, plus
 `game_primer` (general goal "beat the game" and a HOW THE GAME WORKS block)
 and `fast_actions` (frames outside thinking unpaced; thinking frames keep the
@@ -814,3 +814,48 @@ so B25 uses about 6.4x fewer tokens. Caveat: B25 is only 4 calls and these
 items are near SubQ's ceiling; re-check on a larger, harder sample before
 locking it in. Batching applies to short text-in/decode-out rows; planner
 replies need a full ~4k-token prompt each and are not batched.
+
+## The fast/think loop, and what the harness hid (2026-12-25)
+
+One model now plays the whole game with its own plan. A **quick turn** (no
+thinking) carries on with the plan; a **thinking turn** comes on news: new
+text, a blocked target, a stall, a blackout. A quick turn can ask for one with
+`THINK`, and a quick turn that rewrites the plan gets one too, because the
+untrained 9B's rewrites were often false ("Oak has received the parcel", with
+the parcel still in the bag).
+
+**First 9B parcel delivery.** Base Qwen3.5-9B, no adapter, from our saves with
+the parcel just received. It happened only after the harness stopped hiding
+Oak. Results: see the table in `STATUS.md`.
+
+**DeepSeek V4.1 beat Brock** in the older loop with travel (`pilot1225_ds_p1`,
+parcel save to Boulder Badge, steps 731 to 1726, no lost battle). So the
+harness can carry a run through the first gym. What is left is the 9B.
+
+**What the page hid from every model until tonight.** Each was found by reading
+one failed turn and asking what a person at the screen would have seen.
+
+| The page said | What was true | Now |
+|---|---|---|
+| nothing about Oak or the nurse from the door | they are off screen, seen before | people are remembered where last seen |
+| "person" for everyone | a nurse, a clerk, a lab coat | people are told by their looks |
+| "door" for every building | P.C., MART and GYM are marked outside | the building's sign is told |
+| "D4 blocked: no known path" | the way was only partly seen | code heads there and looks on the way |
+| door refused: "nothing new was read there" | the party was at 7/30 HP | never refused; the model decides |
+| ledges are walls | jumped one way | jumped, and drawn on the map |
+| 37 maps | the game has 425 | all 425 |
+
+**Lesson.** We blamed the model for weeks of parcel failures. Part of it was
+the page: the 9B planned the delivery, walked to the lab and was not told Oak
+was in the room. Check what the page hides before training against a failure.
+
+**What is still the model's.** It believes its own false notes ("delivered the
+parcel to the clerk"), walks in and out of a Center without asking the nurse,
+and goes for the first gym it sees. Those are reading and truthfulness errors,
+and they are the training target (`docs/next-training.md`).
+
+**Limits of this evidence.** Few runs, all from saves made by older adapters.
+The saves lacked remembered people, so those were filled in from the pages the
+same runs had shown and from people who never move on tiles already seen
+(`spike/add_people.py`). Games were restarted when a harness bug was found, so
+these are bug-finding runs, not a success rate.

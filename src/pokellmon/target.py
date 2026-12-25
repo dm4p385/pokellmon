@@ -318,6 +318,9 @@ def checklist_lines(state: dict, world) -> list[str]:
         elif kind == "door":
             text = f"{label}  door     {pos}"
             destination = world.warp_destination_name(state, label)
+            building = world.building_at(state, label)
+            if building and not destination:
+                text += f"   {building}, by its sign ·"
             if world.entered(state, label):
                 text += (f"   -> {destination}" if destination
                          else "   entered")
